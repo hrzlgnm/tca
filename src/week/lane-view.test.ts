@@ -3,20 +3,30 @@
 
 // The Time-entry lane as the week view draws it (decision #16).
 
-import { emit } from '@tauri-apps/api/event'
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { AbsenceView, OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../api'
-import { idleSyncActivity } from '../api'
+import type {
+  AbsenceView,
+  CalendarView,
+  OccurrenceView,
+  TimeEntryView,
+  TimeTrackerStatus,
+} from '../api'
+import {
+  aCalendar,
+  aDetail,
+  anOccurrence,
+  aTimeEntry,
+  fakeCore,
+  zoned,
+  type FakeCore,
+} from '../testing/fake-core'
 import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
 
-const calendars = [
-  { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#6e56cf' },
-]
+const calendars = [aCalendar({ id: 1, name: 'Work' })]
 const ada: TimeTrackerStatus = {
   email: 'ada@example.org',
   userName: 'Ada',
@@ -25,60 +35,30 @@ const ada: TimeTrackerStatus = {
 }
 
 function timed(title: string, startUtc: string, endUtc: string): OccurrenceView {
-  const at = (instantUtc: string) => ({ local: '', zoneId: 'UTC', instantUtc })
-  return {
+  return anOccurrence({
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
-    description: null,
     // Trackable by default: public, with a Leading Category (ADR 0020).
     categories: ['Work'],
-    class: 'public',
-    allDay: false,
-    start: at(startUtc),
-    end: at(endUtc),
-    isSeries: false,
-    isFirst: false,
-    isOverride: false,
-    isInvitation: false,
-    foreignZone: false,
-    readOnly: false,
-    calendarReadOnly: false,
-    calendarDisabled: false,
-    declined: false,
-    pending: false,
-    conflict: false,
-  }
+    start: zoned(startUtc),
+    end: zoned(endUtc),
+  })
 }
 
-const mockups: TimeEntryView = {
-  id: 1,
-  start: '2026-12-14T08:00:00Z',
-  end: '2026-12-14T09:00:00Z',
-  customer: 'Acme',
-  project: 'Website',
-  service: 'Design',
-  text: 'Mockups',
-  billable: true,
-  clipped: false,
-  customerId: 1,
-  projectId: 10,
-  subprojectId: null,
-  serviceId: 5,
-}
-const review: TimeEntryView = {
-  ...mockups,
+const mockups: TimeEntryView = aTimeEntry()
+const review: TimeEntryView = aTimeEntry({
   id: 2,
   start: '2026-12-14T09:00:00Z',
   end: '2026-12-14T09:45:00Z',
   text: 'Review',
-}
+})
 
 interface Served {
   tracker?: TimeTrackerStatus | null
   entries?: TimeEntryView[]
   occurrences?: OccurrenceView[]
   /** What list_calendars answers; changed between pulls to connect one. */
-  calendars?: typeof calendars
+  calendars?: CalendarView[]
   /** Holds the Calendar list answer until resolved. */
   calendarsGate?: Promise<void>
   /** Rejects the range read, as a store error does. */
@@ -86,78 +66,50 @@ interface Served {
   absences?: AbsenceView[]
 }
 
-function serve(served: Served) {
-  const calls: [string, Args][] = []
-  mockIPC(
-    (cmd, args) => {
-      calls.push([cmd, args as Args])
-      switch (cmd) {
-        case 'list_calendars':
-          return served.calendarsGate
-            ? served.calendarsGate.then(() => served.calendars ?? calendars)
-            : (served.calendars ?? calendars)
-        case 'get_range':
-          if (served.rangeError) throw served.rangeError
-          return {
-            occurrences: served.occurrences ?? [],
-            timeEntries: served.entries ?? [],
-            absences: served.absences ?? [],
-          }
-        case 'sync_activity':
-          return idleSyncActivity
-        case 'get_autostart':
-          return false
-        case 'get_category_colors':
-          return []
-        case 'sync_outcomes':
-          return []
-        case 'acknowledge_sync_outcome':
-          return true
-        case 'get_clockodo_status':
-          return served.tracker ?? null
-        case 'refresh_time_entries':
-          return null
-        case 'get_occurrence': {
-          const { id } = args as { id: OccurrenceView['id'] }
-          return {
-            occurrence: (served.occurrences ?? []).find((one) => one.id.uid === id.uid),
-            calendarName: 'Work',
-            location: null,
-            originalZone: null,
-            organizer: null,
-            attendees: [],
-            replyState: null,
-            replySupported: false,
-          }
-        }
-        case 'get_customer_booking_preferences':
-          return []
-        case 'get_clockodo_booking_pickers':
-        case 'get_clockodo_pickers':
-          return {
-            customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [5] }],
-            projects: [
-              {
-                id: 10,
-                clipped: false,
-                customerId: 1,
-                name: 'Website',
-                billableDefault: true,
-                countSubprojects: 0,
-                serviceAssignments: [],
-              },
-            ],
-            subprojects: [],
-            services: [{ id: 5, name: 'Design' }],
-          }
-      }
-      throw new Error(`unexpected command ${cmd}`)
-    },
-    { shouldMockEvents: true },
-  )
-  return calls
-}
+/** The fake serving the current test, closed after it. */
+let core: FakeCore | undefined
 
+function serve(served: Served) {
+  const pickers = {
+    customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [5] }],
+    projects: [
+      {
+        id: 10,
+        clipped: false,
+        customerId: 1,
+        name: 'Website',
+        billableDefault: true,
+        countSubprojects: 0,
+        serviceAssignments: [],
+      },
+    ],
+    subprojects: [],
+    services: [{ id: 5, name: 'Design' }],
+  }
+  core = fakeCore({
+    list_calendars: () =>
+      served.calendarsGate
+        ? served.calendarsGate.then(() => served.calendars ?? calendars)
+        : (served.calendars ?? calendars),
+    get_range: () => {
+      if (served.rangeError) throw served.rangeError
+      return {
+        occurrences: served.occurrences ?? [],
+        timeEntries: served.entries ?? [],
+        absences: served.absences ?? [],
+      }
+    },
+    get_clockodo_status: () => served.tracker ?? null,
+    get_occurrence: (args: Args) => {
+      const { id } = args as { id: OccurrenceView['id'] }
+      const found = (served.occurrences ?? []).find((one) => one.id.uid === id.uid)
+      return aDetail(found!, { originalZone: null })
+    },
+    get_clockodo_pickers: pickers,
+    get_clockodo_booking_pickers: pickers,
+  })
+  return core.calls()
+}
 beforeEach(() => {
   localStorage.clear()
   // Wednesday, December 16th, 2026, 10:30 UTC.
@@ -167,7 +119,8 @@ beforeEach(() => {
 afterEach(async () => {
   cleanup()
   await new Promise((resolve) => setTimeout(resolve))
-  clearMocks()
+  core?.close()
+  core = undefined
   vi.useRealTimers()
 })
 
@@ -713,29 +666,19 @@ test('without a Time tracker there is no lane, no toggle and no refresh', async 
 test('timeEntriesChanged re-pulls the week, and clockodoChanged re-reads the tracker', async () => {
   let entries: TimeEntryView[] = []
   let tracker: TimeTrackerStatus | null = null
-  mockIPC(
-    (cmd) => {
-      if (cmd === 'list_calendars') return calendars
-      if (cmd === 'get_range') return { occurrences: [], timeEntries: entries }
-      if (cmd === 'sync_activity') return idleSyncActivity
-      if (cmd === 'get_autostart') return false
-      if (cmd === 'get_category_colors') return []
-      if (cmd === 'sync_outcomes') return []
-      if (cmd === 'acknowledge_sync_outcome') return true
-      if (cmd === 'get_clockodo_status') return tracker
-      if (cmd === 'refresh_time_entries') return null
-      throw new Error(`unexpected command ${cmd}`)
-    },
-    { shouldMockEvents: true },
-  )
+  core = fakeCore({
+    list_calendars: calendars,
+    get_range: () => ({ occurrences: [], timeEntries: entries }),
+    get_clockodo_status: () => tracker,
+  })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /Commands/ })
 
   tracker = ada
-  await emit('clockodoChanged', null)
+  await core!.emit('clockodoChanged', null)
   expect(await screen.findByRole('button', { name: 'Time entries' })).toBeTruthy()
   entries = [mockups]
-  await emit('timeEntriesChanged', null)
+  await core!.emit('timeEntriesChanged', null)
   expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
 })
 
@@ -1118,7 +1061,7 @@ test('with no Calendar the chrome says so, hides calendar-only actions, and they
 
   // A Calendar connected meanwhile brings the Calendar view and Sync now back.
   served.calendars = calendars
-  await emit('calendarChanged', null)
+  await core!.emit('calendarChanged', null)
   await waitFor(() => expect(calendarButton.disabled).toBe(false))
   expect(calendarButton.getAttribute('aria-pressed')).toBe('true')
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
@@ -1154,7 +1097,7 @@ test('a Calendar appearing ends the fallback with the same cleanup as a switch',
   expect(await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })).toBeTruthy()
 
   served.calendars = calendars
-  await emit('calendarChanged', null)
+  await core!.emit('calendarChanged', null)
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   const calendarView = screen.getByRole('button', { name: 'Calendar' })
   expect(calendarView.getAttribute('aria-pressed')).toBe('true')
@@ -1175,7 +1118,7 @@ test('a failed range read still retires the Occurrences of Calendars no longer l
   // fails. Its old rows must not stay drawn under No Calendars.
   served.calendars = []
   served.rangeError = new Error('store unavailable')
-  await emit('calendarChanged', null)
+  await core!.emit('calendarChanged', null)
   expect(await screen.findByText(/No Calendars/)).toBeTruthy()
   await waitFor(() => expect(screen.queryByText('Workshop')).toBeNull())
 })

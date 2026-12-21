@@ -3,8 +3,6 @@
 
 // Booking a Time entry from an Event (#44).
 
-import { emit } from '@tauri-apps/api/event'
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import {
@@ -14,14 +12,22 @@ import {
   type TimeEntryView,
   type TimeTrackerStatus,
 } from '../api'
-import { idleSyncActivity } from '../api'
+import {
+  aCalendar,
+  aDetail,
+  anOccurrence,
+  aTimeEntry,
+  fakeCore,
+  zoned,
+  type FakeCore,
+} from '../testing/fake-core'
 import { forgetSpellModelAvailability } from '../spell/spellcheck'
 import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
 
-const calendars = [{ id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false }]
+const calendars = [aCalendar({ id: 1, name: 'Work' })]
 const ada: TimeTrackerStatus = {
   email: 'ada@example.org',
   userName: 'Ada',
@@ -30,61 +36,30 @@ const ada: TimeTrackerStatus = {
 }
 
 function timed(title: string, startUtc: string, endUtc: string): OccurrenceView {
-  const at = (instantUtc: string) => ({ local: '', zoneId: 'UTC', instantUtc })
-  return {
+  return anOccurrence({
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
-    description: null,
     // Trackable by default: public, with a Leading Category (ADR 0020).
     categories: ['Work'],
-    class: 'public',
-    allDay: false,
-    start: at(startUtc),
-    end: at(endUtc),
-    isSeries: false,
-    isFirst: false,
-    isOverride: false,
-    isInvitation: false,
-    foreignZone: false,
-    readOnly: false,
-    calendarReadOnly: false,
-    calendarDisabled: false,
-    declined: false,
-    pending: false,
-    conflict: false,
-  }
+    start: zoned(startUtc),
+    end: zoned(endUtc),
+  })
 }
 
-const mockups: TimeEntryView = {
-  id: 1,
-  start: '2026-12-14T08:00:00Z',
-  end: '2026-12-14T09:00:00Z',
-  customer: 'Acme',
-  project: 'Website',
-  service: 'Design',
-  text: 'Mockups',
-  billable: true,
-  clipped: false,
-  customerId: 1,
-  projectId: 10,
-  subprojectId: null,
-  serviceId: 5,
-}
-const review: TimeEntryView = {
-  ...mockups,
+const mockups: TimeEntryView = aTimeEntry()
+const review: TimeEntryView = aTimeEntry({
   id: 2,
   start: '2026-12-14T09:00:00Z',
   end: '2026-12-14T09:45:00Z',
   text: 'Review',
-}
+})
 /** A Time entry whose times are off the quarter-hour grid (#207). */
-const odd: TimeEntryView = {
-  ...mockups,
+const odd: TimeEntryView = aTimeEntry({
   id: 8,
   start: '2026-12-14T08:07:00Z',
   end: '2026-12-14T09:23:00Z',
   text: 'Odd',
-}
+})
 
 interface Served {
   tracker?: TimeTrackerStatus | null
@@ -152,148 +127,117 @@ interface Served {
   spellAnswer?: (text: string) => unknown
 }
 
+/** The fake serving the current test, closed after it. */
+let core: FakeCore | undefined
+
 function serve(served: Served) {
-  const calls: [string, Args][] = []
   const live = (served.entries ?? []).map((one) => ({ ...one }))
-  mockIPC(
-    (cmd, args) => {
-      calls.push([cmd, args as Args])
-      switch (cmd) {
-        case 'list_calendars':
-          return calendars
-        case 'get_range':
-          return served.rangeGate
-            ? served.rangeGate.then(() => ({
-                occurrences: served.occurrences ?? [],
-                timeEntries: live,
-              }))
-            : { occurrences: served.occurrences ?? [], timeEntries: live }
-        case 'sync_activity':
-          return idleSyncActivity
-        case 'get_autostart':
-          return false
-        case 'spell_model_enabled':
-          return served.spellModel ?? false
-        case 'check_spelling':
-          return served.spellAnswer?.((args as { text: string }).text) ?? null
-        case 'get_category_colors':
-          return []
-        case 'sync_outcomes':
-          return []
-        case 'acknowledge_sync_outcome':
-          return true
-        case 'get_clockodo_status':
-          if (served.statusFailures) {
-            served.statusFailures--
-            throw { kind: 'internal', message: 'status boom' }
-          }
-          return served.tracker ?? null
-        case 'refresh_time_entries':
-          return served.refreshGate ? served.refreshGate.then(() => null) : null
-        case 'get_occurrence': {
-          const { id } = args as { id: OccurrenceView['id'] }
-          const occurrence = [
-            ...(served.occurrences ?? []),
-            ...(served.hiddenOccurrences ?? []),
-          ].find((one) => one.id.uid === id.uid)
-          return {
-            occurrence,
-            calendarName: 'Work',
-            location: null,
-            originalZone: null,
-            organizer: null,
-            attendees: [],
-            replyState: null,
-            replySupported: false,
-          }
-        }
-        case 'get_tracking_suggestion':
-          // The dialog asks by the Event's Leading Category (ADR 0020).
-          expect(args).toEqual({ category: 'Work' })
-          return served.suggestionGate
-            ? served.suggestionGate.then(() => served.suggestion ?? null)
-            : (served.suggestion ?? null)
-        case 'get_last_used_choice':
-          return served.lastUsed ?? null
-        case 'update_time_entry': {
-          if (served.updateError) throw served.updateError
-          const edit = (
-            args as { edit: { entryId: number; start: string; end: string; text: string } }
-          ).edit
-          const apply = () => {
-            const target = live.find((one) => one.id === edit.entryId)
-            if (target) Object.assign(target, { start: edit.start, end: edit.end, text: edit.text })
-            return booked
-          }
-          return served.updateGate ? served.updateGate.then(apply) : apply()
-        }
-        case 'delete_time_entry': {
-          const { entryId } = args as { entryId: number }
-          const remove = () => {
-            const index = live.findIndex((one) => one.id === entryId)
-            if (index >= 0) live.splice(index, 1)
-            return null
-          }
-          if (served.deleteError) {
-            const fail = () => {
-              throw served.deleteError
-            }
-            return served.deleteGate ? served.deleteGate.then(fail) : fail()
-          }
-          return served.deleteGate ? served.deleteGate.then(remove) : remove()
-        }
-        case 'get_clockodo_pickers':
-        case 'get_clockodo_booking_pickers': {
-          const full = cmd === 'get_clockodo_pickers'
-          const failure = full
-            ? (served.fullPickersError ?? served.pickersError)
-            : served.pickersError
-          if (failure) throw failure
-          const lists = full
-            ? (served.fullPickers ?? served.pickers)
-            : (served.bookingPickers ?? served.pickers)
-          const answer = () =>
-            lists ?? {
-              customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
-              projects: [],
-              subprojects: [],
-              services: [{ id: 5, name: 'Meetings' }],
-            }
-          const read =
-            calls.filter(
-              ([called]) =>
-                called === 'get_clockodo_pickers' || called === 'get_clockodo_booking_pickers',
-            ).length - 1
-          const gate = served.pickersGates?.[read] ?? served.pickersGate
-          return gate ? gate.then(answer) : answer()
-        }
-        case 'get_customer_booking_preferences': {
-          if (served.preferencesError) throw served.preferencesError
-          const answer = () => served.preferences ?? []
-          return served.preferencesGate ? served.preferencesGate.then(answer) : answer()
-        }
-        case 'book_tracking': {
-          if (served.landedBeforeAnswer) live.push(served.landedBeforeAnswer)
-          const answer = () => {
-            if (served.bookError) {
-              if (served.landedOnUncertain) live.push(served.landedOnUncertain)
-              throw served.bookError
-            }
-            const entry = served.booked?.entry
-            if (entry && !live.some((one) => one.id === entry.id)) live.push(entry)
-            return served.booked
-          }
-          const gate =
-            served.bookGates?.[calls.filter(([cmd]) => cmd === 'book_tracking').length - 1] ??
-            served.bookGate
-          return gate ? gate.then(answer) : answer()
-        }
+  const pickersFor = (full: boolean) => {
+    const failure = full ? (served.fullPickersError ?? served.pickersError) : served.pickersError
+    if (failure) throw failure
+    const lists = full
+      ? (served.fullPickers ?? served.pickers)
+      : (served.bookingPickers ?? served.pickers)
+    const answer = () =>
+      lists ?? {
+        customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+        projects: [],
+        subprojects: [],
+        services: [{ id: 5, name: 'Meetings' }],
       }
-      throw new Error(`unexpected command ${cmd}`)
+    const read =
+      core!
+        .calls()
+        .filter(
+          ([called]) =>
+            called === 'get_clockodo_pickers' || called === 'get_clockodo_booking_pickers',
+        ).length - 1
+    const gate = served.pickersGates?.[read] ?? served.pickersGate
+    return gate ? gate.then(answer) : answer()
+  }
+  core = fakeCore({
+    list_calendars: calendars,
+    get_range: () =>
+      served.rangeGate
+        ? served.rangeGate.then(() => ({
+            occurrences: served.occurrences ?? [],
+            timeEntries: live,
+          }))
+        : { occurrences: served.occurrences ?? [], timeEntries: live },
+    spell_model_enabled: () => served.spellModel ?? false,
+    check_spelling: (args: Args) => served.spellAnswer?.((args as { text: string }).text) ?? null,
+    get_clockodo_status: () => {
+      if (served.statusFailures) {
+        served.statusFailures--
+        throw { kind: 'internal', message: 'status boom' }
+      }
+      return served.tracker ?? null
     },
-    { shouldMockEvents: true },
-  )
-  return calls
+    refresh_time_entries: () => (served.refreshGate ? served.refreshGate.then(() => null) : null),
+    get_occurrence: (args: Args) => {
+      const { id } = args as { id: OccurrenceView['id'] }
+      const occurrence = [...(served.occurrences ?? []), ...(served.hiddenOccurrences ?? [])].find(
+        (one) => one.id.uid === id.uid,
+      )
+      return aDetail(occurrence!, { originalZone: null })
+    },
+    get_tracking_suggestion: (args: Args) => {
+      // The dialog asks by the Event's Leading Category (ADR 0020).
+      expect(args).toEqual({ category: 'Work' })
+      return served.suggestionGate
+        ? served.suggestionGate.then(() => served.suggestion ?? null)
+        : (served.suggestion ?? null)
+    },
+    get_last_used_choice: () => served.lastUsed ?? null,
+    update_time_entry: (args: Args) => {
+      if (served.updateError) throw served.updateError
+      const edit = (args as { edit: { entryId: number; start: string; end: string; text: string } })
+        .edit
+      const apply = () => {
+        const target = live.find((one) => one.id === edit.entryId)
+        if (target) Object.assign(target, { start: edit.start, end: edit.end, text: edit.text })
+        return booked
+      }
+      return served.updateGate ? served.updateGate.then(apply) : apply()
+    },
+    delete_time_entry: (args: Args) => {
+      const { entryId } = args as { entryId: number }
+      const remove = () => {
+        const index = live.findIndex((one) => one.id === entryId)
+        if (index >= 0) live.splice(index, 1)
+        return null
+      }
+      if (served.deleteError) {
+        const fail = () => {
+          throw served.deleteError
+        }
+        return served.deleteGate ? served.deleteGate.then(fail) : fail()
+      }
+      return served.deleteGate ? served.deleteGate.then(remove) : remove()
+    },
+    get_clockodo_pickers: () => pickersFor(true),
+    get_clockodo_booking_pickers: () => pickersFor(false),
+    get_customer_booking_preferences: () => {
+      if (served.preferencesError) throw served.preferencesError
+      const answer = () => served.preferences ?? []
+      return served.preferencesGate ? served.preferencesGate.then(answer) : answer()
+    },
+    book_tracking: () => {
+      if (served.landedBeforeAnswer) live.push(served.landedBeforeAnswer)
+      const answer = () => {
+        if (served.bookError) {
+          if (served.landedOnUncertain) live.push(served.landedOnUncertain)
+          throw served.bookError
+        }
+        const entry = served.booked?.entry
+        if (entry && !live.some((one) => one.id === entry.id)) live.push(entry)
+        return served.booked
+      }
+      const gate = served.bookGates?.[core!.calls('book_tracking').length - 1] ?? served.bookGate
+      return gate ? gate.then(answer) : answer()
+    },
+  })
+  return core.calls()
 }
 
 /** Picks a time from a field's hour and minute menus. */
@@ -324,7 +268,8 @@ beforeEach(() => {
 afterEach(async () => {
   cleanup()
   await new Promise((resolve) => setTimeout(resolve))
-  clearMocks()
+  core?.close()
+  core = undefined
   // The availability answer is shared per app run: each test is a new one.
   forgetSpellModelAvailability()
   vi.useRealTimers()
@@ -1129,7 +1074,7 @@ test('a booking in flight is drawn at once, marked, and replaced by Clockodo’s
     // A range refresh while it is in flight neither drops it nor doubles it:
     // the projection reconciles by its own identity.
     const reads = calls.filter(([cmd]) => cmd === 'get_range').length
-    await emit('timeEntriesChanged', null)
+    await core!.emit('timeEntriesChanged', null)
     await waitFor(() =>
       expect(calls.filter(([cmd]) => cmd === 'get_range').length).toBeGreaterThan(reads),
     )
@@ -1175,7 +1120,7 @@ test('a range that already lists the booking draws it once, not beside its proje
     await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
 
     const reads = calls.filter(([cmd]) => cmd === 'get_range').length
-    await emit('timeEntriesChanged', null)
+    await core!.emit('timeEntriesChanged', null)
     await waitFor(() =>
       expect(calls.filter(([cmd]) => cmd === 'get_range').length).toBeGreaterThan(reads),
     )
@@ -1232,7 +1177,7 @@ test('a pre-existing overlapping entry does not swallow the in-flight projection
   // booking, so it is not this booking's confirmation — the projection
   // stays visible beside it, still marked in flight.
   const reads = calls.filter(([cmd]) => cmd === 'get_range').length
-  await emit('timeEntriesChanged', null)
+  await core!.emit('timeEntriesChanged', null)
   await waitFor(() =>
     expect(calls.filter(([cmd]) => cmd === 'get_range').length).toBeGreaterThan(reads),
   )
@@ -2616,7 +2561,7 @@ test('an Event opened from a hidden Calendar is judged covered too', async () =>
   await screen.findByRole('button', { name: /Acme · Website/ })
   expect(screen.queryByRole('article', { name: /Quiet/ })).toBeNull()
 
-  await emit('openOccurrence', quiet.id)
+  await core!.emit('openOccurrence', quiet.id)
   const popover = await screen.findByRole('dialog', { name: 'Quiet' })
   expect(within(popover).queryByRole('button', { name: 'Track in Clockodo' })).toBeNull()
 })
@@ -2678,7 +2623,7 @@ test('a booking dialog closed by a refresh hands focus to the view switch', asyn
   await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
 
   occurrences.splice(0, 1, { ...planning, class: 'private' })
-  await emit('timeEntriesChanged', null)
+  await core!.emit('timeEntriesChanged', null)
 
   await waitFor(() => expect(screen.queryByRole('dialog', { name: /Track “Planning”/ })).toBeNull())
   const modes = screen.getByRole('group', { name: 'Week view' })
@@ -2704,7 +2649,7 @@ test('an open Event that turns private loses its marker on refresh', async () =>
   await screen.findByRole('dialog', { name: 'Planning' })
 
   occurrences.splice(0, 1, { ...planning, class: 'private' })
-  await emit('timeEntriesChanged', null)
+  await core!.emit('timeEntriesChanged', null)
 
   await waitFor(() =>
     expect(
@@ -2925,7 +2870,7 @@ test('clockodoChanged drops the cached choices (#243)', async () => {
   await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
-  await emit('clockodoChanged', null)
+  await core!.emit('clockodoChanged', null)
   await fireEvent.keyDown(window, { key: 'b' })
   await screen.findByRole('button', { name: /^Book/ })
   expect(calls.filter(([cmd]) => cmd.includes('pickers'))).toHaveLength(2)

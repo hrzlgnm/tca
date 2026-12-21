@@ -1,68 +1,46 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { emit } from '@tauri-apps/api/event'
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { OccurrenceView, RangeQuery, ReminderView } from '../api'
-import { idleSyncActivity } from '../api'
+import {
+  aCalendar,
+  aDetail,
+  anOccurrence,
+  fakeCore,
+  zoned,
+  type FakeCore,
+  type FakeOverrides,
+} from '../testing/fake-core'
 import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
 
-const calendars = [{ id: 1, accountId: 1, name: 'Work', gone: false, color: '#6e56cf' }]
+const calendars = [aCalendar({ id: 1, name: 'Work' })]
 
 function timed(title: string, startUtc: string, endUtc: string): OccurrenceView {
-  const at = (instantUtc: string) => ({ local: '', zoneId: 'UTC', instantUtc })
-  return {
+  return anOccurrence({
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
-    description: null,
-    categories: [],
-    class: 'public',
-    allDay: false,
-    start: at(startUtc),
-    end: at(endUtc),
-    isSeries: false,
-    isFirst: false,
-    isOverride: false,
-    isInvitation: false,
-    foreignZone: false,
-    readOnly: false,
-    calendarReadOnly: false,
-    calendarDisabled: false,
-    declined: false,
-    pending: false,
-    conflict: false,
-  }
+    start: zoned(startUtc),
+    end: zoned(endUtc),
+  })
 }
 
-function serve(
-  occurrences: (query: RangeQuery) => OccurrenceView[],
-  more: Record<string, (args: Args) => unknown> = {},
-) {
-  const calls: [string, Args][] = []
-  mockIPC(
-    (cmd, args) => {
-      calls.push([cmd, args as Args])
-      if (cmd === 'list_calendars') return calendars
-      if (cmd === 'get_range') {
-        const query = (args as { query: RangeQuery }).query
-        return { occurrences: occurrences(query) }
-      }
-      if (cmd === 'sync_activity') return idleSyncActivity
-      if (cmd === 'get_autostart') return false
-      if (cmd === 'get_category_colors') return []
-      if (cmd === 'sync_outcomes') return []
-      if (cmd === 'acknowledge_sync_outcome') return true
-      const handler = more[cmd]
-      if (!handler) throw new Error(`unexpected command ${cmd}`)
-      return handler(args as Args)
+/** The fake serving the current test, closed after it. */
+let core: FakeCore | undefined
+
+function serve(occurrences: (query: RangeQuery) => OccurrenceView[], more: FakeOverrides = {}) {
+  core = fakeCore({
+    ...more,
+    list_calendars: calendars,
+    get_range: (args: Args) => {
+      const query = (args as { query: RangeQuery }).query
+      return { occurrences: occurrences(query) }
     },
-    { shouldMockEvents: true },
-  )
-  return calls
+  })
+  return core.calls()
 }
 
 // Wednesday, December 16th, 2026. The week runs Mon 14th to Sun 20th.
@@ -75,7 +53,8 @@ beforeEach(() => {
 afterEach(async () => {
   cleanup()
   await new Promise((resolve) => setTimeout(resolve))
-  clearMocks()
+  core?.close()
+  core = undefined
   vi.useRealTimers()
 })
 
@@ -91,29 +70,18 @@ const reminder = (occurrence: OccurrenceView): ReminderView => ({
   endAt: typeof occurrence.end === 'string' ? null : occurrence.end.instantUtc,
 })
 
-const detail = (occurrence: OccurrenceView) => ({
-  occurrence,
-  calendarName: 'Work',
-  location: null,
-  originalZone: null,
-  organizer: null,
-  attendees: [],
-  replyState: null,
-  replySupported: false,
-})
-
 const planning = () => timed('Planning', '2026-12-18T14:00:00Z', '2026-12-18T15:00:00Z')
 
 test('a tapped summary lists its Reminders, and Open opens that Occurrence', async () => {
   const calls = serve(() => [friday(), planning()], {
-    get_occurrence: () => detail(planning()),
+    get_occurrence: () => aDetail(planning()),
     summary_reminders: () => [reminder(friday()), reminder(planning())],
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Review/ })
 
   // The event names the summary; the list is asked for (ADR 0007).
-  await emit('openReminders', 7)
+  await core!.emit('openReminders', 7)
   const palette = await screen.findByRole('dialog', { name: 'Reminders' })
   const options = within(palette)
     .getAllByRole('option')
@@ -141,14 +109,14 @@ test('a tapped summary lists its Reminders, and Open opens that Occurrence', asy
 
 test('after opening one from a summary, the rest stay listed under Recent Reminders', async () => {
   serve(() => [friday(), planning()], {
-    get_occurrence: () => detail(friday()),
+    get_occurrence: () => aDetail(friday()),
     summary_reminders: () => [reminder(friday()), reminder(planning())],
     recent_reminders: () => [reminder(friday()), reminder(planning())],
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Review/ })
 
-  await emit('openReminders', 7)
+  await core!.emit('openReminders', 7)
   let palette = await screen.findByRole('dialog', { name: 'Reminders' })
   await fireEvent.click(within(palette).getByRole('option', { name: /Open “Review”/ }))
   const popover = await screen.findByRole('dialog', { name: 'Review' })
@@ -168,7 +136,7 @@ test('a summary the app no longer keeps opens nothing', async () => {
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Review/ })
 
-  await emit('openReminders', 7)
+  await core!.emit('openReminders', 7)
   await new Promise((resolve) => setTimeout(resolve))
   expect(screen.queryByRole('dialog', { name: 'Reminders' })).toBeNull()
 })
@@ -181,7 +149,7 @@ test('Snooze in a summary list snoozes that Reminder and leaves the rest listed'
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Review/ })
 
-  await emit('openReminders', 7)
+  await core!.emit('openReminders', 7)
   let palette = await screen.findByRole('dialog', { name: 'Reminders' })
   await fireEvent.click(within(palette).getByRole('option', { name: /Snooze “Review”/ }))
   await waitFor(() => expect(within(palette).queryByRole('option', { name: /Review/ })).toBeNull())
@@ -218,7 +186,7 @@ test('filtering the Reminders never previews an Event behind the palette', async
   await waitFor(() => expect(document.querySelector('.ev.ghost')).toBeNull())
 
   // ...the Reminder list filters only.
-  await emit('openReminders', 7)
+  await core!.emit('openReminders', 7)
   input = within(await screen.findByRole('dialog', { name: 'Reminders' })).getByRole('combobox')
   await fireEvent.input(input, { target: { value: 'Lunch thu 13-14' } })
   await new Promise((resolve) => setTimeout(resolve))
@@ -238,7 +206,7 @@ test('arrowing through a long Reminder list keeps the chosen row in view', async
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Review/ })
 
-  await emit('openReminders', 7)
+  await core!.emit('openReminders', 7)
   const input = within(await screen.findByRole('dialog', { name: 'Reminders' })).getByRole(
     'combobox',
   )
@@ -256,7 +224,7 @@ test('a summary answering late leaves a palette opened meanwhile alone', async (
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Review/ })
 
-  await emit('openReminders', 7)
+  await core!.emit('openReminders', 7)
   await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
   const commands = await screen.findByRole('dialog', { name: 'Commands' })
   const input = within(commands).getByRole('combobox')
@@ -279,7 +247,7 @@ test('a Snooze finishing late closes only the Reminder list that asked', async (
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Review/ })
 
-  await emit('openReminders', 7)
+  await core!.emit('openReminders', 7)
   const list = await screen.findByRole('dialog', { name: 'Reminders' })
   await fireEvent.click(within(list).getByRole('option', { name: /Snooze “Review”/ }))
   await fireEvent.keyDown(within(list).getByRole('combobox'), { key: 'Escape' })
@@ -302,7 +270,7 @@ test('a summary over a long-arrowed command list starts on its first row', async
   for (let i = 0; i < 12; i++)
     await fireEvent.keyDown(within(commands).getByRole('combobox'), { key: 'ArrowDown' })
 
-  await emit('openReminders', 7)
+  await core!.emit('openReminders', 7)
   const list = await screen.findByRole('dialog', { name: 'Reminders' })
   await waitFor(() =>
     expect(
@@ -325,7 +293,7 @@ test('filtering keeps the chosen row in view even when it stays the first', asyn
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Review/ })
 
-  await emit('openReminders', 7)
+  await core!.emit('openReminders', 7)
   const input = within(await screen.findByRole('dialog', { name: 'Reminders' })).getByRole(
     'combobox',
   )
@@ -338,7 +306,7 @@ test('filtering keeps the chosen row in view even when it stays the first', asyn
 test('Recent Reminders lists those shown lately, without any notification', async () => {
   // As after a restart: no summary is known, the store still has them.
   const calls = serve(() => [friday(), planning()], {
-    get_occurrence: () => detail(planning()),
+    get_occurrence: () => aDetail(planning()),
     recent_reminders: () => [reminder(planning()), reminder(friday())],
   })
   render(WeekView, { zone: 'UTC' })
@@ -399,7 +367,7 @@ test('Recent Reminders answering late never replaces a summary tapped since', as
   await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
   const commands = await screen.findByRole('dialog', { name: 'Commands' })
   await fireEvent.click(within(commands).getByRole('option', { name: 'Recent Reminders…' }))
-  await emit('openReminders', 7)
+  await core!.emit('openReminders', 7)
   const palette = await screen.findByRole('dialog', { name: 'Reminders' })
   answer([reminder(friday()), reminder(planning())])
   await new Promise((resolve) => setTimeout(resolve))

@@ -1,82 +1,60 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { emit } from '@tauri-apps/api/event'
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { AbsenceView, OccurrenceView, RangeQuery, RangeView, TimeEntryView } from '../api'
-import { idleSyncActivity } from '../api'
+import {
+  aCalendar,
+  anOccurrence,
+  fakeCore,
+  zoned,
+  type FakeCore,
+  type FakeOverrides,
+} from '../testing/fake-core'
 import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
 
 const calendars = [
-  { id: 1, accountId: 1, name: 'Work', gone: false, color: '#6e56cf' },
-  { id: 2, accountId: 1, name: 'Home', gone: false, color: '#0b8fd6' },
+  aCalendar({ id: 1, name: 'Work' }),
+  aCalendar({ id: 2, name: 'Home', color: '#0b8fd6' }),
 ]
 
 function timed(title: string, startUtc: string, endUtc: string, calendarId = 1): OccurrenceView {
-  const at = (instantUtc: string) => ({ local: '', zoneId: 'UTC', instantUtc })
-  return {
+  return anOccurrence({
     id: { calendarId, uid: title, recurrenceId: null },
     title,
-    description: null,
-    categories: [],
-    class: 'public',
-    allDay: false,
-    start: at(startUtc),
-    end: at(endUtc),
-    isSeries: false,
-    isFirst: false,
-    isOverride: false,
-    isInvitation: false,
-    foreignZone: false,
-    readOnly: false,
-    calendarReadOnly: false,
-    calendarDisabled: false,
-    declined: false,
-    pending: false,
-    conflict: false,
-  }
+    start: zoned(startUtc),
+    end: zoned(endUtc),
+  })
 }
 
 /** What a range handler answers: Occurrences, a full range answer, or one still in flight. */
 type RangeAnswer = OccurrenceView[] | RangeView | Promise<RangeView>
 
 /** Serves the week view's commands; `occurrences` answers each range. */
-function serve(
-  occurrences: (query: RangeQuery) => RangeAnswer,
-  more: Record<string, (args: Args) => unknown> = {},
-) {
+/** The fake serving the current test, closed after it. */
+let core: FakeCore | undefined
+
+/** Serves the week view's commands; `occurrences` answers each range. */
+function serve(occurrences: (query: RangeQuery) => RangeAnswer, more: FakeOverrides = {}) {
   const queries: RangeQuery[] = []
-  const calls: string[] = []
-  mockIPC(
-    (cmd, args) => {
-      calls.push(cmd)
-      if (cmd === 'list_calendars') {
-        const handler = more[cmd]
-        return handler ? handler(args as Args) : calendars
-      }
-      if (cmd === 'get_range') {
-        const query = (args as { query: RangeQuery }).query
-        queries.push(query)
-        const answer = occurrences(query)
-        return Array.isArray(answer) ? { occurrences: answer } : answer
-      }
-      if (cmd === 'get_category_colors' && !more[cmd]) return []
-      if (cmd === 'sync_activity' && !more[cmd]) return idleSyncActivity
-      if (cmd === 'get_autostart' && !more[cmd]) return false
-      if (cmd === 'sync_outcomes' && !more[cmd]) return []
-      if (cmd === 'take_opened_ics' && !more[cmd]) return []
-      if (cmd === 'acknowledge_sync_outcome' && !more[cmd]) return true
-      const handler = more[cmd]
-      if (!handler) throw new Error(`unexpected command ${cmd}`)
-      return handler(args as Args)
+  core = fakeCore({
+    ...more,
+    list_calendars: (args: Record<string, unknown>) => {
+      const handler = more.list_calendars
+      if (handler === undefined) return calendars
+      return typeof handler === 'function' ? handler(args) : handler
     },
-    { shouldMockEvents: true },
-  )
-  return { queries, calls }
+    get_range: (args: Record<string, unknown>) => {
+      const query = (args as { query: RangeQuery }).query
+      queries.push(query)
+      const answer = occurrences(query)
+      return Array.isArray(answer) ? { occurrences: answer } : answer
+    },
+  })
+  return { queries }
 }
 
 beforeEach(() => {
@@ -93,7 +71,8 @@ afterEach(async () => {
   // Unmount first, and let the view stop listening through the mocked IPC.
   cleanup()
   await new Promise((resolve) => setTimeout(resolve))
-  clearMocks()
+  core?.close()
+  core = undefined
   vi.useRealTimers()
 })
 
@@ -186,7 +165,7 @@ test('a login change drops the preload before the tracker is re-read', async () 
 
   // A switch while the tracker is still being re-read: the old login's
   // preload must already be gone, so the week is read.
-  const announced = emit('clockodoChanged', null)
+  const announced = core!.emit('clockodoChanged', null)
   await fireEvent.keyDown(window, { key: 'l' })
   await screen.findByRole('button', { name: /W52/ })
   await vi.waitFor(() =>
@@ -317,7 +296,7 @@ test('a cached week still refreshes its Time entries from the Time tracker', asy
   const refreshes: Args[] = []
   serve(() => [], {
     get_clockodo_status: () => ada,
-    refresh_time_entries: (args) => {
+    refresh_time_entries: (args: Args) => {
       refreshes.push(args)
       return null
     },
@@ -420,7 +399,7 @@ test('a read settling during a login change leaves the indicator to the replacem
   await vi.waitFor(() => expect(trackerReads).toBe(1))
   expect(screen.getByText('Loading week…')).toBeTruthy()
 
-  const announced = emit('clockodoChanged', null)
+  const announced = core!.emit('clockodoChanged', null)
   await vi.waitFor(() => expect(trackerReads).toBe(2))
 
   // The old read settles before the replacement starts: its login is gone,
@@ -595,7 +574,7 @@ test('calendarChanged drops the preload, so the shown week is read again', async
   await screen.findByRole('button', { name: /W51/ })
   await vi.waitFor(() => expect(queries).toHaveLength(2))
 
-  await emit('calendarChanged', { calendarIds: [1] })
+  await core!.emit('calendarChanged', { calendarIds: [1] })
   // Without the drop the reload would paint from the cache and ask nothing.
   await vi.waitFor(() =>
     expect(queries.filter((query) => query.fromDate === '2026-12-14')).toHaveLength(2),
@@ -608,7 +587,7 @@ test('timeEntriesChanged drops the preload too', async () => {
   await screen.findByRole('button', { name: /W51/ })
   await vi.waitFor(() => expect(queries).toHaveLength(2))
 
-  await emit('timeEntriesChanged', null)
+  await core!.emit('timeEntriesChanged', null)
   await vi.waitFor(() =>
     expect(queries.filter((query) => query.fromDate === '2026-12-14')).toHaveLength(2),
   )
@@ -901,13 +880,13 @@ test.each(['click', 'Enter'])(
 )
 
 test('Sync now in the palette asks the core to sync', async () => {
-  const { calls } = serve(() => [], { sync_now: () => null })
+  serve(() => [], { sync_now: () => null })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
 
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   await fireEvent.click(screen.getByRole('option', { name: /Sync now/ }))
-  expect(calls).toContain('sync_now')
+  expect(core!.calls().map(([cmd]) => cmd)).toContain('sync_now')
 })
 
 test('the palette turns starting at login off, and follows the state the system kept', async () => {
@@ -916,7 +895,7 @@ test('the palette turns starting at login off, and follows the state the system 
     get_autostart: () => true,
     // The system may keep a state other than the one asked for (another
     // process wrote the entry): the label must follow what it kept.
-    set_autostart: (args) => {
+    set_autostart: (args: Args) => {
       asked.push((args as { enabled: boolean }).enabled)
       return true
     },
@@ -1103,7 +1082,9 @@ test('under a Sunday-first locale, choosing Monday re-queries Monday-first and s
 
 test('a gone Calendar is struck through and named in the legend', async () => {
   serve(() => [], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }],
+    list_calendars: () => [
+      aCalendar({ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }),
+    ],
   })
   render(WeekView, { zone: 'UTC' })
 
@@ -1115,8 +1096,10 @@ test('a gone Calendar is struck through and named in the legend', async () => {
 })
 
 test('gone Calendars are excluded from quick-create defaults', async () => {
-  const { calls } = serve(() => [], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }],
+  serve(() => [], {
+    list_calendars: () => [
+      aCalendar({ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }),
+    ],
   })
   render(WeekView, { zone: 'UTC' })
 
@@ -1129,13 +1112,20 @@ test('gone Calendars are excluded from quick-create defaults', async () => {
   await fireEvent.keyDown(screen.getByRole('combobox', { name: 'Command' }), { key: 'Enter' })
 
   expect(screen.queryByRole('dialog', { name: 'New Event' })).toBeNull()
-  expect(calls).not.toContain('create_event')
+  expect(core!.calls().map(([cmd]) => cmd)).not.toContain('create_event')
 })
 
 test('read-only Calendars show an eye in the legend and never a quick-create default', async () => {
-  const { calls } = serve(() => [], {
+  serve(() => [], {
     list_calendars: () => [
-      { id: 1, accountId: 1, name: 'Shared', gone: false, readOnly: true, color: '#12a37f' },
+      aCalendar({
+        id: 1,
+        accountId: 1,
+        name: 'Shared',
+        gone: false,
+        readOnly: true,
+        color: '#12a37f',
+      }),
     ],
   })
   render(WeekView, { zone: 'UTC' })
@@ -1150,14 +1140,28 @@ test('read-only Calendars show an eye in the legend and never a quick-create def
   await fireEvent.keyDown(screen.getByRole('combobox', { name: 'Command' }), { key: 'Enter' })
 
   expect(screen.queryByRole('dialog', { name: 'New Event' })).toBeNull()
-  expect(calls).not.toContain('create_event')
+  expect(core!.calls().map(([cmd]) => cmd)).not.toContain('create_event')
 })
 
 test('Calendars render their stored colours, not their list position', async () => {
   serve(() => [timed('Standup', '2026-12-14T09:00:00Z', '2026-12-14T09:15:00Z')], {
     list_calendars: () => [
-      { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#d9473f' },
-      { id: 2, accountId: 1, name: 'Home', gone: false, readOnly: false, color: '#12a37f' },
+      aCalendar({
+        id: 1,
+        accountId: 1,
+        name: 'Work',
+        gone: false,
+        readOnly: false,
+        color: '#d9473f',
+      }),
+      aCalendar({
+        id: 2,
+        accountId: 1,
+        name: 'Home',
+        gone: false,
+        readOnly: false,
+        color: '#12a37f',
+      }),
     ],
   })
   render(WeekView, { zone: 'UTC' })
@@ -1180,10 +1184,10 @@ test('the legend shows stored Calendar colours but offers no colour editing', as
 })
 
 test('quick-create rejects an explicit gone Calendar name', async () => {
-  const { calls } = serve(() => [], {
+  serve(() => [], {
     list_calendars: () => [
-      { id: 1, accountId: 1, name: 'Old Work', gone: true },
-      { id: 2, accountId: 1, name: 'Home', gone: false },
+      aCalendar({ id: 1, accountId: 1, name: 'Old Work', gone: true }),
+      aCalendar({ id: 2, accountId: 1, name: 'Home', gone: false }),
     ],
   })
   render(WeekView, { zone: 'UTC' })
@@ -1197,14 +1201,14 @@ test('quick-create rejects an explicit gone Calendar name', async () => {
   await fireEvent.keyDown(screen.getByRole('combobox', { name: 'Command' }), { key: 'Enter' })
 
   expect(screen.queryByRole('option', { name: /Create/ })).toBeNull()
-  expect(calls).not.toContain('create_event')
+  expect(core!.calls().map(([cmd]) => cmd)).not.toContain('create_event')
 })
 
 test('quick-create falls back to an enabled name when a disabled Calendar matches first', async () => {
   serve(() => [], {
     list_calendars: () => [
-      { id: 1, accountId: 1, name: 'Workshop', gone: false, disabled: true },
-      { id: 2, accountId: 1, name: 'Work', gone: false },
+      aCalendar({ id: 1, accountId: 1, name: 'Workshop', gone: false, disabled: true }),
+      aCalendar({ id: 2, accountId: 1, name: 'Work', gone: false }),
     ],
   })
   render(WeekView, { zone: 'UTC' })
@@ -1224,7 +1228,7 @@ test('a syncStatusChanged event shows and clears the syncing note in the header'
   await screen.findByRole('button', { name: /W51/ })
   expect(screen.queryByText('Syncing…')).toBeNull()
 
-  await emit('syncStatusChanged', {
+  await core!.emit('syncStatusChanged', {
     active: true,
     calendarIds: [],
     timeTracking: false,
@@ -1234,7 +1238,7 @@ test('a syncStatusChanged event shows and clears the syncing note in the header'
   const header = screen.getByRole('banner')
   expect(await within(header).findByText('Syncing…')).toBeTruthy()
 
-  await emit('syncStatusChanged', {
+  await core!.emit('syncStatusChanged', {
     active: false,
     calendarIds: [],
     timeTracking: false,
@@ -1248,7 +1252,7 @@ test('a syncStatusChanged event shows and clears the syncing note in the header'
 test('a live sync outcome acknowledges its id', async () => {
   let acknowledged: unknown
   serve(() => [], {
-    acknowledge_sync_outcome: (args) => {
+    acknowledge_sync_outcome: (args: Args) => {
       acknowledged = (args as { id: number }).id
       return true
     },
@@ -1256,7 +1260,7 @@ test('a live sync outcome acknowledges its id', async () => {
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
 
-  await emit('syncOutcome', {
+  await core!.emit('syncOutcome', {
     id: 7,
     accounts: [
       {
@@ -1275,7 +1279,7 @@ test('a sync outcome reports both a deleted Calendar and a failed Calendar', asy
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
 
-  await emit('syncOutcome', {
+  await core!.emit('syncOutcome', {
     id: 2,
     accounts: [
       {
@@ -1340,7 +1344,7 @@ test('a mounted outcome and its earlier query result are shown once', async () =
   render(WeekView, { zone: 'UTC' })
 
   expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()
-  await emit('syncOutcome', outcome)
+  await core!.emit('syncOutcome', outcome)
   expect(screen.getByText(/1 Calendar could not sync/)).toBeTruthy()
 })
 
@@ -1355,7 +1359,7 @@ test('a live outcome arriving during the initial drain is kept with drained outc
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
 
-  await emit('syncOutcome', {
+  await core!.emit('syncOutcome', {
     id: 5,
     accounts: [
       {
@@ -1404,7 +1408,7 @@ test('drained and live copies of one emission are shown once, identical emission
     ],
   })
 
-  await emit('syncOutcome', failed(1))
+  await core!.emit('syncOutcome', failed(1))
   expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()
 
   settleDrain?.([failed(1), failed(2)])
@@ -1417,7 +1421,7 @@ test('an informational sync outcome does not clear another Account failure', asy
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
 
-  await emit('syncOutcome', {
+  await core!.emit('syncOutcome', {
     id: 1,
     accounts: [
       {
@@ -1428,7 +1432,7 @@ test('an informational sync outcome does not clear another Account failure', asy
   })
   expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()
 
-  await emit('syncOutcome', {
+  await core!.emit('syncOutcome', {
     id: 2,
     accounts: [
       {
@@ -1449,7 +1453,7 @@ test('the header keeps a live status region for sync, empty while idle', async (
   const status = within(header).getByRole('status')
   expect(status.textContent).toBe('')
 
-  await emit('syncStatusChanged', {
+  await core!.emit('syncStatusChanged', {
     active: true,
     calendarIds: [],
     timeTracking: false,
@@ -1459,7 +1463,7 @@ test('the header keeps a live status region for sync, empty while idle', async (
   expect(await within(header).findByText('Syncing…')).toBeTruthy()
   expect(status.textContent).toBe('Syncing')
 
-  await emit('syncStatusChanged', {
+  await core!.emit('syncStatusChanged', {
     active: false,
     calendarIds: [],
     timeTracking: false,
@@ -1490,7 +1494,7 @@ test('a known plan shows the approximate Calendar count in the header', async ()
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
 
-  await emit('syncStatusChanged', {
+  await core!.emit('syncStatusChanged', {
     active: true,
     calendarIds: [],
     timeTracking: false,
@@ -1512,7 +1516,7 @@ test('a syncing Calendar is described as syncing beside its legend entry', async
   const described = (button: HTMLElement) =>
     document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent
 
-  await emit('syncStatusChanged', {
+  await core!.emit('syncStatusChanged', {
     active: true,
     calendarIds: [1],
     timeTracking: false,
@@ -1523,7 +1527,7 @@ test('a syncing Calendar is described as syncing beside its legend entry', async
   expect(described(await screen.findByRole('button', { name: 'Work' }))).toBe('Syncing')
   expect(described(screen.getByRole('button', { name: 'Home' }))).toBe('')
 
-  await emit('syncStatusChanged', {
+  await core!.emit('syncStatusChanged', {
     active: true,
     calendarIds: [],
     timeTracking: false,
@@ -1541,7 +1545,7 @@ test('refreshing Time entries marks the view switch segment', async () => {
     document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent
   expect(described()).toBe('')
 
-  await emit('syncStatusChanged', {
+  await core!.emit('syncStatusChanged', {
     active: true,
     calendarIds: [],
     timeTracking: true,
@@ -1559,7 +1563,7 @@ test('a calendarChanged event re-pulls the week', async () => {
   await screen.findByRole('article', { name: /Standup/ })
 
   title = 'Daily'
-  await emit('calendarChanged', { calendarIds: [1] })
+  await core!.emit('calendarChanged', { calendarIds: [1] })
   expect(await screen.findByRole('article', { name: /Daily/ })).toBeTruthy()
   // The week is read again, and the month preload follows it.
   await vi.waitFor(() => expect(queries).toHaveLength(4))
@@ -1580,14 +1584,16 @@ test('calendarChanged updates Calendars even when the week read fails', async ()
 
   broken = true
   listed = [{ ...calendars[0], name: 'Renamed' }, { ...calendars[1] }]
-  await emit('calendarChanged', { calendarIds: [1] })
+  await core!.emit('calendarChanged', { calendarIds: [1] })
   // The range read fails, but the Calendar preference still lands.
   expect(await screen.findByRole('button', { name: 'Renamed' })).toBeTruthy()
 })
 
 test('a rejected gone-Calendar removal shows a message', async () => {
   serve(() => [], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }],
+    list_calendars: () => [
+      aCalendar({ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }),
+    ],
     remove_calendar: () => {
       throw new Error('Calendar still has Pending changes')
     },
@@ -1891,7 +1897,7 @@ test('an icsOpened event arriving later opens its dialog', async () => {
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
   waiting = [{ name: 'late.ics', bytes: [66], problem: null }]
-  await emit('icsOpened', null)
+  await core!.emit('icsOpened', null)
   expect(await screen.findByRole('dialog', { name: 'Import late.ics' })).toBeTruthy()
   expect(await screen.findByText('The file holds no Events')).toBeTruthy()
 })
@@ -1968,4 +1974,10 @@ test('a picked file that cannot be read is explained, not dropped', async () => 
   vi.spyOn(file, 'arrayBuffer').mockRejectedValue(new Error('not readable'))
   await fireEvent.change(input, { target: { files: [file] } })
   expect(await screen.findByText(/The file can't be read/)).toBeTruthy()
+})
+
+test('a Calendar list given as a value is served as-is', async () => {
+  serve(() => [], { list_calendars: [calendars[0]] })
+  render(WeekView, { zone: 'UTC' })
+  expect(await screen.findByRole('button', { name: 'Work' })).toBeTruthy()
 })

@@ -1,50 +1,34 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { emit } from '@tauri-apps/api/event'
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { MutationResult, OccurrenceView, RangeQuery } from '../api'
-import { idleSyncActivity } from '../api'
+import {
+  aCalendar,
+  anOccurrence,
+  fakeCore,
+  zoned,
+  type FakeCore,
+  type FakeOverrides,
+} from '../testing/fake-core'
 import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
 
-const calendars = [{ id: 1, accountId: 1, name: 'Work', gone: false, color: '#6e56cf' }]
+const calendars = [aCalendar({ id: 1, name: 'Work' })]
 
 function timed(title: string, startUtc: string, endUtc: string): OccurrenceView {
-  const at = (instantUtc: string) => ({ local: '', zoneId: 'UTC', instantUtc })
-  return {
+  return anOccurrence({
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
-    description: null,
-    categories: [],
-    class: 'public',
-    allDay: false,
-    start: at(startUtc),
-    end: at(endUtc),
-    isSeries: false,
-    isFirst: false,
-    isOverride: false,
-    isInvitation: false,
-    foreignZone: false,
-    readOnly: false,
-    calendarReadOnly: false,
-    calendarDisabled: false,
-    declined: false,
-    pending: false,
-    conflict: false,
-  }
+    start: zoned(startUtc),
+    end: zoned(endUtc),
+  })
 }
 
 function allDay(title: string, start: string, end: string): OccurrenceView {
-  return {
-    ...timed(title, '', ''),
-    allDay: true,
-    start,
-    end,
-  }
+  return anOccurrence({ title, allDay: true, start, end })
 }
 
 const result = (upserted: OccurrenceView[] = []): MutationResult => ({
@@ -52,31 +36,19 @@ const result = (upserted: OccurrenceView[] = []): MutationResult => ({
   removed: [],
 })
 
-function serve(
-  occurrences: (query: RangeQuery) => OccurrenceView[],
-  more: Record<string, (args: Args) => unknown> = {},
-) {
-  const calls: [string, Args][] = []
-  mockIPC(
-    (cmd, args) => {
-      calls.push([cmd, args as Args])
-      if (cmd === 'list_calendars') return calendars
-      if (cmd === 'get_range') {
-        const query = (args as { query: RangeQuery }).query
-        return { occurrences: occurrences(query) }
-      }
-      if (cmd === 'sync_activity') return idleSyncActivity
-      if (cmd === 'get_autostart') return false
-      if (cmd === 'get_category_colors') return []
-      if (cmd === 'sync_outcomes') return []
-      if (cmd === 'acknowledge_sync_outcome') return true
-      const handler = more[cmd]
-      if (!handler) throw new Error(`unexpected command ${cmd}`)
-      return handler(args as Args)
+/** The fake serving the current test, closed after it. */
+let core: FakeCore | undefined
+
+function serve(occurrences: (query: RangeQuery) => OccurrenceView[], more: FakeOverrides = {}) {
+  core = fakeCore({
+    ...more,
+    list_calendars: calendars,
+    get_range: (args: Args) => {
+      const query = (args as { query: RangeQuery }).query
+      return { occurrences: occurrences(query) }
     },
-    { shouldMockEvents: true },
-  )
-  return calls
+  })
+  return core.calls()
 }
 
 // Wednesday, December 16th, 2026. The week runs Mon 14th to Sun 20th.
@@ -91,7 +63,8 @@ beforeEach(() => {
 afterEach(async () => {
   cleanup()
   await new Promise((resolve) => setTimeout(resolve))
-  clearMocks()
+  core?.close()
+  core = undefined
   vi.useRealTimers()
   localStorage.removeItem('tca.showWeekend')
 })
@@ -169,7 +142,7 @@ test('Tab skips Occurrences that only fall on hidden days', async () => {
 test('Alt+ArrowRight on a Friday Event moves it to the next drawn day, Monday', async () => {
   localStorage.setItem('tca.showWeekend', 'false')
   const calls = serve(() => [friday()], {
-    update_event: (args) => {
+    update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       return result([timed('Review', `${start}:00Z`, `${end}:00Z`)])
     },
@@ -233,7 +206,7 @@ test('openOccurrence reveals the weekend for that week only and opens the popove
   await screen.findByRole('article', { name: /Review/ })
   expect(screen.queryByRole('article', { name: /Market/ })).toBeNull()
 
-  await emit('openOccurrence', saturday().id)
+  await core!.emit('openOccurrence', saturday().id)
   expect(await screen.findByRole('article', { name: /Market/ })).toBeTruthy()
   const dialog = await screen.findByRole('dialog', { name: 'Market' })
   expect(localStorage.getItem('tca.showWeekend')).toBe('false')
@@ -300,7 +273,7 @@ test('two quick Alt+ArrowRights step Friday to Monday, then Tuesday', async () =
       replyState: null,
       replySupported: false,
     }),
-    update_event: (args) => {
+    update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       const moved = timed('Review', `${start}:00Z`, `${end}:00Z`)
       current = moved
@@ -338,7 +311,7 @@ test('a queued resize that would end on the hidden Saturday is refused at the se
   let arrive: (() => void) | null = null
   let current = timed('Late', '2026-12-18T23:00:00Z', '2026-12-18T23:45:00Z')
   const calls = serve(() => [current], {
-    update_event: (args) => {
+    update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       const moved = timed('Late', `${start}:00Z`, `${end}:00Z`)
       current = moved
@@ -383,7 +356,7 @@ test('a superseded openOccurrence lookup does not replace a popover opened by ha
   })
   let resolveElsewhere: ((value: unknown) => void) | null = null
   serve(() => [friday()], {
-    get_occurrence: (args) =>
+    get_occurrence: (args: Args) =>
       (args.id as OccurrenceView['id']).uid === 'Elsewhere'
         ? new Promise((resolve) => {
             resolveElsewhere = resolve
@@ -393,7 +366,7 @@ test('a superseded openOccurrence lookup does not replace a popover opened by ha
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Review/ })
 
-  await emit('openOccurrence', elsewhere.id)
+  await core!.emit('openOccurrence', elsewhere.id)
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'Enter' })
   await screen.findByRole('dialog', { name: 'Review' })
@@ -426,6 +399,6 @@ test('a Reminder opens its Event even when its Calendar is hidden from the week'
   await screen.findByRole('article', { name: /Review/ })
   expect(screen.queryByRole('article', { name: /Quiet/ })).toBeNull()
 
-  await emit('openOccurrence', quiet.id)
+  await core!.emit('openOccurrence', quiet.id)
   expect(await screen.findByRole('dialog', { name: 'Quiet' })).toBeTruthy()
 })

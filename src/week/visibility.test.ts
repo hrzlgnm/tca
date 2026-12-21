@@ -4,60 +4,25 @@
 // Per-Calendar visibility (issue #145): the legend toggles a Calendar's
 // Events out of the week view, and only out of the view.
 
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { CalendarView, OccurrenceView, TimeEntryView } from '../api'
-import { idleSyncActivity } from '../api'
+import { aCalendar, anOccurrence, fakeCore, zoned, type FakeCore } from '../testing/fake-core'
 import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
 
-type Args = Record<string, unknown>
+const calendar = (id: number, name: string, more: Partial<CalendarView> = {}): CalendarView =>
+  aCalendar({ id, name, ...more })
 
-const calendar = (id: number, name: string, more: Partial<CalendarView> = {}): CalendarView => ({
-  id,
-  accountId: 1,
-  name,
-  serverName: name,
-  displayNameOverride: null,
-  defaultReminder: null,
-  calendarReminderTimed: null,
-  calendarReminderAllDay: null,
-  sourceRemindersSilenced: false,
-  disabled: false,
-  gone: false,
-  readOnly: false,
-  color: '#6e56cf',
-  hidden: false,
-  isDefault: false,
-  ...more,
-})
-
-function timed(title: string, startUtc: string, endUtc: string, calendarId: number) {
-  const at = (instantUtc: string) => ({ local: '', zoneId: 'UTC', instantUtc })
-  return {
+const timed = (title: string, startUtc: string, endUtc: string, calendarId: number) =>
+  anOccurrence({
     id: { calendarId, uid: title, recurrenceId: null },
     title,
-    description: null,
     // Trackable by default: public, with a Leading Category (ADR 0020).
     categories: ['Work'],
-    class: 'public',
-    allDay: false,
-    start: at(startUtc),
-    end: at(endUtc),
-    isSeries: false,
-    isFirst: false,
-    isOverride: false,
-    isInvitation: false,
-    foreignZone: false,
-    readOnly: false,
-    calendarReadOnly: false,
-    calendarDisabled: false,
-    declined: false,
-    pending: false,
-    conflict: false,
-  } satisfies OccurrenceView
-}
+    start: zoned(startUtc),
+    end: zoned(endUtc),
+  })
 
 const standup = timed('Standup', '2026-12-14T09:00:00Z', '2026-12-14T09:30:00Z', 1)
 const dentist = timed('Dentist', '2026-12-14T15:00:00Z', '2026-12-14T16:00:00Z', 2)
@@ -79,47 +44,26 @@ interface Served {
   listed?: Promise<void>
 }
 
+/** The fake serving the current test, closed after it. */
+let core: FakeCore | undefined
+
 /** Serves the week view, keeping `calendars` as the core's store would. */
 function serve(served: Served) {
-  const calls: [string, Args][] = []
-  mockIPC(
-    (cmd, args) => {
-      calls.push([cmd, args as Args])
-      switch (cmd) {
-        case 'list_calendars':
-          return (served.listed ?? Promise.resolve()).then(() => served.calendars)
-        case 'get_range':
-          return { occurrences: served.occurrences ?? [], timeEntries: served.entries ?? [] }
-        case 'set_calendar_hidden': {
-          const { calendarId, hidden } = args as { calendarId: number; hidden: boolean }
-          if (served.refuse?.includes(calendarId)) throw { kind: 'internal', message: 'disk full' }
-          served.calendars = served.calendars.map((c) =>
-            c.id === calendarId ? { ...c, hidden } : c,
-          )
-          return null
-        }
-        case 'sync_activity':
-          return idleSyncActivity
-        case 'get_autostart':
-          return false
-        case 'get_category_colors':
-          return []
-        case 'sync_outcomes':
-          return []
-        case 'acknowledge_sync_outcome':
-          return true
-        case 'get_clockodo_status':
-          return served.tracked
-            ? { email: 'ada@example.org', userName: 'Ada', needsLogin: false, editLock: null }
-            : null
-        case 'refresh_time_entries':
-          return null
-      }
-      throw new Error(`unexpected command ${cmd}`)
+  let calendars = served.calendars
+  core = fakeCore({
+    list_calendars: () => (served.listed ?? Promise.resolve()).then(() => calendars),
+    get_range: () => ({ occurrences: served.occurrences ?? [], timeEntries: served.entries ?? [] }),
+    set_calendar_hidden: (args: Record<string, unknown>) => {
+      const { calendarId, hidden } = args as { calendarId: number; hidden: boolean }
+      if (served.refuse?.includes(calendarId)) throw { kind: 'internal', message: 'disk full' }
+      calendars = calendars.map((c) => (c.id === calendarId ? { ...c, hidden } : c))
+      return null
     },
-    { shouldMockEvents: true },
-  )
-  return calls
+    get_clockodo_status: served.tracked
+      ? { email: 'ada@example.org', userName: 'Ada', needsLogin: false, editLock: null }
+      : null,
+  })
+  return core
 }
 
 beforeEach(() => {
@@ -131,7 +75,8 @@ beforeEach(() => {
 afterEach(async () => {
   cleanup()
   await new Promise((resolve) => setTimeout(resolve))
-  clearMocks()
+  core?.close()
+  core = undefined
   vi.useRealTimers()
 })
 
@@ -139,7 +84,7 @@ const legendButton = (name: string) =>
   within(screen.getByRole('list', { name: 'Calendars' })).getByRole('button', { name })
 
 test('clicking a legend name hides its Events and dims the row, clicking again shows them', async () => {
-  const calls = serve({
+  const fake = serve({
     calendars: [calendar(1, 'Work'), calendar(2, 'Home')],
     occurrences: [standup, dentist, holiday],
   })
@@ -155,7 +100,7 @@ test('clicking a legend name hides its Events and dims the row, clicking again s
   expect(screen.getByRole('article', { name: /Standup/ })).toBeTruthy()
   expect(legendButton('Home').getAttribute('aria-pressed')).toBe('false')
   expect(legendButton('Home').closest('li')?.classList.contains('hidden')).toBe(true)
-  expect(calls).toContainEqual(['set_calendar_hidden', { calendarId: 2, hidden: true }])
+  expect(fake.calls()).toContainEqual(['set_calendar_hidden', { calendarId: 2, hidden: true }])
 
   await fireEvent.click(legendButton('Home'))
   expect(await screen.findByRole('article', { name: /Dentist/ })).toBeTruthy()
@@ -199,7 +144,7 @@ test('quick-create defaults to the first shown writable Calendar; its picker sti
 })
 
 test('with no shown writable Calendar, a grid click creates nothing', async () => {
-  const calls = serve({
+  const fake = serve({
     calendars: [calendar(1, 'Work', { hidden: true }), calendar(2, 'Shared', { readOnly: true })],
   })
   render(WeekView, { zone: 'UTC' })
@@ -211,7 +156,7 @@ test('with no shown writable Calendar, a grid click creates nothing', async () =
   )
   expect(screen.queryByRole('dialog', { name: 'New Event' })).toBeNull()
   expect(screen.queryByRole('article', { name: /New Event/ })).toBeNull()
-  expect(calls.map(([cmd]) => cmd)).not.toContain('create_event')
+  expect(fake.calls().map(([cmd]) => cmd)).not.toContain('create_event')
 })
 
 test('a hidden Calendar counts in neither the lane’s untracked spans nor the day totals', async () => {
@@ -256,7 +201,7 @@ test('the hidden-weekend hint does not count a hidden Calendar’s Events', asyn
 })
 
 test('hiding every Calendar says so, and Show all brings them all back', async () => {
-  const calls = serve({
+  const fake = serve({
     calendars: [
       calendar(1, 'Work'),
       calendar(2, 'Shared', { readOnly: true, hidden: true }),
@@ -276,12 +221,12 @@ test('hiding every Calendar says so, and Show all brings them all back', async (
   expect(screen.queryByText('All Calendars hidden')).toBeNull()
   expect(legendButton('Work').getAttribute('aria-pressed')).toBe('true')
   expect(legendButton('read-only Shared').getAttribute('aria-pressed')).toBe('true')
-  expect(calls).toContainEqual(['set_calendar_hidden', { calendarId: 2, hidden: false }])
-  expect(calls).not.toContainEqual(['set_calendar_hidden', { calendarId: 3, hidden: false }])
+  expect(fake.calls()).toContainEqual(['set_calendar_hidden', { calendarId: 2, hidden: false }])
+  expect(fake.calls()).not.toContainEqual(['set_calendar_hidden', { calendarId: 3, hidden: false }])
 })
 
 test('a disabled Calendar leaves the legend and grid, and Show all never un-hides it', async () => {
-  const calls = serve({
+  const fake = serve({
     calendars: [calendar(1, 'Work'), calendar(2, 'Dormant', { disabled: true, hidden: true })],
     occurrences: [standup, dentist],
   })
@@ -295,8 +240,8 @@ test('a disabled Calendar leaves the legend and grid, and Show all never un-hide
   expect(await screen.findByText('All Calendars hidden')).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Show all' }))
   await screen.findByRole('article', { name: /Standup/ })
-  expect(calls).toContainEqual(['set_calendar_hidden', { calendarId: 1, hidden: false }])
-  expect(calls).not.toContainEqual(['set_calendar_hidden', { calendarId: 2, hidden: false }])
+  expect(fake.calls()).toContainEqual(['set_calendar_hidden', { calendarId: 1, hidden: false }])
+  expect(fake.calls()).not.toContainEqual(['set_calendar_hidden', { calendarId: 2, hidden: false }])
 })
 
 test('a disabled but not hidden Calendar filters its Occurrences on its own', async () => {
@@ -402,9 +347,9 @@ test('Enter on a focused legend name toggles it rather than opening the selected
 test('a quick-create before the Calendars have loaded does nothing rather than ask for an Account', async () => {
   let release = () => {}
   const listed = new Promise<void>((resolve) => (release = resolve))
-  const calls = serve({ calendars: [calendar(1, 'Work')], listed })
+  const fake = serve({ calendars: [calendar(1, 'Work')], listed })
   render(WeekView, { zone: 'UTC' })
-  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('list_calendars'))
+  await waitFor(() => expect(fake.calls().map(([cmd]) => cmd)).toContain('list_calendars'))
 
   await clickGrid(2, 13)
   expect(screen.queryByTestId('toast')).toBeNull()

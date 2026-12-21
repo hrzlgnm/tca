@@ -3,18 +3,24 @@
 
 // Booking and showing Absences (#128).
 
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { AbsenceView, OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../api'
-import { idleSyncActivity } from '../api'
+import {
+  aCalendar,
+  aDetail,
+  anAbsence,
+  anOccurrence,
+  aTimeEntry,
+  fakeCore,
+  zoned,
+  type FakeCore,
+} from '../testing/fake-core'
 import { absenceDateText, absenceSpanText } from './absence'
 import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
 
-type Args = Record<string, unknown>
-
-const calendars = [{ id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false }]
+const calendars = [aCalendar({ id: 1, name: 'Work' })]
 const ada: TimeTrackerStatus = {
   email: 'ada@example.org',
   userName: 'Ada',
@@ -23,58 +29,27 @@ const ada: TimeTrackerStatus = {
 }
 
 function timed(title: string, startUtc: string, endUtc: string): OccurrenceView {
-  const at = (instantUtc: string) => ({ local: '', zoneId: 'UTC', instantUtc })
-  return {
+  return anOccurrence({
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
-    description: null,
     // Trackable by default: public, with a Leading Category (ADR 0020).
     categories: ['Work'],
-    class: 'public',
-    allDay: false,
-    start: at(startUtc),
-    end: at(endUtc),
-    isSeries: false,
-    isFirst: false,
-    isOverride: false,
-    isInvitation: false,
-    foreignZone: false,
-    readOnly: false,
-    calendarReadOnly: false,
-    calendarDisabled: false,
-    declined: false,
-    pending: false,
-    conflict: false,
-  }
+    start: zoned(startUtc),
+    end: zoned(endUtc),
+  })
 }
 
-const mockups: TimeEntryView = {
-  id: 1,
-  start: '2026-12-14T08:00:00Z',
-  end: '2026-12-14T09:00:00Z',
-  customer: 'Acme',
-  project: 'Website',
-  service: 'Design',
-  text: 'Mockups',
-  billable: true,
-  clipped: false,
-  customerId: 1,
-  projectId: 10,
-  subprojectId: null,
-  serviceId: 5,
-}
+const mockups: TimeEntryView = aTimeEntry()
 
 /** The Absence Clockodo answers a booking with: enquired, not approved. */
-const bookedAbsence: AbsenceView = {
+const bookedAbsence: AbsenceView = anAbsence({
   id: 77,
   startDate: '2026-12-16',
   endDate: '2026-12-18',
-  absenceType: 1,
   status: 'enquired',
-  halfDay: false,
   note: 'Christmas',
   countDays: 3,
-}
+})
 
 interface Served {
   tracker?: TimeTrackerStatus | null
@@ -100,92 +75,69 @@ interface Served {
   bookGate?: Promise<void>
 }
 
+/** The fake serving the current test, closed after it. */
+let core: FakeCore | undefined
+
 function serve(served: Served) {
-  const calls: [string, Args][] = []
   const liveEntries = (served.entries ?? []).map((one) => ({ ...one }))
   const liveAbsences = (served.absences ?? []).map((one) => ({ ...one }))
-  mockIPC(
-    async (cmd, args) => {
-      calls.push([cmd, args as Args])
-      switch (cmd) {
-        case 'list_calendars':
-          return calendars
-        case 'get_range': {
-          const toDate = (args as { query?: { toDate?: string } }).query?.toDate ?? ''
-          const outside = served.spanEntries && toDate >= '2026-12-21'
-          if (outside) {
-            if (served.spanGate) await served.spanGate
-            if (served.spanError) throw served.spanError
-          }
-          return {
-            occurrences: served.occurrences ?? [],
-            timeEntries: outside ? served.spanEntries : liveEntries,
-            absences: liveAbsences,
-          }
-        }
-        case 'sync_activity':
-          return idleSyncActivity
-        case 'get_autostart':
-          return false
-        case 'get_category_colors':
-          return []
-        case 'sync_outcomes':
-          return []
-        case 'acknowledge_sync_outcome':
-          return true
-        case 'get_clockodo_status':
-          return served.tracker ?? null
-        case 'refresh_time_entries':
-          if (served.refreshError) throw served.refreshError
-          return null
-        case 'get_occurrence': {
-          const { id } = args as { id: OccurrenceView['id'] }
-          const occurrence = (served.occurrences ?? []).find((one) => one.id.uid === id.uid)
-          return {
-            occurrence,
-            calendarName: 'Work',
-            location: null,
-            originalZone: null,
-            organizer: null,
-            attendees: [],
-            replyState: null,
-          }
-        }
-        case 'book_absence': {
-          if (served.bookError) throw served.bookError
-          const made = served.bookedAbsence ?? bookedAbsence
-          const answer = () => {
-            if (!liveAbsences.some((one) => one.id === made.id)) liveAbsences.push({ ...made })
-            return made
-          }
-          return served.bookGate ? served.bookGate.then(answer) : answer()
-        }
-        case 'get_clockodo_pickers':
-        case 'get_clockodo_booking_pickers':
-          return served.pickers ?? { customers: [], projects: [], subprojects: [], services: [] }
-        case 'get_customer_booking_preferences':
-          return []
-        case 'get_tracking_suggestion':
-          return null
-        case 'get_last_used_choice':
-          return null
-        case 'update_time_entry':
-          return { entry: mockups }
-        case 'delete_time_entry': {
-          if (served.deleteError) throw served.deleteError
-          const { entryId } = args as { entryId: number }
-          const index = liveEntries.findIndex((one) => one.id === entryId)
-          if (index >= 0) liveEntries.splice(index, 1)
-          return null
-        }
-        case 'book_tracking':
-          return { entry: { ...mockups, id: 900 } }
+  core = fakeCore({
+    list_calendars: calendars,
+    get_range: async (args: Record<string, unknown>) => {
+      const toDate = (args as { query?: { toDate?: string } }).query?.toDate ?? ''
+      const outside = served.spanEntries && toDate >= '2026-12-21'
+      if (outside) {
+        if (served.spanGate) await served.spanGate
+        if (served.spanError) throw served.spanError
       }
-      throw new Error(`unexpected command ${cmd}`)
+      return {
+        occurrences: served.occurrences ?? [],
+        timeEntries: outside ? served.spanEntries : liveEntries,
+        absences: liveAbsences,
+      }
     },
-    { shouldMockEvents: true },
-  )
-  return calls
+    get_clockodo_status: () => served.tracker ?? null,
+    refresh_time_entries: () => {
+      if (served.refreshError) throw served.refreshError
+      return null
+    },
+    get_occurrence: (args: Record<string, unknown>) => {
+      const { id } = args as { id: OccurrenceView['id'] }
+      const occurrence = (served.occurrences ?? []).find((one) => one.id.uid === id.uid)
+      return aDetail(occurrence!, { originalZone: null })
+    },
+    book_absence: () => {
+      if (served.bookError) throw served.bookError
+      const made = served.bookedAbsence ?? bookedAbsence
+      const answer = () => {
+        if (!liveAbsences.some((one) => one.id === made.id)) liveAbsences.push({ ...made })
+        return made
+      }
+      return served.bookGate ? served.bookGate.then(answer) : answer()
+    },
+    get_clockodo_pickers: served.pickers ?? {
+      customers: [],
+      projects: [],
+      subprojects: [],
+      services: [],
+    },
+    get_clockodo_booking_pickers: served.pickers ?? {
+      customers: [],
+      projects: [],
+      subprojects: [],
+      services: [],
+    },
+    update_time_entry: { entry: mockups },
+    delete_time_entry: (args: Record<string, unknown>) => {
+      if (served.deleteError) throw served.deleteError
+      const { entryId } = args as { entryId: number }
+      const index = liveEntries.findIndex((one) => one.id === entryId)
+      if (index >= 0) liveEntries.splice(index, 1)
+      return null
+    },
+    book_tracking: { entry: { ...mockups, id: 900 } },
+  })
+  return core.calls()
 }
 
 /** Picks an Absence type in the booking form's own dropdown. */
@@ -212,7 +164,8 @@ beforeEach(() => {
 afterEach(async () => {
   cleanup()
   await new Promise((resolve) => setTimeout(resolve))
-  clearMocks()
+  core?.close()
+  core = undefined
   vi.useRealTimers()
 })
 

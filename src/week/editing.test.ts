@@ -4,12 +4,19 @@
 // Creating, viewing and editing Events in the week view (decision #12),
 // driven through the DOM against a mocked core.
 
-import { emit } from '@tauri-apps/api/event'
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { EventFields, MutationResult, OccurrenceDetail, OccurrenceView } from '../api'
-import { idleSyncActivity } from '../api'
+import {
+  aCalendar,
+  aDetail,
+  anOccurrence,
+  fakeCore,
+  zoned,
+  type FakeCore,
+  type FakeHandler,
+  type FakeOverrides,
+} from '../testing/fake-core'
 import { forgetSpellModelAvailability } from '../spell/spellcheck'
 import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
@@ -17,8 +24,8 @@ import WeekView from './WeekView.svelte'
 type Args = Record<string, unknown>
 
 const calendars = [
-  { id: 1, accountId: 1, name: 'Work', gone: false, color: '#6e56cf' },
-  { id: 2, accountId: 1, name: 'Home', gone: false, color: '#0b8fd6' },
+  aCalendar({ id: 1, name: 'Work' }),
+  aCalendar({ id: 2, name: 'Home', color: '#0b8fd6' }),
 ]
 
 function timed(
@@ -27,97 +34,73 @@ function timed(
   endUtc: string,
   more: Partial<OccurrenceView> = {},
 ): OccurrenceView {
-  const at = (instantUtc: string) => ({ local: '', zoneId: 'UTC', instantUtc })
-  return {
+  return anOccurrence({
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
-    description: null,
-    categories: [],
-    class: 'public',
-    allDay: false,
-    start: at(startUtc),
-    end: at(endUtc),
-    isSeries: false,
-    isFirst: false,
-    isOverride: false,
-    isInvitation: false,
-    foreignZone: false,
-    readOnly: false,
-    calendarReadOnly: false,
-    calendarDisabled: false,
-    declined: false,
-    pending: false,
-    conflict: false,
+    start: zoned(startUtc),
+    end: zoned(endUtc),
     ...more,
-  }
+  })
 }
 
 const standup = (more: Partial<OccurrenceView> = {}) =>
   timed('Standup', '2026-12-16T09:00:00Z', '2026-12-16T09:15:00Z', more)
-
-function detailOf(
-  occurrence: OccurrenceView,
-  more: Partial<OccurrenceDetail> = {},
-): OccurrenceDetail {
-  return {
-    occurrence,
-    calendarName: 'Work',
-    location: null,
-    description: null,
-    originalZone: 'UTC',
-    organizer: null,
-    attendees: [],
-    replyState: null,
-    replySupported: false,
-    reminderPlan: [],
-    recurrence: {
-      kind: 'none',
-      rule: null,
-      summary: 'Does not repeat',
-      effectiveWeekdays: null,
-    },
-    ...more,
-  }
-}
 
 const result = (upserted: OccurrenceView[] = []): MutationResult => ({
   upserted,
   removed: [],
 })
 
+/** The fake serving the current test, closed after it. */
+let core: FakeCore | undefined
+
+/** Mount-time reads the tests don't count as sent commands. */
+const BACKGROUND = [
+  'list_calendars',
+  'get_range',
+  'sync_activity',
+  'get_autostart',
+  'get_category_colors',
+  'sync_outcomes',
+  'take_opened_ics',
+  'acknowledge_sync_outcome',
+  'get_clockodo_status',
+  'spell_model_enabled',
+  'get_occurrence',
+]
+
 /** Serves the week and records every mutation the view sends. */
-function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) => unknown> = {}) {
-  const sent: [string, Args][] = []
-  mockIPC(
-    (cmd, args) => {
-      if (cmd === 'list_calendars') return more.list_calendars?.(args as Args) ?? calendars
-      if (cmd === 'get_range') return more.get_range?.(args as Args) ?? { occurrences }
-      // The syncing note's mount-time activity ask is not a mutation.
-      if (cmd === 'sync_activity') return idleSyncActivity
-      if (cmd === 'get_autostart') return false
-      if (cmd === 'get_category_colors') return more.get_category_colors?.(args as Args) ?? []
-      if (cmd === 'sync_outcomes') return more.sync_outcomes?.(args as Args) ?? []
-      // Nothing was opened by the desktop in these tests.
-      if (cmd === 'take_opened_ics') return []
-      if (cmd === 'acknowledge_sync_outcome')
-        return more.acknowledge_sync_outcome?.(args as Args) ?? true
-      // No Time tracker: these tests are about Events.
-      if (cmd === 'get_clockodo_status') return null
-      // No local spell-check model unless a test configures one.
-      if (cmd === 'spell_model_enabled') return more.spell_model_enabled?.(args as Args) ?? false
-      if (cmd === 'get_occurrence') {
+function serve(occurrences: OccurrenceView[], more: FakeOverrides = {}) {
+  core = fakeCore(
+    {
+      // A mutation without a handler queues nothing, as the core would.
+      ...Object.fromEntries(
+        [
+          'create_event',
+          'update_event',
+          'delete_event',
+          'reply_event',
+          'retry_reply',
+          'discard_pending_change',
+          'retry_pending_change',
+        ].map((cmd) => [cmd, result()]),
+      ),
+      list_calendars: calendars,
+      get_range: { occurrences },
+      get_category_colors: [],
+      sync_outcomes: [],
+      acknowledge_sync_outcome: true,
+      spell_model_enabled: false,
+      ...more,
+      get_occurrence: (args: Args) => {
         const { id } = args as { id: OccurrenceView['id'] }
         const found = occurrences.find((one) => one.id.uid === id.uid)!
-        return more.get_occurrence?.(args as Args) ?? detailOf(found)
-      }
-      sent.push([cmd, args as Args])
-      const handler = more[cmd]
-      if (handler) return handler(args as Args)
-      return result()
+        return (more.get_occurrence as FakeHandler | undefined)?.(args) ?? aDetail(found)
+      },
     },
-    { shouldMockEvents: true },
+    { ignore: BACKGROUND },
   )
-  return sent
+  return core.calls()
 }
 
 /** The toast, by its test id: the sync status regions share its `status` role. */
@@ -158,7 +141,8 @@ afterEach(async () => {
   cleanup()
   vi.useRealTimers()
   await new Promise((resolve) => setTimeout(resolve))
-  clearMocks()
+  core?.close()
+  core = undefined
   // The availability answer is shared per app run: each test is a new one.
   forgetSpellModelAvailability()
 })
@@ -188,7 +172,7 @@ test.each([
 
 test('a click opens the popover, Enter saves what changed, and the toast reports success', async () => {
   const sent = serve([standup()], {
-    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
+    get_occurrence: () => aDetail(standup(), { location: 'Room 1' }),
   })
   render(WeekView, { zone: 'UTC' })
   sizeGrid()
@@ -221,7 +205,7 @@ test('a click opens the popover, Enter saves what changed, and the toast reports
 
 test('a failed save keeps the popover open and shows the reason', async () => {
   const sent = serve([standup()], {
-    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
+    get_occurrence: () => aDetail(standup(), { location: 'Room 1' }),
     update_event: () => {
       throw { kind: 'network', message: 'offline' }
     },
@@ -301,7 +285,7 @@ test('Tab selects in time order, and Alt+arrows move a one-off on each nudge', a
   const week = [standup(), later]
   // The core moves the Event: the answer and the next pull both show it.
   const sent = serve(week, {
-    update_event: (args) => {
+    update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       week[0] = timed('Standup', `${start}:00Z`, `${end}:00Z`)
       return result([week[0]])
@@ -354,7 +338,7 @@ test('a nudge draws at once, and quick presses accumulate on the card', async ()
   const answers: (() => void)[] = []
   const sent = serve([], {
     get_range: () => ({ occurrences: [current] }),
-    update_event: (args) => {
+    update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       const moved = timed('Standup', `${start}:00Z`, `${end}:00Z`)
       return new Promise<MutationResult>((resolve) => {
@@ -387,7 +371,7 @@ test('a nudge draws at once, and quick presses accumulate on the card', async ()
   await waitFor(() => expect(label()).toBe('Standup, 09:30–09:45'))
   // A settled write clears its preview: a later core change shows through.
   current = timed('Standup', '2026-12-16T10:00:00Z', '2026-12-16T10:15:00Z')
-  await emit('calendarChanged', { calendarIds: [1] })
+  await core!.emit('calendarChanged', { calendarIds: [1] })
   await waitFor(() => expect(label()).toBe('Standup, 10:00–10:15'))
   expect(document.querySelector('.status')?.textContent).toContain('10:00–10:15')
   expect(screen.getAllByRole('article', { name: /Standup/ })).toHaveLength(1)
@@ -402,7 +386,7 @@ test('Alt+Shift draws the resized end at once, and quick presses accumulate it',
   const answers: (() => void)[] = []
   const sent = serve([], {
     get_range: () => ({ occurrences: [current] }),
-    update_event: (args) => {
+    update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       const resized = timed('Standup', `${start}:00Z`, `${end}:00Z`)
       return new Promise<MutationResult>((resolve) => {
@@ -435,7 +419,7 @@ test('Alt+Shift draws the resized end at once, and quick presses accumulate it',
   ])
   // The settled resize preview clears too.
   current = timed('Standup', '2026-12-16T10:00:00Z', '2026-12-16T10:15:00Z')
-  await emit('calendarChanged', { calendarIds: [1] })
+  await core!.emit('calendarChanged', { calendarIds: [1] })
   await waitFor(() => expect(label()).toBe('Standup, 10:00–10:15'))
   expect(document.querySelector('.status')?.textContent).toContain('10:00–10:15')
 })
@@ -474,7 +458,7 @@ test('a slow pull from before a nudge does not put the old time back', async () 
       first = false
       return { occurrences: [current] }
     },
-    update_event: (args) => {
+    update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       current = timed('Standup', `${start}:00Z`, `${end}:00Z`)
       written = true
@@ -484,7 +468,7 @@ test('a slow pull from before a nudge does not put the old time back', async () 
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
   // A pull starts before the nudge (a sync, say) and answers slowly.
-  await emit('calendarChanged', { calendarIds: [1] })
+  await core!.emit('calendarChanged', { calendarIds: [1] })
   await waitFor(() => expect(release).not.toBeNull())
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
@@ -501,7 +485,7 @@ test('a drag started after a nudge begins from the drawn position', async () => 
   const answers: (() => void)[] = []
   const sent = serve([], {
     get_range: () => ({ occurrences: [current] }),
-    update_event: (args) => {
+    update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       const moved = timed('Standup', `${start}:00Z`, `${end}:00Z`)
       return new Promise<MutationResult>((resolve) => {
@@ -539,7 +523,7 @@ test('cancelling a drag leaves a queued nudge preview in place', async () => {
   const answers: (() => void)[] = []
   serve([], {
     get_range: () => ({ occurrences: [current] }),
-    update_event: (args) => {
+    update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       const moved = timed('Standup', `${start}:00Z`, `${end}:00Z`)
       return new Promise<MutationResult>((resolve) => {
@@ -579,7 +563,7 @@ test('a drag after a fall-back nudge keeps the length the card kept', async () =
   const answers: (() => void)[] = []
   const sent = serve([], {
     get_range: () => ({ occurrences: [current] }),
-    update_event: (args) => {
+    update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       const moved = timed('Shift', `${start}:00Z`, `${end}:00Z`)
       return new Promise<MutationResult>((resolve) => {
@@ -615,7 +599,7 @@ test('a queued nudge keeps the zone its wall times were computed in', async () =
   const answers: (() => void)[] = []
   const sent = serve([], {
     get_range: () => ({ occurrences: [current] }),
-    update_event: (args) => {
+    update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       const moved = timed('Standup', `${start}:00Z`, `${end}:00Z`)
       return new Promise<MutationResult>((resolve) => {
@@ -822,9 +806,9 @@ test('an existing Event offers only its own Account’s Calendars in the picker'
   const own = { gone: false, readOnly: false, disabled: false, hidden: false }
   serve([standup()], {
     list_calendars: () => [
-      { id: 1, accountId: 1, name: 'Work', color: '#6e56cf', ...own },
-      { id: 2, accountId: 1, name: 'Home', color: '#0b8fd6', ...own },
-      { id: 3, accountId: 2, name: 'Other', color: '#12a37f', ...own },
+      aCalendar({ id: 1, accountId: 1, name: 'Work', color: '#6e56cf', ...own }),
+      aCalendar({ id: 2, accountId: 1, name: 'Home', color: '#0b8fd6', ...own }),
+      aCalendar({ id: 3, accountId: 2, name: 'Other', color: '#12a37f', ...own }),
     ],
   })
   render(WeekView, { zone: 'UTC' })
@@ -1018,7 +1002,7 @@ test('a new Event sends its description, and Enter in the textarea does not save
 
 test('editing prefills the description, and clearing it sends the removal', async () => {
   const sent = serve([standup()], {
-    get_occurrence: () => detailOf(standup(), { description: 'Agenda' }),
+    get_occurrence: () => aDetail(standup(), { description: 'Agenda' }),
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
@@ -1044,7 +1028,7 @@ test('editing prefills the description, and clearing it sends the removal', asyn
 
 test('an untrimmed description from the server does not become a phantom change', async () => {
   const sent = serve([standup()], {
-    get_occurrence: () => detailOf(standup(), { description: ' Agenda ' }),
+    get_occurrence: () => aDetail(standup(), { description: ' Agenda ' }),
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
@@ -1064,7 +1048,7 @@ test('an untrimmed description from the server does not become a phantom change'
 test('a read-only popover shows the description with its line breaks', async () => {
   const occurrence = { ...standup(), readOnly: true }
   serve([occurrence], {
-    get_occurrence: () => detailOf(occurrence, { description: 'First line\nSecond line' }),
+    get_occurrence: () => aDetail(occurrence, { description: 'First line\nSecond line' }),
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
@@ -1103,7 +1087,7 @@ test('a created Event is drawn at once and settles from the core, and a stale pu
   const title = within(popover).getByRole('textbox', { name: 'Title' })
   await fireEvent.input(title, { target: { value: 'Focus' } })
   // A pull that began before the create: its stale answer must not undo it.
-  await emit('calendarChanged', { calendarIds: [1] })
+  await core!.emit('calendarChanged', { calendarIds: [1] })
   await waitFor(() => expect(reads).toBe(3))
   await fireEvent.keyDown(title, { key: 'Enter' })
 
@@ -1336,7 +1320,7 @@ test('an existing Event with no Reminders opens with none despite its Calendar d
   const occurrence = standup()
   serve([occurrence], {
     list_calendars: () => [{ ...calendars[0], defaultReminder: 15 }, { ...calendars[1] }],
-    get_occurrence: () => detailOf(occurrence, { reminders: [] }),
+    get_occurrence: () => aDetail(occurrence, { reminders: [] }),
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
@@ -1501,7 +1485,7 @@ test.each([false, true])(
   async (readOnly) => {
     const occurrence = standup({ readOnly })
     const sent = serve([occurrence], {
-      get_occurrence: () => detailOf(occurrence, { reminders: [15, 7] }),
+      get_occurrence: () => aDetail(occurrence, { reminders: [15, 7] }),
     })
     render(WeekView, { zone: 'UTC' })
     await screen.findByRole('article', { name: /Standup/ })
@@ -1540,7 +1524,7 @@ test('a custom reminder edit survives a late Event detail', async () => {
     target: { value: '7' },
   })
   await fireEvent.click(within(popover).getByRole('button', { name: 'Add custom' }))
-  releaseDetail(detailOf(occurrence, { location: 'Room 4', reminders: [15] }))
+  releaseDetail(aDetail(occurrence, { location: 'Room 4', reminders: [15] }))
   await waitFor(() =>
     expect((within(popover).getByLabelText('Location') as HTMLInputElement).value).toBe('Room 4'),
   )
@@ -1624,7 +1608,7 @@ test("an existing all-day Event labels other apps' Reminders by when they fire",
     end: '2026-12-17',
   })
   serve([occurrence], {
-    get_occurrence: () => detailOf(occurrence, { reminders: [15, -1980] }),
+    get_occurrence: () => aDetail(occurrence, { reminders: [15, -1980] }),
   })
   render(WeekView, { zone: 'UTC' })
   await fireEvent.click(await screen.findByRole('article', { name: 'Trip, all day' }))
@@ -1644,7 +1628,7 @@ test("an existing all-day Event labels other apps' Reminders by when they fire",
 test('a timed Reminder after the start is labelled as such', async () => {
   const occurrence = standup()
   serve([occurrence], {
-    get_occurrence: () => detailOf(occurrence, { reminders: [-10] }),
+    get_occurrence: () => aDetail(occurrence, { reminders: [-10] }),
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
@@ -2012,7 +1996,7 @@ test('an Invitation shows its details read-only, and keys do not move it', async
   })
   const sent = serve([invite], {
     get_occurrence: () =>
-      detailOf(invite, {
+      aDetail(invite, {
         organizer: { email: 'boss@example.com', name: 'Boss' },
         attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
       }),
@@ -2043,7 +2027,7 @@ test('an Invitation in a writable Calendar offers Delete in its details, which d
   const sent = serve([invite], {
     get_range: () => ({ occurrences: deleted ? [] : [invite] }),
     get_occurrence: () =>
-      detailOf(invite, {
+      aDetail(invite, {
         organizer: { email: 'boss@example.com', name: 'Boss' },
         attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
       }),
@@ -2083,7 +2067,7 @@ test('an Invitation that supports Replies answers from its details', async () =>
   })
   const sent = serve([invite], {
     get_occurrence: () =>
-      detailOf(invite, {
+      aDetail(invite, {
         organizer: { email: 'boss@example.com', name: 'Boss' },
         attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
         replySupported: true,
@@ -2110,7 +2094,7 @@ test('reply shortcuts match by letter, so Caps Lock still answers', async () => 
   })
   const sent = serve([invite], {
     get_occurrence: () =>
-      detailOf(invite, {
+      aDetail(invite, {
         attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
         replySupported: true,
       }),
@@ -2132,7 +2116,7 @@ test('a Series Invitation asks which Occurrences a Reply reaches', async () => {
   })
   const sent = serve([invite], {
     get_occurrence: () =>
-      detailOf(invite, {
+      aDetail(invite, {
         organizer: { email: 'boss@example.com', name: 'Boss' },
         attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
         replySupported: true,
@@ -2155,7 +2139,7 @@ test('Reply controls are disabled when the server cannot deliver one', async () 
   })
   const sent = serve([invite], {
     get_occurrence: () =>
-      detailOf(invite, {
+      aDetail(invite, {
         attendees: [{ email: 'me@example.com', name: null, partstat: 'accepted', isMe: true }],
         replySupported: false,
         replyState: 'failed',
@@ -2182,7 +2166,7 @@ test('a failed Reply offers Retry with the same answer', async () => {
   })
   const sent = serve([invite], {
     get_occurrence: () =>
-      detailOf(invite, {
+      aDetail(invite, {
         // The displayed line still says no answer, but the failed intent can
         // be retried: Retry must not be gated on it.
         attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
@@ -2226,7 +2210,7 @@ test('an Event I organize with attendees stays read-only, with no Delete', async
   })
   const sent = serve([hosted], {
     get_occurrence: () =>
-      detailOf(hosted, {
+      aDetail(hosted, {
         organizer: { email: 'me@example.com', name: 'Me' },
         attendees: [{ email: 'other@example.com', name: null, partstat: 'accepted', isMe: false }],
       }),
@@ -2256,14 +2240,12 @@ test.each([
   })
   const sent = serve([invite], {
     list_calendars: () => [
-      {
+      aCalendar({
         id: 1,
-        accountId: 1,
         name: 'Work',
         gone: state.gone,
         readOnly: state.calendarReadOnly,
-        color: '#6e56cf',
-      },
+      }),
     ],
   })
   render(WeekView, { zone: 'UTC' })
@@ -2282,7 +2264,9 @@ test('a gone Calendar Event says its Calendar is gone, not a Reply', async () =>
     readOnly: true,
   })
   serve([gone], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }],
+    list_calendars: () => [
+      aCalendar({ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }),
+    ],
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
@@ -2302,7 +2286,14 @@ test('a read-only Calendar Event says its Calendar is read-only, in the popover 
   })
   serve([locked], {
     list_calendars: () => [
-      { id: 1, accountId: 1, name: 'Shared', gone: false, readOnly: true, color: '#12a37f' },
+      aCalendar({
+        id: 1,
+        accountId: 1,
+        name: 'Shared',
+        gone: false,
+        readOnly: true,
+        color: '#12a37f',
+      }),
     ],
   })
   render(WeekView, { zone: 'UTC' })
@@ -2333,7 +2324,7 @@ test('an open Event popover follows its Calendar turning read-only', async () =>
   expect(within(popover).getByRole('textbox', { name: 'Title' })).toBeTruthy()
 
   week[0] = { ...standup, readOnly: true, calendarReadOnly: true }
-  await emit('calendarChanged', { calendarIds: [1] })
+  await core!.emit('calendarChanged', { calendarIds: [1] })
   await waitFor(() => expect(popover.textContent).toContain('Its Calendar is read-only.'))
   expect(within(popover).queryByRole('textbox')).toBeNull()
   expect(within(popover).queryByLabelText('Reminders')).toBeNull()
@@ -2350,7 +2341,7 @@ test('an open Event popover closes when its Calendar turns Disabled', async () =
   await screen.findByRole('dialog', { name: 'Standup' })
 
   week[0] = { ...standup, readOnly: true, calendarReadOnly: true, calendarDisabled: true }
-  await emit('calendarChanged', { calendarIds: [1] })
+  await core!.emit('calendarChanged', { calendarIds: [1] })
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull())
 })
 
@@ -2367,10 +2358,10 @@ test('a detail landing after its Calendar turns Disabled does not reopen the pop
   await screen.findByRole('dialog', { name: 'Standup' })
 
   week[0] = { ...standup, readOnly: true, calendarReadOnly: true, calendarDisabled: true }
-  await emit('calendarChanged', { calendarIds: [1] })
+  await core!.emit('calendarChanged', { calendarIds: [1] })
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull())
 
-  releaseDetail(detailOf(week[0]))
+  releaseDetail(aDetail(week[0]))
   await new Promise((resolve) => setTimeout(resolve, 50))
   expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull()
 })
@@ -2381,7 +2372,7 @@ test('a detail arriving after a reload keeps the popover read-only', async () =>
   let arrive: () => void = () => {}
   const arrived = new Promise<void>((resolve) => (arrive = resolve))
   serve(week, {
-    get_occurrence: () => arrived.then(() => detailOf(standup, { location: 'Room 4' })),
+    get_occurrence: () => arrived.then(() => aDetail(standup, { location: 'Room 4' })),
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
@@ -2390,7 +2381,7 @@ test('a detail arriving after a reload keeps the popover read-only', async () =>
   const popover = await screen.findByRole('dialog', { name: 'Standup' })
 
   week[0] = { ...standup, readOnly: true, calendarReadOnly: true }
-  await emit('calendarChanged', { calendarIds: [1] })
+  await core!.emit('calendarChanged', { calendarIds: [1] })
   await waitFor(() => expect(popover.textContent).toContain('Its Calendar is read-only.'))
   arrive()
   await waitFor(() => expect(popover.textContent).toContain('Room 4'))
@@ -2413,11 +2404,11 @@ test('a new Event moves off a Calendar that turns read-only, and keeps its draft
   listed = listed.map((calendar) =>
     calendar.id === 1 ? { ...calendar, readOnly: true } : calendar,
   )
-  await emit('calendarChanged', { calendarIds: [1] })
+  await core!.emit('calendarChanged', { calendarIds: [1] })
   await waitFor(() => expect(picker.textContent).toContain('Home'))
 
   listed = listed.map((calendar) => ({ ...calendar, readOnly: true }))
-  await emit('calendarChanged', { calendarIds: [2] })
+  await core!.emit('calendarChanged', { calendarIds: [2] })
   await fireEvent.click(picker)
   await waitFor(() =>
     expect(
@@ -2465,7 +2456,7 @@ test('a deleted Event leaves at once, and a stale range read does not resurrect 
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
   // A pull that began before the delete: its stale answer must not bring it back.
-  await emit('calendarChanged', { calendarIds: [1] })
+  await core!.emit('calendarChanged', { calendarIds: [1] })
   await waitFor(() => expect(reads).toBe(3))
 
   await fireEvent.keyDown(window, { key: 'Tab' })
@@ -2579,7 +2570,7 @@ test('an older popover failing to load does not close a newer one', async () => 
   let failOld: (err: unknown) => void = () => {}
   const dentist = timed('Dentist', '2026-12-16T15:00:00Z', '2026-12-16T16:00:00Z')
   serve([standup(), dentist], {
-    get_occurrence: (args) =>
+    get_occurrence: (args: Args) =>
       (args.id as { uid: string }).uid === 'Standup'
         ? new Promise((_, reject) => (failOld = reject))
         : undefined,
@@ -2619,7 +2610,9 @@ test('without a Calendar, creating on the grid says to add an Account', async ()
 
 test('creating on the grid with every Calendar gone says no writable Calendar is available', async () => {
   const sent = serve([], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }],
+    list_calendars: () => [
+      aCalendar({ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }),
+    ],
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
@@ -3056,7 +3049,7 @@ test('a pass selection survives a delayed Event detail response', async () => {
   const popover = await openFirst('Fold')
   const pass = within(popover).getByLabelText('Start pass') as HTMLSelectElement
   await fireEvent.change(pass, { target: { value: '1' } })
-  answer(detailOf(occurrence, { location: 'Room' }))
+  answer(aDetail(occurrence, { location: 'Room' }))
   await waitFor(() =>
     expect((within(popover).getByLabelText('Location') as HTMLInputElement).value).toBe('Room'),
   )
@@ -3160,7 +3153,7 @@ async function chooseCalendar(popover: HTMLElement, name: string) {
 
 test('editing an Event reports success without Undo or redo actions', async () => {
   const sent = serve([standup()], {
-    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
+    get_occurrence: () => aDetail(standup(), { location: 'Room 1' }),
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
@@ -3869,7 +3862,7 @@ test('a failed Category colour read keeps the colours already shown', async () =
   await waitFor(() => expect(dot().style.getPropertyValue('--cat')).toBe('#6e56cf'))
 
   fail = true
-  await emit('calendarChanged', { calendarIds: [] })
+  await core!.emit('calendarChanged', { calendarIds: [] })
   await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2))
   expect(dot().style.getPropertyValue('--cat')).toBe('#6e56cf')
 })
@@ -3931,7 +3924,7 @@ test('a Series repeat change asks only this-and-following or all, and sends the 
   })
   const sent = serve([weekly], {
     get_occurrence: () =>
-      detailOf(weekly, {
+      aDetail(weekly, {
         recurrence: {
           kind: 'editable',
           rule: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
@@ -3997,7 +3990,7 @@ async function saveWeekly(
   })
   const sent = serve([wednesday], {
     get_occurrence: () =>
-      detailOf(wednesday, {
+      aDetail(wednesday, {
         recurrence: {
           kind: 'editable',
           rule: {
@@ -4089,7 +4082,7 @@ test('moving the occurrence shifts the hinted weekdays with it', async () => {
   })
   serve([wednesday], {
     get_occurrence: () =>
-      detailOf(wednesday, {
+      aDetail(wednesday, {
         recurrence: {
           kind: 'editable',
           rule: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
@@ -4125,7 +4118,7 @@ test('refusing to clear the last weekday is announced as a status', async () => 
   })
   serve([weekly], {
     get_occurrence: () =>
-      detailOf(weekly, {
+      aDetail(weekly, {
         recurrence: {
           kind: 'editable',
           rule: { freq: 'weekly', interval: 1, weekdays: [3], end: { kind: 'never' } },
@@ -4150,7 +4143,7 @@ test('a custom rule shows its summary and can be replaced or removed', async () 
   const occurrence = standup()
   const sent = serve([occurrence], {
     get_occurrence: () =>
-      detailOf(occurrence, {
+      aDetail(occurrence, {
         recurrence: {
           kind: 'custom',
           rule: null,
@@ -4181,7 +4174,7 @@ test('the repeat UI goes by kind, never by the summary text', async () => {
   const occurrence = standup()
   serve([occurrence], {
     get_occurrence: () =>
-      detailOf(occurrence, {
+      aDetail(occurrence, {
         recurrence: {
           kind: 'custom',
           rule: null,
@@ -4202,7 +4195,7 @@ test('an Invitation shows its repeat as details, with no Repeat controls', async
   const invite = standup({ isInvitation: true, readOnly: true })
   serve([invite], {
     get_occurrence: () =>
-      detailOf(invite, {
+      aDetail(invite, {
         recurrence: {
           kind: 'custom',
           rule: null,
@@ -4249,7 +4242,7 @@ test('an end date before a split tail keeps the popover open', async () => {
   })
   const sent = serve([weekly], {
     get_occurrence: () =>
-      detailOf(weekly, {
+      aDetail(weekly, {
         recurrence: {
           kind: 'editable',
           rule: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
@@ -4298,7 +4291,7 @@ test('the Event editor checks a field with the model only when its AI button is 
   const sent = serve([standup()], {
     spell_model_enabled: () => true,
     check_spelling: () => [{ start: 0, end: 7, replacement: 'Meeting' }],
-    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
+    get_occurrence: () => aDetail(standup(), { location: 'Room 1' }),
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
@@ -4344,7 +4337,7 @@ test('the Event editor discards a late AI answer for text that has changed', asy
   serve([standup()], {
     spell_model_enabled: () => true,
     check_spelling: () => new Promise((resolve) => answers.push(resolve)),
-    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
+    get_occurrence: () => aDetail(standup(), { location: 'Room 1' }),
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
@@ -4376,11 +4369,11 @@ test('the Event editor keeps its dictionary flags when the model does not answer
   const checked: string[] = []
   serve([standup()], {
     spell_model_enabled: () => true,
-    check_spelling: (args) => {
+    check_spelling: (args: Args) => {
       checked.push((args as { text: string }).text)
       return new Promise((resolve) => answers.push(resolve))
     },
-    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
+    get_occurrence: () => aDetail(standup(), { location: 'Room 1' }),
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
@@ -4408,7 +4401,7 @@ test("a read-only Event lists the Reminders that will fire, marking its Calendar
   const occurrence = standup({ readOnly: true, calendarReadOnly: true })
   serve([occurrence], {
     get_occurrence: () =>
-      detailOf(occurrence, {
+      aDetail(occurrence, {
         reminderPlan: [{ minutes: 10, fromCalendar: true }],
       }),
   })

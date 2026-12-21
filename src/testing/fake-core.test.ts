@@ -103,6 +103,13 @@ test('an inherited object property is not a command', async () => {
   await expect(invoke('toString')).rejects.toThrow('unexpected command toString')
 })
 
+test('ignored commands are answered but not recorded', async () => {
+  const fake = fakeCore({}, { ignore: ['list_calendars'] })
+  expect(await listCalendars()).toEqual([])
+  expect(fake.calls()).toEqual([])
+  fake.close()
+})
+
 test('an unconfigured command fails loudly, naming it', async () => {
   const fake = make()
   await expect(
