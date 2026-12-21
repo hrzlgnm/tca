@@ -4,9 +4,11 @@
 </script>
 
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, type Snippet } from 'svelte'
   import AccountsLoading from './AccountsLoading.svelte'
   import KnownWords from './KnownWords.svelte'
+  import Subscriptions from './accounts/Subscriptions.svelte'
+  import './accounts/accounts.css'
   import ListPicker from './week/ListPicker.svelte'
   import type { Choice } from './week/choice'
   import {
@@ -16,7 +18,6 @@
   } from './week/reminder-offsets'
   import {
     addAccount,
-    addSubscription,
     CALENDAR_COLORS,
     CoreEvent,
     apiError,
@@ -27,10 +28,7 @@
     logInAgain,
     onCoreEvent,
     previewAccountSetup,
-    previewSubscription,
-    refreshSubscription,
     removeAccount,
-    removeSubscription,
     setCalendarColor,
     setCalendarDefault,
     setCalendarDefaultReminder,
@@ -44,7 +42,6 @@
     type CategoryColorView,
     type ApiError,
     type SetupForm,
-    type SubscriptionPreview,
     SUBSCRIPTION_KIND_LABELS,
   } from './api'
 
@@ -100,21 +97,13 @@
   // A Known words import in the settings section below is work too: leaving
   // would hide its answer, so it counts like a running account operation.
   let knownWordsWorking = $state(false)
-  // The Subscription form (#366): a URL and an optional name, checked
-  // before anything is saved.
-  let subscriptionUrl = $state('')
-  let subscriptionName = $state('')
-  let subscriptionPreview = $state<SubscriptionPreview | null>(null)
-  let subscriptionBusy = $state(false)
-  let subscriptionError = $state<ApiError | null>(null)
-  let subscriptionNotice = $state('')
-  let subscriptionErrors = $state<Record<number, string>>({})
-  let subscriptionForm = $state<HTMLFormElement | null>(null)
+  // Subscriptions run their own work, which counts like an account operation.
+  let subscriptionsWorking = $state(false)
   $effect(() => {
     working =
       busy ||
       removing > 0 ||
-      subscriptionBusy ||
+      subscriptionsWorking ||
       Object.values(loggingIn).some(Boolean) ||
       knownWordsWorking
   })
@@ -209,80 +198,6 @@
       return new URL(url).host
     } catch {
       return ''
-    }
-  }
-
-  // A preview belongs to the URL it was checked for.
-  function forgetPreview() {
-    subscriptionPreview = null
-  }
-
-  async function subscriptionRun(step: () => Promise<void>) {
-    subscriptionBusy = true
-    subscriptionError = null
-    subscriptionNotice = ''
-    try {
-      await step()
-    } catch (err) {
-      subscriptionError = apiError(err)
-    } finally {
-      subscriptionBusy = false
-    }
-    // The disabled fieldset dropped focus, and Check may have become
-    // Subscribe: give the keyboard the next step, unless it moved on.
-    await tick()
-    const active = document.activeElement
-    if (active && active !== document.body && !subscriptionForm?.contains(active)) return
-    const next = subscriptionPreview
-      ? subscriptionForm?.querySelector<HTMLElement>('button[type="submit"]')
-      : document.getElementById('subscription-url')
-    next?.focus()
-  }
-
-  const checkSubscription = () =>
-    subscriptionRun(async () => {
-      subscriptionPreview = await previewSubscription(subscriptionUrl)
-    })
-
-  const subscribe = () =>
-    subscriptionRun(async () => {
-      if (!subscriptionPreview) return
-      const name = subscriptionName.trim()
-      const added = await addSubscription(subscriptionUrl, name || null)
-      subscriptionNotice = `Subscribed to ${added.name}.`
-      subscriptionUrl = subscriptionName = ''
-      subscriptionPreview = null
-      await refresh()
-    })
-
-  async function retrySubscription(calendar: CalendarView) {
-    subscriptionErrors[calendar.id] = ''
-    try {
-      await refreshSubscription(calendar.id)
-    } catch (err) {
-      subscriptionErrors[calendar.id] = apiError(err).message
-    }
-  }
-
-  async function unsubscribe(calendar: CalendarView) {
-    const ok = window.confirm(
-      `Remove ${calendar.name}? Its Events go; booked Time entries stay in Clockodo.`,
-    )
-    if (!ok) return
-    removing++
-    try {
-      await removeSubscription(calendar.id)
-      await refresh()
-      // The focused Remove button left with its row: keep the keyboard
-      // in the section instead of on the page.
-      await tick()
-      if (document.activeElement === document.body) {
-        document.getElementById('subscription-url')?.focus()
-      }
-    } catch (err) {
-      subscriptionErrors[calendar.id] = apiError(err).message
-    } finally {
-      removing--
     }
   }
 
@@ -679,7 +594,7 @@
   }
 </script>
 
-{#snippet calendarRow(calendar: CalendarView)}
+{#snippet calendarRow(calendar: CalendarView, extra?: Snippet<[CalendarView]>)}
   <li class="calendar">
     <div class="row">
       <span class="cname">{calendar.name}</span>
@@ -856,35 +771,7 @@
         />
       </div>
     {/if}
-    {#if calendar.subscription}
-      {@const subscription = calendar.subscription}
-      {#if subscription.lastError}
-        <p class="error" role="alert">{subscription.lastError}</p>
-      {/if}
-      {#if subscriptionErrors[calendar.id]}
-        <p class="error" role="alert">{subscriptionErrors[calendar.id]}</p>
-      {/if}
-      <div class="row">
-        <!-- A Disabled Subscription is not refreshed, so Retry would do nothing. -->
-        {#if subscription.lastError && !calendar.disabled}
-          <button
-            type="button"
-            aria-label={`Retry ${calendar.name}`}
-            onclick={() => retrySubscription(calendar)}
-          >
-            Retry
-          </button>
-        {/if}
-        <button
-          type="button"
-          class="quiet"
-          aria-label={`Remove ${calendar.name}`}
-          onclick={() => unsubscribe(calendar)}
-        >
-          Remove
-        </button>
-      </div>
-    {/if}
+    {@render extra?.(calendar)}
   </li>
 {/snippet}
 
@@ -942,66 +829,12 @@
     </ul>
   {/if}
 
-  <section class="subscriptions" aria-labelledby="subscriptions-title">
-    <h2 id="subscriptions-title">Subscriptions</h2>
-    <p class="meta">
-      Public calendars followed by URL, such as holidays or a team feed: read-only, refreshed in the
-      background, with no login.
-    </p>
-    {#if subscribedCalendars.length}
-      <ul class="calendars">
-        {#each subscribedCalendars as calendar (calendar.id)}
-          {@render calendarRow(calendar)}
-        {/each}
-      </ul>
-    {/if}
-    <form
-      class="setup"
-      bind:this={subscriptionForm}
-      onsubmit={(e) => {
-        e.preventDefault()
-        if (subscriptionPreview) subscribe()
-        else checkSubscription()
-      }}
-    >
-      <fieldset disabled={subscriptionBusy}>
-        <label>
-          Calendar URL
-          <input
-            id="subscription-url"
-            bind:value={subscriptionUrl}
-            oninput={forgetPreview}
-            type="text"
-            inputmode="url"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="https://example.org/calendar.ics or webcal://…"
-            required
-          />
-        </label>
-        <label>
-          Name (optional)
-          <input bind:value={subscriptionName} placeholder="The calendar's own name" />
-        </label>
-        {#if subscriptionPreview}
-          <p class="resolved" role="status">
-            Found: {SUBSCRIPTION_KIND_LABELS[subscriptionPreview.kind]}
-            <strong>{subscriptionPreview.name}</strong>{subscriptionPreview.events === null
-              ? ''
-              : `, ${subscriptionPreview.events} ${subscriptionPreview.events === 1 ? 'Event' : 'Events'}`}.
-            It will be read-only.
-          </p>
-          <button type="submit">Subscribe</button>
-        {:else}
-          <button type="submit">Check</button>
-        {/if}
-      </fieldset>
-      {#if subscriptionError}
-        <p class="error" role="alert">{subscriptionError.message}</p>
-      {/if}
-      {#if subscriptionNotice}<p role="status">{subscriptionNotice}</p>{/if}
-    </form>
-  </section>
+  <Subscriptions
+    calendars={subscribedCalendars}
+    {refresh}
+    row={calendarRow}
+    bind:working={subscriptionsWorking}
+  />
 
   <section class="categories" aria-labelledby="categories-title">
     <h2 id="categories-title">Categories</h2>
@@ -1148,253 +981,5 @@
   .accounts.compact h1 {
     margin: 0 0 12px;
     font-size: 24px;
-  }
-  ul {
-    list-style: none;
-    padding: 0;
-  }
-  li {
-    border-bottom: 1px solid var(--line);
-    padding: 0.5rem 0;
-  }
-  .meta,
-  .quiet {
-    color: var(--muted);
-  }
-  .meta {
-    overflow-wrap: anywhere;
-  }
-  .setup,
-  fieldset,
-  label {
-    display: grid;
-    gap: 0.5rem;
-  }
-  .setup {
-    margin-top: 1rem;
-  }
-  fieldset {
-    border: 0;
-    margin: 0;
-    padding: 0;
-  }
-  .row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    align-items: center;
-  }
-  /* The default choice keeps its native radio semantics, dressed in the
-     app's tokens (ADR 0013): accent when checked, accent-tinted hover,
-     and a solid accent focus ring (ADR 0014). */
-  .calendar input[type='radio'] {
-    accent-color: var(--accent);
-    cursor: pointer;
-  }
-  .calendar input[type='radio']:hover {
-    outline: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
-    outline-offset: 2px;
-  }
-  .calendar input[type='radio']:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  .badge {
-    color: var(--accent);
-    font-weight: 600;
-  }
-  .swatches {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.125rem;
-    align-items: center;
-  }
-  /* A 24px target around a 16px dot, as the customer colour options do. */
-  .accounts .swatches button {
-    flex: 0 0 24px;
-    width: 24px;
-    height: 24px;
-    min-height: 24px;
-    box-sizing: border-box;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    background: transparent;
-    cursor: pointer;
-  }
-  .swatches button::before {
-    content: '';
-    display: block;
-    width: 16px;
-    height: 16px;
-    box-sizing: border-box;
-    margin: auto;
-    border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
-    border-radius: 50%;
-    background: var(--swatch);
-  }
-  .swatches button[aria-pressed='true']::before {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  .swatches button:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  .swatches button[aria-disabled='true'] {
-    opacity: 0.5;
-    cursor: default;
-  }
-  /* None is a word, not a dot: the same 24px height, its own width. */
-  .swatches button.none {
-    flex: 0 0 auto;
-    width: auto;
-    padding: 0 8px;
-    border: 1px solid var(--muted);
-    border-radius: 999px;
-    color: var(--fg);
-    font: inherit;
-    font-size: 12px;
-  }
-  .swatches button.none::before {
-    display: none;
-  }
-  .swatches button.none[aria-pressed='true'] {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  /* The custom picker: a native colour well sized like the preset dots. */
-  .swatches input[type='color'] {
-    flex: 0 0 24px;
-    width: 24px;
-    height: 24px;
-    box-sizing: border-box;
-    padding: 0;
-    border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
-    border-radius: 50%;
-    background: transparent;
-    cursor: pointer;
-  }
-  .swatches input[type='color']::-webkit-color-swatch-wrapper {
-    padding: 0;
-  }
-  .swatches input[type='color']::-webkit-color-swatch {
-    border: 0;
-    border-radius: 50%;
-  }
-  .swatches input[type='color']::-moz-color-swatch {
-    border: 0;
-    border-radius: 50%;
-  }
-  .swatches input[type='color'].active {
-    box-shadow: 0 0 0 2px var(--accent);
-  }
-  .swatches input[type='color']:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 3px;
-  }
-  .swatches input[type='color'][aria-disabled='true'] {
-    opacity: 0.5;
-    cursor: default;
-  }
-  .categories,
-  .subscriptions {
-    margin-top: 1.5rem;
-  }
-  .subscriptions h2,
-  .categories h2 {
-    margin: 0 0 0.5rem;
-    font-size: 1rem;
-  }
-  .category {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    align-items: center;
-    justify-content: space-between;
-  }
-  /* A long free-text Category wraps instead of widening the row past the
-     dialog and pushing its swatches out of view. */
-  .category .cname {
-    flex: 1 1 10rem;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .accounts.compact > ul > li {
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 12px;
-    margin-bottom: 10px;
-  }
-  .accounts.compact li li {
-    border-bottom: 0;
-  }
-  .accounts.compact .calendars {
-    margin-top: 8px;
-  }
-  .accounts.compact .calendar {
-    border-top: 1px solid var(--line);
-    padding: 9px 0 4px;
-  }
-  .accounts.compact .calendar:first-child {
-    border-top: 0;
-  }
-  .accounts.compact .calendar .row {
-    flex-wrap: nowrap;
-  }
-  .accounts.compact .calendar form.row {
-    flex: 1;
-  }
-  /* Four items (field, summary, Save, Clear) do not fit one compact line:
-     wrapping keeps the field readable instead of squeezing it to nothing. */
-  .accounts.compact .calendar form.reminder-default {
-    flex-wrap: wrap;
-  }
-  /* Two pickers, a silence switch and Save never fit one compact line either. */
-  .accounts.compact .calendar form.reminder-calendar {
-    flex-wrap: wrap;
-  }
-  /* Each kind takes an equal share, and its picker fills it: a long chosen
-     label must not squeeze the other picker. */
-  .reminder-kind {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    flex: 1;
-    min-width: 0;
-  }
-  .reminder-kind :global(.picker) {
-    flex: 1;
-    min-width: 0;
-  }
-  .accounts.compact .calendar form.row input {
-    min-width: 0;
-    flex: 1;
-  }
-  .accounts.compact .setup {
-    margin-top: 14px;
-  }
-  .error {
-    color: var(--accent);
-  }
-  .error ul {
-    padding-left: 1rem;
-    list-style: disc;
-  }
-  .error li {
-    border: none;
-  }
-  .calendars {
-    margin-left: 1rem;
-  }
-  .calendar {
-    border-bottom: none;
-    display: grid;
-    gap: 0.5rem;
-    padding: 0.5rem 0;
-  }
-  .cname {
-    font-weight: 600;
   }
 </style>

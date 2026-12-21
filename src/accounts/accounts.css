@@ -1,0 +1,256 @@
+/* Copyright 2026 hrzlgnm
+   SPDX-License-Identifier: MIT */
+
+/* The Accounts screen's shared look, one module for every feature section
+   (#389). `:where(.accounts)` keeps each rule as weak as a bare selector
+   while confining it to the screen, so a component's own scoped rules
+   always win over it. */
+
+:where(.accounts) ul {
+  list-style: none;
+  padding: 0;
+}
+:where(.accounts) li {
+  border-bottom: 1px solid var(--line);
+  padding: 0.5rem 0;
+}
+:where(.accounts) .meta,
+:where(.accounts) .quiet {
+  color: var(--muted);
+}
+:where(.accounts) .meta {
+  overflow-wrap: anywhere;
+}
+:where(.accounts) .setup,
+:where(.accounts) fieldset,
+:where(.accounts) label {
+  display: grid;
+  gap: 0.5rem;
+}
+:where(.accounts) .setup {
+  margin-top: 1rem;
+}
+:where(.accounts) fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+:where(.accounts) .row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+/* The default choice keeps its native radio semantics, dressed in the
+   app's tokens (ADR 0013): accent when checked, accent-tinted hover,
+   and a solid accent focus ring (ADR 0014). */
+:where(.accounts) .calendar input[type='radio'] {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+:where(.accounts) .calendar input[type='radio']:hover {
+  outline: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  outline-offset: 2px;
+}
+:where(.accounts) .calendar input[type='radio']:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+:where(.accounts) .badge {
+  color: var(--accent);
+  font-weight: 600;
+}
+:where(.accounts) .swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.125rem;
+  align-items: center;
+}
+/* A 24px target around a 16px dot, as the customer colour options do. */
+:where(.accounts) .swatches button {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+:where(.accounts) .swatches button::before {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  margin: auto;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  border-radius: 50%;
+  background: var(--swatch);
+}
+:where(.accounts) .swatches button[aria-pressed='true']::before {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+:where(.accounts) .swatches button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+:where(.accounts) .swatches button[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
+}
+/* None is a word, not a dot: the same 24px height, its own width. */
+:where(.accounts) .swatches button.none {
+  flex: 0 0 auto;
+  width: auto;
+  padding: 0 8px;
+  border: 1px solid var(--muted);
+  border-radius: 999px;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+}
+:where(.accounts) .swatches button.none::before {
+  display: none;
+}
+:where(.accounts) .swatches button.none[aria-pressed='true'] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* The custom picker: a native colour well sized like the preset dots. */
+:where(.accounts) .swatches input[type='color'] {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+:where(.accounts) .swatches input[type='color']::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+:where(.accounts) .swatches input[type='color']::-webkit-color-swatch {
+  border: 0;
+  border-radius: 50%;
+}
+:where(.accounts) .swatches input[type='color']::-moz-color-swatch {
+  border: 0;
+  border-radius: 50%;
+}
+:where(.accounts) .swatches input[type='color'].active {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+:where(.accounts) .swatches input[type='color']:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+:where(.accounts) .swatches input[type='color'][aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
+}
+:where(.accounts) .categories,
+:where(.accounts) .subscriptions {
+  margin-top: 1.5rem;
+}
+:where(.accounts) .subscriptions h2,
+:where(.accounts) .categories h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+:where(.accounts) .category {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+}
+/* A long free-text Category wraps instead of widening the row past the
+   dialog and pushing its swatches out of view. */
+:where(.accounts) .category .cname {
+  flex: 1 1 10rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+:where(.accounts.compact) > ul > li {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 10px;
+}
+:where(.accounts.compact) li li {
+  border-bottom: 0;
+}
+:where(.accounts.compact) .calendars {
+  margin-top: 8px;
+}
+:where(.accounts.compact) .calendar {
+  border-top: 1px solid var(--line);
+  padding: 9px 0 4px;
+}
+:where(.accounts.compact) .calendar:first-child {
+  border-top: 0;
+}
+:where(.accounts.compact) .calendar .row {
+  flex-wrap: nowrap;
+}
+:where(.accounts.compact) .calendar form.row {
+  flex: 1;
+}
+/* Four items (field, summary, Save, Clear) do not fit one compact line:
+   wrapping keeps the field readable instead of squeezing it to nothing. */
+:where(.accounts.compact) .calendar form.reminder-default {
+  flex-wrap: wrap;
+}
+/* Two pickers, a silence switch and Save never fit one compact line either. */
+:where(.accounts.compact) .calendar form.reminder-calendar {
+  flex-wrap: wrap;
+}
+/* Each kind takes an equal share, and its picker fills it: a long chosen
+   label must not squeeze the other picker. */
+:where(.accounts) .reminder-kind {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+:where(.accounts) .reminder-kind .picker {
+  flex: 1;
+  min-width: 0;
+}
+:where(.accounts.compact) .calendar form.row input {
+  min-width: 0;
+  flex: 1;
+}
+:where(.accounts.compact) .setup {
+  margin-top: 14px;
+}
+:where(.accounts) .error {
+  color: var(--accent);
+}
+:where(.accounts) .error ul {
+  padding-left: 1rem;
+  list-style: disc;
+}
+:where(.accounts) .error li {
+  border: none;
+}
+:where(.accounts) .calendars {
+  margin-left: 1rem;
+}
+:where(.accounts) .calendar {
+  border-bottom: none;
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.5rem 0;
+}
+:where(.accounts) .cname {
+  font-weight: 600;
+}
