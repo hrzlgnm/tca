@@ -4,7 +4,7 @@
 //! Core Reminder planning (#387): the plan settles before it asks for a
 //! show, retries a failed show once, and batches summaries.
 
-use std::time::Duration;
+use std::{sync::Mutex, time::Duration};
 
 use jiff::Timestamp;
 use tca_core::{
@@ -17,7 +17,7 @@ const REFRESH: Duration = Duration::from_secs(15);
 
 struct Fixture {
     _dir: tempfile::TempDir,
-    store: Store,
+    store: Mutex<Store>,
     cal: CalendarId,
 }
 
@@ -36,7 +36,7 @@ fn fixture() -> Fixture {
         .unwrap();
     Fixture {
         _dir: dir,
-        store,
+        store: Mutex::new(store),
         cal,
     }
 }
@@ -64,9 +64,13 @@ fn event(uid: &str, start: &str, end: &str, minutes: i64) -> String {
 }
 
 impl Fixture {
+    fn store(&self) -> std::sync::MutexGuard<'_, Store> {
+        self.store.lock().unwrap()
+    }
+
     fn record(&self, uid: &str, start: &str, end: &str, minutes: i64) {
         let raw = event(uid, start, end, minutes);
-        self.store
+        self.store()
             .record_server_copy(
                 self.cal,
                 &format!("/dav/calendars/me/work/{uid}.ics"),
@@ -79,7 +83,7 @@ impl Fixture {
     /// The recorded action for `uid` at `trigger`, if any.
     fn action(&self, uid: &str, trigger: &str) -> Option<String> {
         let trigger = trigger.parse::<Timestamp>().unwrap().as_second();
-        self.store
+        self.store()
             .reminder_action(self.cal, uid, "", trigger)
             .unwrap()
             .map(|action| action.action)
@@ -193,7 +197,7 @@ fn a_snoozed_reminder_is_delivered_at_its_deadline() {
     planner.shown(plan.notifications[0].id);
 
     contract::snooze_reminder(
-        &f.store,
+        &f.store(),
         f.cal.raw(),
         "a@tca",
         None,
@@ -208,17 +212,17 @@ fn a_snoozed_reminder_is_delivered_at_its_deadline() {
 #[test]
 fn hidden_still_plans_but_disabled_and_gone_do_not() {
     for state in ["hidden", "disabled", "gone"] {
-        let mut f = fixture();
+        let f = fixture();
         f.record("a@tca", "20261214T100000Z", "20261214T110000Z", 10);
         match state {
             "hidden" => {
-                f.store.set_calendar_hidden(f.cal, true).unwrap();
+                f.store().set_calendar_hidden(f.cal, true).unwrap();
             }
             "disabled" => {
-                f.store.set_calendar_disabled(f.cal, true).unwrap();
+                f.store().set_calendar_disabled(f.cal, true).unwrap();
             }
             _ => {
-                f.store.mark_calendar_gone(f.cal).unwrap();
+                f.store().mark_calendar_gone(f.cal).unwrap();
             }
         }
         let mut planner = planner("2026-12-14T09:49:00Z");

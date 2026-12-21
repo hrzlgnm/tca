@@ -6,6 +6,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -13,6 +14,7 @@ use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 
 use crate::{
     contract::{self, ReminderSource, ReminderView, Settled},
+    mutex::lock,
     store::Store,
 };
 
@@ -121,8 +123,9 @@ impl Planner {
     /// Plans the reminders due from the last window's end to `now`: settles
     /// each before asking for it to be shown, and returns the notifications
     /// plus the next trigger to wake for. A store that is missing or a read
-    /// that fails plans nothing and keeps the retries.
-    pub fn plan(&mut self, store: Option<&Store>, now: Timestamp, zone: &str) -> Plan {
+    /// that fails plans nothing and keeps the retries. The store is taken
+    /// only for the short reads and settles, never across a whole plan.
+    pub fn plan(&mut self, store: Option<&Mutex<Store>>, now: Timestamp, zone: &str) -> Plan {
         let resumed_from = self.previous;
         let resumed_failed = self.round_failed;
         // Anything still held from an earlier round needs its report before
@@ -146,35 +149,23 @@ impl Planner {
         };
         // The store takes whole seconds: reach the end of the second that
         // holds `ahead`, so a trigger or Snooze deadline there is in the
-        // snapshot the look-ahead is planned from.
-        let read = ReminderSource::read(
-            store,
-            &instant(from),
-            &instant(ahead + SignedDuration::from_secs(1)),
-            zone,
-        );
+        // snapshot the look-ahead is planned from. The read takes the store,
+        // then lets it go: expanding a long window must not hold it.
+        let read = {
+            let store = lock(store);
+            ReminderSource::read(
+                &store,
+                &instant(from),
+                &instant(ahead + SignedDuration::from_secs(1)),
+                zone,
+            )
+        };
         let Ok(source) = read else {
             return self.did_not_run(resumed_from, resumed_failed);
         };
         let Ok(reminders) = source.due_in_ending_by(from, to, ended_by) else {
             return self.did_not_run(resumed_from, resumed_failed);
         };
-        // A Calendar disabled or removed since the snapshot drops out before
-        // the summary counts it; its trigger stays for a later plan. Both
-        // paths check again under the lock they settle with.
-        let reminders: Vec<ReminderView> = reminders
-            .into_iter()
-            .filter(|reminder| match still_planned(store, reminder, zone) {
-                Ok(planned) => planned,
-                Err(err) => {
-                    // Keep it: the settle pass rechecks under its lock and
-                    // records a retry if the error persists.
-                    log_recheck_error(reminder, &err);
-                    true
-                }
-            })
-            .collect();
-
         let mut notifications = Vec::new();
         let mut failures = Vec::new();
         if reminders.len() > 3 {
@@ -218,7 +209,7 @@ impl Planner {
     #[allow(clippy::too_many_arguments)]
     fn plan_summary(
         &mut self,
-        store: &Store,
+        store: &Mutex<Store>,
         source: &ReminderSource,
         zone: &str,
         now: Timestamp,
@@ -229,16 +220,21 @@ impl Planner {
         let mut listed = Vec::new();
         let mut entries = Vec::new();
         for reminder in reminders {
-            match still_planned(store, reminder, zone) {
-                Ok(false) => continue,
-                Err(err) => {
-                    log_recheck_error(reminder, &err);
-                    failures.extend(failed(reminder, source));
-                    continue;
+            // One Reminder's check and settle per lock hold, so a long batch
+            // never blocks another store reader for its whole pass.
+            let settled = {
+                let store = lock(store);
+                match still_planned(&store, reminder, zone) {
+                    Ok(true) => source.settle(&store, reminder),
+                    Ok(false) => continue,
+                    Err(err) => {
+                        log_recheck_error(reminder, &err);
+                        failures.extend(failed(reminder, source));
+                        continue;
+                    }
                 }
-                Ok(true) => {}
-            }
-            match source.settle(store, reminder) {
+            };
+            match settled {
                 Ok(settled) => {
                     listed.push(reminder.clone());
                     entries.push(HeldEntry {
@@ -293,7 +289,7 @@ impl Planner {
     #[allow(clippy::too_many_arguments)]
     fn plan_singles(
         &mut self,
-        store: &Store,
+        store: &Mutex<Store>,
         source: &ReminderSource,
         zone: &str,
         now: Timestamp,
@@ -302,16 +298,20 @@ impl Planner {
         failures: &mut Vec<FailedReminder>,
     ) {
         for reminder in reminders {
-            match still_planned(store, reminder, zone) {
-                Ok(false) => continue,
-                Err(err) => {
-                    log_recheck_error(reminder, &err);
-                    failures.extend(failed(reminder, source));
-                    continue;
+            // One Reminder's check and settle per lock hold.
+            let settled = {
+                let store = lock(store);
+                match still_planned(&store, reminder, zone) {
+                    Ok(true) => source.settle(&store, reminder),
+                    Ok(false) => continue,
+                    Err(err) => {
+                        log_recheck_error(reminder, &err);
+                        failures.extend(failed(reminder, source));
+                        continue;
+                    }
                 }
-                Ok(true) => {}
-            }
-            let Ok(settled) = source.settle(store, reminder) else {
+            };
+            let Ok(settled) = settled else {
                 failures.extend(failed(reminder, source));
                 continue;
             };
@@ -349,13 +349,18 @@ impl Planner {
 
     /// Reports a planned notification as not shown: its settled records are
     /// undone, so the retry plans it again.
-    pub fn failed(&mut self, store: &Store, id: i32) {
+    pub fn failed(&mut self, store: &Mutex<Store>, id: i32) {
         let Some(held) = self.held.remove(&id) else {
             return;
         };
         let mut failures = Vec::new();
         for entry in held.entries {
-            undo_settle(store, &entry.reminder, &entry.settled);
+            // One entry per lock hold: a large summary's undo must not block
+            // other store readers for its whole batch.
+            {
+                let store = lock(store);
+                undo_settle(&store, &entry.reminder, &entry.settled);
+            }
             if let Some(failure) = failed_identity(&entry) {
                 failures.push(failure);
             }
