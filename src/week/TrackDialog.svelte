@@ -862,6 +862,14 @@
     stepAt = next
   }
 
+  /** Moves to the editable fields, the stepper's confirm step, and focuses
+   * the Description: the `e` key's whole job (#507). */
+  function editFields() {
+    if (!pickers) return
+    jump(steps.length)
+    focusConfirmField()
+  }
+
   function jump(to: number) {
     query = ''
     // Navigation is intent too: a later answer keeps this step.
@@ -1078,17 +1086,32 @@
     const target = event.target as HTMLElement
     // A textarea is a field being typed in: Enter starts a new line there,
     // and Backspace edits the text.
-    const typing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
+    const typing =
+      target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT'
     // Enter on a focused button is that button's click (Delete, Close,
     // Change…), never a silent Book/Save underneath it (#126 review).
     if (event.key === 'Enter' && target.tagName === 'BUTTON') return
+    // The popover's own keys (#507): `c` changes the Customer, `e` edits the
+    // fields. Never while typing in a field, with a modifier held, before the
+    // lists are there, or on a read-only entry.
+    if (
+      (event.key === 'c' || event.key === 'e') &&
+      !typing &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      pickers &&
+      !(entryTarget?.reason && entryTarget.apply === 'update')
+    ) {
+      event.preventDefault()
+      if (event.key === 'c') change()
+      else editFields()
+      return
+    }
     if (confirmOnly) {
       if (event.key === 'Enter' && target.tagName !== 'TEXTAREA') {
         event.preventDefault()
         void book()
-      } else if (event.key === 'e' && !typing && pickers) {
-        event.preventDefault()
-        change()
       }
       return
     }
@@ -1267,7 +1290,7 @@
         {@render deleteEntryButton()}
         {@render retryButton()}
         {#if pickers}
-          <button type="button" onclick={change}>Change…<kbd>e</kbd></button>
+          <button type="button" onclick={change}>Change…<kbd>c</kbd></button>
         {/if}
         {#if pickers}
           <button type="button" class="book" disabled={!bookable || !choice} onclick={book}>
