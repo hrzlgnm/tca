@@ -782,11 +782,14 @@ fn guard_absence(
     {
         return Ok(());
     }
-    Err(ApiError::validation(format!(
-        "Cannot book work on {}: {}",
-        absence_span_text(named),
-        absence_type_label(named.absence_type)
-    )))
+    Err(ApiError::new(
+        ErrorKind::DoubleBooking,
+        format!(
+            "Cannot book work on {}: {}",
+            absence_span_text(named),
+            absence_type_label(named.absence_type)
+        ),
+    ))
 }
 
 /// The day (`YYYY-MM-DD`) an instant falls on in `zone`; ISO dates

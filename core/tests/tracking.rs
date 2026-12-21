@@ -1749,7 +1749,7 @@ fn a_booking_on_a_sick_day_outside_the_shown_week_is_refused_after_a_fresh_read(
     );
 
     let err = tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::Validation);
+    assert_eq!(err.kind, ErrorKind::DoubleBooking);
     assert!(err.message.contains("Sick day"), "{}", err.message);
     assert!(err.message.contains("Dec 14, 2026"), "{}", err.message);
 
@@ -1789,7 +1789,7 @@ fn the_absence_read_follows_the_display_zone_at_a_year_boundary() {
     booking.zone = "Pacific/Auckland".into();
 
     let err = tracking::book(&f.tracker, &f.store, &booking).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::Validation);
+    assert_eq!(err.kind, ErrorKind::DoubleBooking);
     assert!(err.message.contains("Sick day"), "{}", err.message);
     let requests = drained(&f);
     let read: Vec<&String> = requests
@@ -1834,7 +1834,7 @@ fn a_half_day_absence_blocks_only_its_morning() {
         .concat(),
     );
     let err = tracking::book(&morning.tracker, &morning.store, &standup_booking()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::Validation);
+    assert_eq!(err.kind, ErrorKind::DoubleBooking);
     assert!(err.message.contains("Sick day"), "{}", err.message);
 
     let afternoon = fixture_scripted(
@@ -1921,7 +1921,7 @@ fn a_copy_onto_the_same_absence_is_refused() {
         zone: "UTC".into(),
     };
     let err = tracking::book(&f.tracker, &f.store, &copy).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::Validation);
+    assert_eq!(err.kind, ErrorKind::DoubleBooking);
     assert!(err.message.contains("Sick day"), "{}", err.message);
 }
 

@@ -19,7 +19,7 @@
     addSubscription,
     CALENDAR_COLORS,
     CoreEvent,
-    failure,
+    apiError,
     getCategoryColors,
     listAccounts,
     listCalendars,
@@ -42,7 +42,7 @@
     type Account,
     type CalendarView,
     type CategoryColorView,
-    type Failure,
+    type ApiError,
     type SetupForm,
     type SubscriptionPreview,
     SUBSCRIPTION_KIND_LABELS,
@@ -87,9 +87,9 @@
   let password = $state('')
   let resolvedUrl = $state<string | null>(null)
   let busy = $state(false)
-  let error = $state<Failure | null>(null)
+  let error = $state<ApiError | null>(null)
   // Kept apart from setup errors, so a list that loads again clears only its own.
-  let listError = $state<Failure | null>(null)
+  let listError = $state<ApiError | null>(null)
   let notice = $state('')
   let relogin = $state<Record<number, string>>({})
   let accountErrors = $state<Record<number, string>>({})
@@ -106,7 +106,7 @@
   let subscriptionName = $state('')
   let subscriptionPreview = $state<SubscriptionPreview | null>(null)
   let subscriptionBusy = $state(false)
-  let subscriptionError = $state<Failure | null>(null)
+  let subscriptionError = $state<ApiError | null>(null)
   let subscriptionNotice = $state('')
   let subscriptionErrors = $state<Record<number, string>>({})
   let subscriptionForm = $state<HTMLFormElement | null>(null)
@@ -171,7 +171,7 @@
         break
       }
     }
-    listError = failed === null ? null : failure(failed)
+    listError = failed === null ? null : apiError(failed)
     loading = false
   }
 
@@ -224,7 +224,7 @@
     try {
       await step()
     } catch (err) {
-      subscriptionError = failure(err)
+      subscriptionError = apiError(err)
     } finally {
       subscriptionBusy = false
     }
@@ -260,7 +260,7 @@
     try {
       await refreshSubscription(calendar.id)
     } catch (err) {
-      subscriptionErrors[calendar.id] = failure(err).message
+      subscriptionErrors[calendar.id] = apiError(err).message
     }
   }
 
@@ -280,7 +280,7 @@
         document.getElementById('subscription-url')?.focus()
       }
     } catch (err) {
-      subscriptionErrors[calendar.id] = failure(err).message
+      subscriptionErrors[calendar.id] = apiError(err).message
     } finally {
       removing--
     }
@@ -332,10 +332,10 @@
     try {
       await step()
     } catch (err) {
-      error = failure(err)
+      error = apiError(err)
       // Discovery can land on a server that isn't CalDAV (it can't tell
       // without a login); let the user name the right URL instead.
-      if (['needsServerUrl', 'noCalendars', 'server'].includes(error.kind)) showAdvanced = true
+      if (error.tried?.length) showAdvanced = true
     } finally {
       if (--pendingRuns === 0) busy = false
     }
@@ -366,7 +366,7 @@
       accountErrors[account.id] = ''
       await refresh()
     } catch (err) {
-      accountErrors[account.id] = failure(err).message
+      accountErrors[account.id] = apiError(err).message
     } finally {
       loggingIn[account.id] = false
     }
@@ -384,7 +384,7 @@
       await removeAccount(account.id)
       await refresh()
     } catch (err) {
-      accountErrors[account.id] = failure(err).message
+      accountErrors[account.id] = apiError(err).message
     } finally {
       removing--
     }
@@ -451,7 +451,6 @@
       throw {
         kind: 'validation',
         message: 'Enter the custom minutes, or choose Off',
-        tried: [],
       }
     }
     const minutes = Number(text)
@@ -461,7 +460,6 @@
       throw {
         kind: 'validation',
         message: 'A Calendar Reminder must be whole minutes',
-        tried: [],
       }
     }
     return minutes
@@ -507,7 +505,6 @@
         throw {
           kind: 'validation',
           message: 'A Default Reminder must be whole minutes',
-          tried: [],
         }
       }
       try {
@@ -1126,7 +1123,7 @@
     {#if error}
       <div class="error" role="alert">
         <p>{error.message}</p>
-        {#if error.tried.length}
+        {#if error.tried?.length}
           <ul>
             {#each error.tried as line}<li>{line}</li>{/each}
           </ul>

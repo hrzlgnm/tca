@@ -98,7 +98,7 @@ fn validate(fields: &EventFields, scope: Scope, moving: bool) -> Result<(), ApiE
         if let RecurrenceChange::Set { rule } = change
             && let Some(problem) = rule.problem()
         {
-            return Err(ApiError::validation(problem));
+            return Err(problem.into());
         }
     }
     Ok(())

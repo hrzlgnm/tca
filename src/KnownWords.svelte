@@ -7,7 +7,7 @@
   // user's choosing or from Ignore; the set is local, never synced, and
   // Clear is its one bulk removal.
   import { tick } from 'svelte'
-  import { failure, importKnownWords } from './api'
+  import { apiError, importKnownWords } from './api'
   import {
     clearKnownWords,
     knownWords,
@@ -67,7 +67,7 @@
       last = mergeKnownWords(imported, source)
       words = knownWords()
     } catch (err) {
-      error = failure(err).message
+      error = apiError(err).message
     } finally {
       importing = false
       // Importing disabled the pressed button: keep keyboard users on it

@@ -23,7 +23,7 @@ use crate::{
     editing,
     ical::{
         CalendarReminder, Changes, Edit, EventClass, EventResource, Recurrence, RecurrenceChange,
-        RecurrenceEnd, RecurrenceView, When,
+        RecurrenceEnd, RecurrenceProblem, RecurrenceView, When,
     },
     import,
     pending::{self, PendingError},
@@ -93,18 +93,24 @@ pub struct SyncOutcome {
     pub accounts: Vec<crate::sync::AccountSyncReport>,
 }
 
-/// What every failed command answers with: a kind to branch on and a
-/// message to show.
+/// What every failed command answers with: a kind to branch on, a message
+/// to show, and the flat optional specifics a consumer may act on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiError {
     pub kind: ErrorKind,
     pub message: String,
+    /// The form field a validation refusal is about, when it names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<ErrorField>,
+    /// What discovery tried before giving up, one line per URL: its
+    /// presence, not the kind, is what opens the Advanced field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tried: Option<Vec<String>>,
 }
 
-/// The closed set of error kinds (ADR 0007). `internal` is the one kind
-/// the ADR doesn't list: a store or runtime failure nothing the user did
-/// caused.
+/// The closed set of error kinds (ADR 0007, ADR 0022). `internal` covers a
+/// store or runtime failure nothing the user did caused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ErrorKind {
@@ -113,10 +119,22 @@ pub enum ErrorKind {
     ReadOnly,
     NeedsLogin,
     Network,
+    DoubleBooking,
     StaleMapping,
     AlreadySynced,
     BookingUncertain,
     Internal,
+}
+
+/// The form field a validation refusal is about: only the fields the repeat
+/// form marks today.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorField {
+    Interval,
+    Weekdays,
+    Count,
+    Until,
 }
 
 impl ApiError {
@@ -124,15 +142,41 @@ impl ApiError {
         Self {
             kind,
             message: message.into(),
+            field: None,
+            tried: None,
         }
     }
 
-    pub(crate) fn validation(message: impl Into<String>) -> Self {
+    pub fn validation(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Validation, message)
     }
 
-    pub(crate) fn not_found(message: impl Into<String>) -> Self {
+    pub fn not_found(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::NotFound, message)
+    }
+
+    /// Marks which form field this refusal is about.
+    pub fn with_field(mut self, field: ErrorField) -> Self {
+        self.field = Some(field);
+        self
+    }
+
+    /// Carries what discovery tried, which opens the Advanced field.
+    pub fn with_tried(mut self, tried: Vec<String>) -> Self {
+        self.tried = Some(tried);
+        self
+    }
+}
+
+impl From<RecurrenceProblem> for ApiError {
+    fn from(problem: RecurrenceProblem) -> Self {
+        let field = match problem {
+            RecurrenceProblem::Interval => ErrorField::Interval,
+            RecurrenceProblem::Weekdays => ErrorField::Weekdays,
+            RecurrenceProblem::Count => ErrorField::Count,
+            RecurrenceProblem::Until => ErrorField::Until,
+        };
+        Self::validation(problem.message()).with_field(field)
     }
 }
 
@@ -2080,7 +2124,7 @@ pub fn create_event(
         return Err(ApiError::validation("a title can't be empty"));
     }
     if let Some(problem) = new.recurrence.as_ref().and_then(Recurrence::problem) {
-        return Err(ApiError::validation(problem));
+        return Err(problem.into());
     }
     let changes = if new.all_day {
         let start_text = match &new.start {
@@ -2167,9 +2211,10 @@ pub fn create_event(
                 .map(|at| at.to_zoned_datetime(display.clone()).date().to_string())
         };
         if start_day.is_some_and(|start_day| *date < start_day) {
-            return Err(ApiError::validation(
-                "the repeat can't end before it starts",
-            ));
+            return Err(
+                ApiError::validation("the repeat can't end before it starts")
+                    .with_field(ErrorField::Until),
+            );
         }
     }
     let calendar = store
@@ -3229,4 +3274,64 @@ fn reply_state(
             Some(ReplyState::Sent)
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_plain_error_carries_only_kind_and_message() {
+        let error = ApiError::validation("a title can't be empty");
+        assert_eq!(
+            serde_json::to_value(&error).unwrap(),
+            json!({"kind": "validation", "message": "a title can't be empty"})
+        );
+    }
+
+    #[test]
+    fn every_repeat_problem_names_its_field() {
+        for (problem, field) in [
+            (RecurrenceProblem::Interval, ErrorField::Interval),
+            (RecurrenceProblem::Weekdays, ErrorField::Weekdays),
+            (RecurrenceProblem::Count, ErrorField::Count),
+            (RecurrenceProblem::Until, ErrorField::Until),
+        ] {
+            let error = ApiError::from(problem);
+            assert_eq!(error.kind, ErrorKind::Validation);
+            assert_eq!(error.field, Some(field));
+            assert_eq!(
+                serde_json::to_value(&error).unwrap()["field"],
+                json!(match field {
+                    ErrorField::Interval => "interval",
+                    ErrorField::Weekdays => "weekdays",
+                    ErrorField::Count => "count",
+                    ErrorField::Until => "until",
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn discovery_attempts_ride_as_tried() {
+        let error = ApiError::validation("no calendar server was found")
+            .with_tried(vec!["https://a".into()]);
+        let value = serde_json::to_value(&error).unwrap();
+        assert_eq!(value["tried"], json!(["https://a"]));
+        assert!(value.get("field").is_none());
+    }
+
+    #[test]
+    fn the_error_kinds_keep_their_wire_names() {
+        assert_eq!(
+            serde_json::to_value(ErrorKind::DoubleBooking).unwrap(),
+            json!("doubleBooking")
+        );
+        assert_eq!(
+            serde_json::to_value(ErrorKind::BookingUncertain).unwrap(),
+            json!("bookingUncertain")
+        );
+    }
 }

@@ -20,6 +20,7 @@ use url::Url;
 
 use crate::{
     account::{SetupError, checked_url},
+    contract::{ApiError, ErrorKind},
     dav::{self, DavCollection, DavError, FeedAnswer},
     ical::{FeedSnapshot, SnapshotError, feed_snapshot},
     mutex::lock,
@@ -109,6 +110,28 @@ impl fmt::Display for SubscriptionError {
 }
 
 impl std::error::Error for SubscriptionError {}
+
+/// A Subscription's refusals in the contract's one vocabulary: the kind is
+/// what a consumer branches on, the message keeps the specific (and the
+/// host, never the URL).
+impl From<SubscriptionError> for ApiError {
+    fn from(err: SubscriptionError) -> Self {
+        let kind = match &err {
+            SubscriptionError::InvalidUrl
+            | SubscriptionError::Insecure { .. }
+            | SubscriptionError::CredentialsInUrl
+            | SubscriptionError::NotACalendar { .. }
+            | SubscriptionError::NotOneCalendar { .. }
+            | SubscriptionError::Message { .. }
+            | SubscriptionError::AlreadySubscribed => ErrorKind::Validation,
+            SubscriptionError::NeedsLogin { .. } => ErrorKind::NeedsLogin,
+            SubscriptionError::Unreachable { .. } => ErrorKind::Network,
+            SubscriptionError::UnknownSubscription => ErrorKind::NotFound,
+            SubscriptionError::Store(_) => ErrorKind::Internal,
+        };
+        ApiError::new(kind, err.to_string())
+    }
+}
 
 impl From<StoreError> for SubscriptionError {
     fn from(err: StoreError) -> Self {
@@ -681,5 +704,31 @@ mod tests {
             normalized_url("not a url"),
             Err(SubscriptionError::InvalidUrl)
         ));
+    }
+
+    #[test]
+    fn subscription_refusals_collapse_into_the_contract_kinds() {
+        let kind = |err| ApiError::from(err).kind;
+        assert_eq!(
+            kind(SubscriptionError::AlreadySubscribed),
+            ErrorKind::Validation
+        );
+        assert_eq!(
+            kind(SubscriptionError::NeedsLogin {
+                host: "example.org".into()
+            }),
+            ErrorKind::NeedsLogin
+        );
+        assert_eq!(
+            kind(SubscriptionError::Unreachable {
+                host: "example.org".into(),
+                why: "timeout".into()
+            }),
+            ErrorKind::Network
+        );
+        assert_eq!(
+            kind(SubscriptionError::UnknownSubscription),
+            ErrorKind::NotFound
+        );
     }
 }

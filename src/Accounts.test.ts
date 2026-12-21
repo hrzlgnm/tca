@@ -138,7 +138,7 @@ test('when discovery fails the Advanced URL field opens and says what failed', a
       if ((args.form as Args).advancedUrl)
         return { url: 'https://posteo.de:8443/', via: 'advanced' }
       throw {
-        kind: 'needsServerUrl',
+        kind: 'validation',
         message: 'no calendar server was found',
         tried: ['https://posteo.de/.well-known/caldav: the server answered 404 Not Found'],
       }
@@ -250,15 +250,14 @@ test('the form is locked while the server is looked up, and a changed address fo
   await vi.waitFor(() => expect(field(/app password/i).value).toBe(''))
 })
 
-test('when the found server lists no calendars the Advanced URL field opens', async () => {
+test('when the found server lists no calendars the refusal is shown', async () => {
   serve({
     list_accounts: () => [],
     preview_account_setup: () => ({ url: 'https://example.org/', via: 'input' }),
     add_account: () => {
       throw {
-        kind: 'noCalendars',
+        kind: 'validation',
         message: 'https://example.org/ has no calendars for events',
-        tried: [],
       }
     },
   })
@@ -273,8 +272,9 @@ test('when the found server lists no calendars the Advanced URL field opens', as
   await fireEvent.click(screen.getByRole('button', { name: /add account/i }))
 
   expect(await screen.findByText(/has no calendars for events/)).toBeTruthy()
-  expect(advancedBox().checked).toBe(true)
-  expect(field(/server url/i)).toBeTruthy()
+  // No discovery attempts to show: Advanced stays as the user left it.
+  expect(advancedBox().checked).toBe(false)
+  expect(screen.queryByLabelText(/server url/i)).toBeNull()
 })
 
 test('an older Account list arriving late does not replace a newer one', async () => {

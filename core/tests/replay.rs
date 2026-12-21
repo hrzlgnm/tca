@@ -4506,6 +4506,99 @@ fn a_move_pushes_a_create_in_the_target_and_a_delete_in_the_source() {
 }
 
 #[test]
+fn a_move_destination_delete_never_trusts_a_read_back_etag_as_its_baseline() {
+    // The Move creates the destination: its PUT answers ETag 9, but the
+    // read-back already carries another writer's 10. A Delete queued on
+    // that destination must not adopt 10 as the baseline it verifies
+    // against (and so delete the other writer's edit): it conflicts.
+    let (base, requests, extra, _server) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal2/moved.ics",
+            status: "201 Created",
+            body: "",
+            headers: vec![("ETag", "\"9\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal2/moved.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"10\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "DELETE",
+            path: "/cal/a.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal2/moved.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"10\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let target_cal = lock(&store)
+        .add_calendar(creds.account, "/cal2/", "Other")
+        .unwrap();
+    pending::queue_move(
+        &mut lock(&store),
+        &target(cal, "/cal/a.ics"),
+        target_cal,
+        "/cal2/moved.ics",
+        FAKE_EVENT.as_bytes(),
+        FAKE_EVENT.as_bytes(),
+        None,
+    )
+    .unwrap();
+    pending::queue_delete(
+        &mut lock(&store),
+        &target(target_cal, "/cal2/moved.ics"),
+        false,
+    )
+    .unwrap()
+    .expect("queued behind the Move");
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 1), "{report:?}");
+    let delete = lock(&store)
+        .pending_changes()
+        .unwrap()
+        .into_iter()
+        .find(|change| change.kind == "delete")
+        .unwrap();
+    assert!(
+        matches!(delete.state, ChangeState::Conflict(_)),
+        "{:?}",
+        delete.state
+    );
+    let seen = requests.recv().unwrap();
+    assert!(
+        !seen.iter().any(|line| line.starts_with("DELETE /cal2/")),
+        "the other writer's edit was deleted: {seen:?}"
+    );
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
 fn a_move_to_a_disabled_destination_is_held_until_re_enabled() {
     let (_dir, store) = rig();
     let id = account(&store);

@@ -22,10 +22,7 @@ use tca_core::{
     },
 };
 
-use crate::{
-    accounts::{Accounts, Failure},
-    sync::SharedSync,
-};
+use crate::{accounts::Accounts, sync::SharedSync};
 
 /// The connected Time tracker as the UI sees it; never its API key.
 #[derive(Serialize)]
@@ -50,45 +47,22 @@ impl From<StoredTimeTracker> for TimeTrackerStatus {
     }
 }
 
-impl From<TrackerError> for Failure {
-    fn from(err: TrackerError) -> Self {
-        let message = err.to_string();
-        let kind = match err {
-            TrackerError::NoKeyring => "noKeyring",
-            TrackerError::InvalidEmail => "invalidEmail",
-            TrackerError::WrongLogin => "wrongLogin",
-            TrackerError::RateLimited => "rateLimited",
-            TrackerError::NeedsLogin => "needsLogin",
-            TrackerError::Refused(_)
-            | TrackerError::AbsenceRefused { .. }
-            | TrackerError::Stale(_) => "refused",
-            TrackerError::NotFound(_) => "notFound",
-            TrackerError::Unreachable(_) | TrackerError::Uncertain(_) | TrackerError::Server(_) => {
-                "server"
-            }
-            TrackerError::Keyring(_) => "keyring",
-            TrackerError::Store(_) => "store",
-        };
-        Failure::new(kind, message)
-    }
-}
-
 type Shared<'a> = State<'a, Arc<Accounts>>;
 
 async fn blocking<T: Send + 'static>(
     accounts: &Shared<'_>,
-    work: impl FnOnce(&Accounts) -> Result<T, Failure> + Send + 'static,
-) -> Result<T, Failure> {
+    work: impl FnOnce(&Accounts) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
     let accounts = Arc::clone(accounts);
     spawn_blocking(move || work(&accounts))
         .await
-        .map_err(|err| Failure::new("internal", err.to_string()))?
+        .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?
 }
 
 #[tauri::command]
 pub async fn get_clockodo_status(
     accounts: Shared<'_>,
-) -> Result<Option<TimeTrackerStatus>, Failure> {
+) -> Result<Option<TimeTrackerStatus>, ApiError> {
     blocking(&accounts, |a| {
         Ok(a.tracker.status(a.store()?)?.map(TimeTrackerStatus::from))
     })
@@ -163,7 +137,7 @@ pub async fn connect_clockodo(
     accounts: Shared<'_>,
     email: String,
     api_key: String,
-) -> Result<TimeTrackerStatus, Failure> {
+) -> Result<TimeTrackerStatus, ApiError> {
     let connected = blocking(&accounts, move |a| {
         Ok(a.tracker.connect(a.store()?, &email, &api_key)?)
     })
@@ -174,7 +148,7 @@ pub async fn connect_clockodo(
 }
 
 #[tauri::command]
-pub async fn disconnect_clockodo(app: AppHandle, accounts: Shared<'_>) -> Result<(), Failure> {
+pub async fn disconnect_clockodo(app: AppHandle, accounts: Shared<'_>) -> Result<(), ApiError> {
     blocking(&accounts, |a| Ok(a.tracker.disconnect(a.store()?)?)).await?;
     let _ = app.emit(events::CLOCKODO_CHANGED, ());
     Ok(())
@@ -191,13 +165,13 @@ pub async fn refresh_time_entries(
     from_date: String,
     to_date: String,
     display_zone: String,
-) -> Result<(), Failure> {
+) -> Result<(), ApiError> {
     // Only the range read counts as Time tracker activity: the picker
     // prefetch below is best effort and must not light the indicator.
     let sync = Arc::clone(sync.inner());
     let refreshed = blocking(&accounts, move |a| {
         let window = contract::range_window(&from_date, &to_date, &display_zone)
-            .map_err(|err| Failure::new("validation", err.message))?;
+            .map_err(|err| ApiError::validation(err.message))?;
         let store = a.store()?;
         let mut refreshed = {
             let _refreshing = sync.track_time_refresh();
@@ -252,11 +226,6 @@ async fn tracking<T: Send + 'static>(
     result
 }
 
-fn store_of(a: &Accounts) -> Result<&std::sync::Mutex<tca_core::store::Store>, ApiError> {
-    a.store()
-        .map_err(|failure| ApiError::new(ErrorKind::Internal, failure.message))
-}
-
 /// The customers, projects, subprojects and services to book on, fresh
 /// from Clockodo.
 #[tauri::command]
@@ -265,7 +234,7 @@ pub async fn get_clockodo_pickers(
     accounts: Shared<'_>,
 ) -> Result<Pickers, ApiError> {
     tracking(&app, &accounts, |a| {
-        tracking::pickers(&a.tracker, store_of(a)?)
+        tracking::pickers(&a.tracker, a.store()?)
     })
     .await
 }
@@ -277,7 +246,7 @@ pub async fn get_clockodo_booking_pickers(
     accounts: Shared<'_>,
 ) -> Result<Pickers, ApiError> {
     tracking(&app, &accounts, |a| {
-        tracking::booking_pickers(&a.tracker, store_of(a)?)
+        tracking::booking_pickers(&a.tracker, a.store()?)
     })
     .await
 }
@@ -289,7 +258,7 @@ pub async fn get_customer_booking_preferences(
     accounts: Shared<'_>,
 ) -> Result<Vec<CustomerBookingPreference>, ApiError> {
     tracking(&app, &accounts, |a| {
-        tracking::customer_booking_preferences(store_of(a)?)
+        tracking::customer_booking_preferences(a.store()?)
     })
     .await
 }
@@ -302,7 +271,7 @@ pub async fn set_customer_booking_project_default(
     project_id: Option<i64>,
 ) -> Result<(), ApiError> {
     tracking(&app, &accounts, move |a| {
-        tracking::set_customer_project_default(&a.tracker, store_of(a)?, customer_id, project_id)
+        tracking::set_customer_project_default(&a.tracker, a.store()?, customer_id, project_id)
     })
     .await
 }
@@ -314,7 +283,7 @@ pub async fn clear_customer_booking_project_default(
     customer_id: i64,
 ) -> Result<(), ApiError> {
     tracking(&app, &accounts, move |a| {
-        tracking::clear_customer_project_default(store_of(a)?, customer_id)
+        tracking::clear_customer_project_default(a.store()?, customer_id)
     })
     .await
 }
@@ -327,7 +296,7 @@ pub async fn set_customer_booking_service_default(
     service_id: i64,
 ) -> Result<(), ApiError> {
     tracking(&app, &accounts, move |a| {
-        tracking::set_customer_service_default(&a.tracker, store_of(a)?, customer_id, service_id)
+        tracking::set_customer_service_default(&a.tracker, a.store()?, customer_id, service_id)
     })
     .await
 }
@@ -339,7 +308,7 @@ pub async fn clear_customer_booking_service_default(
     customer_id: i64,
 ) -> Result<(), ApiError> {
     tracking(&app, &accounts, move |a| {
-        tracking::clear_customer_service_default(store_of(a)?, customer_id)
+        tracking::clear_customer_service_default(a.store()?, customer_id)
     })
     .await
 }
@@ -354,7 +323,7 @@ pub async fn set_customer_hidden_from_picker(
     tracking(&app, &accounts, move |a| {
         tracking::set_customer_hidden_from_picker(
             &a.tracker,
-            store_of(a)?,
+            a.store()?,
             customer_id,
             hidden_from_picker,
         )
@@ -369,7 +338,7 @@ pub async fn get_time_customer_colors(
     accounts: Shared<'_>,
 ) -> Result<Vec<TimeCustomerColorView>, ApiError> {
     tracking(&app, &accounts, |a| {
-        contract::get_time_customer_colors(&lock(store_of(a)?))
+        contract::get_time_customer_colors(&lock(a.store()?))
     })
     .await
 }
@@ -383,7 +352,7 @@ pub async fn set_time_customer_color(
     color_code: Option<i64>,
 ) -> Result<(), ApiError> {
     tracking(&app, &accounts, move |a| {
-        contract::set_time_customer_color(&lock(store_of(a)?), customer_id, color_code)
+        contract::set_time_customer_color(&lock(a.store()?), customer_id, color_code)
     })
     .await?;
     let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
@@ -399,7 +368,7 @@ pub async fn get_tracking_suggestion(
     category: String,
 ) -> Result<Option<Suggestion>, ApiError> {
     tracking(&app, &accounts, move |a| {
-        tracking::suggestion(&lock(store_of(a)?), &category)
+        tracking::suggestion(&lock(a.store()?), &category)
     })
     .await
 }
@@ -413,7 +382,7 @@ pub async fn get_last_used_choice(
     accounts: Shared<'_>,
 ) -> Result<Option<Choice>, ApiError> {
     tracking(&app, &accounts, |a| {
-        tracking::last_used_choice(&lock(store_of(a)?))
+        tracking::last_used_choice(&lock(a.store()?))
     })
     .await
 }
@@ -428,7 +397,7 @@ pub async fn book_tracking(
     booking: Booking,
 ) -> Result<Booked, ApiError> {
     let booked = tracking(&app, &accounts, move |a| {
-        tracking::book(&a.tracker, store_of(a)?, &booking)
+        tracking::book(&a.tracker, a.store()?, &booking)
     })
     .await;
     // An uncertain outcome may already have adopted the entry into
@@ -452,7 +421,7 @@ pub async fn update_time_entry(
     edit: EntryEdit,
 ) -> Result<Booked, ApiError> {
     let edited = tracking(&app, &accounts, move |a| {
-        tracking::update_time_entry(&a.tracker, store_of(a)?, &edit)
+        tracking::update_time_entry(&a.tracker, a.store()?, &edit)
     })
     .await;
     // A stale refusal may reconcile the cache before returning an error.
@@ -471,7 +440,7 @@ pub async fn book_absence(
     booking: AbsenceBooking,
 ) -> Result<AbsenceView, ApiError> {
     let booked = tracking(&app, &accounts, move |a| {
-        tracking::book_absence(&a.tracker, store_of(a)?, &booking)
+        tracking::book_absence(&a.tracker, a.store()?, &booking)
     })
     .await;
     // An uncertain outcome may already have adopted the Absence into
@@ -495,7 +464,7 @@ pub async fn delete_time_entry(
     zone: String,
 ) -> Result<(), ApiError> {
     tracking(&app, &accounts, move |a| {
-        tracking::delete_time_entry(&a.tracker, store_of(a)?, entry_id, &zone)
+        tracking::delete_time_entry(&a.tracker, a.store()?, entry_id, &zone)
     })
     .await?;
     let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());

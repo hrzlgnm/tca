@@ -7,7 +7,7 @@
     clearCustomerBookingProjectDefault,
     clearCustomerBookingServiceDefault,
     CoreEvent,
-    failure,
+    apiError,
     getClockodoPickers,
     getCustomerBookingPreferences,
     onCoreEvent,
@@ -134,7 +134,7 @@
       .catch((err) => {
         if (current !== reads) return
         preferencesLoaded = false
-        error = `Could not load saved booking preferences: ${failure(err).message}`
+        error = `Could not load saved booking preferences: ${apiError(err).message}`
       })
       .finally(() => {
         if (current === reads) preferencesLoading = false
@@ -149,7 +149,7 @@
       .catch((err) => {
         if (current !== reads) return
         pickers = null
-        pickerError = failure(err).message
+        pickerError = apiError(err).message
       })
       .finally(() => {
         if (current === reads) pickersLoading = false
@@ -185,7 +185,7 @@
       await refresh()
     } catch (err) {
       rollback()
-      error = failure(err).message
+      error = apiError(err).message
     } finally {
       savingCustomer = null
     }
