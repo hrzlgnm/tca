@@ -227,7 +227,7 @@ pub fn set_customer_project_default(
         })
         .transpose()?;
     let store = lock(store);
-    connection.ensure_same_tracker_generation(&store)?;
+    ensure_same_tracker_generation(&store, &snapshot, &connection)?;
     store.set_time_customer_project_default(
         snapshot.user_id,
         customer_id,
@@ -271,7 +271,7 @@ pub fn set_customer_service_default(
         .find(|service| service.id == service_id)
         .ok_or_else(|| ApiError::validation("that Service is not currently bookable"))?;
     let store = lock(store);
-    connection.ensure_same_tracker_generation(&store)?;
+    ensure_same_tracker_generation(&store, &snapshot, &connection)?;
     store.set_time_customer_service_default(
         snapshot.user_id,
         customer_id,
@@ -314,7 +314,7 @@ pub fn set_customer_hidden_from_picker(
     };
     if let Some(existing) = existing {
         let store = lock(store);
-        connection.ensure_same_tracker_generation(&store)?;
+        ensure_same_tracker_generation(&store, &snapshot, &connection)?;
         store.set_time_customer_hidden_from_picker(
             snapshot.user_id,
             customer_id,
@@ -331,7 +331,7 @@ pub fn set_customer_hidden_from_picker(
         .find(|customer| customer.id == customer_id)
         .ok_or_else(|| ApiError::validation("that Customer is not currently bookable"))?;
     let store = lock(store);
-    connection.ensure_same_tracker_generation(&store)?;
+    ensure_same_tracker_generation(&store, &snapshot, &connection)?;
     store.set_time_customer_hidden_from_picker(
         snapshot.user_id,
         customer_id,
@@ -385,7 +385,7 @@ impl Connection<'_> {
     }
 
     /// Refuses unless this is still the connected login, as a reconnect error.
-    fn ensure_same_tracker_generation(&self, store: &Store) -> Result<(), ApiError> {
+    fn ensure_same_generation(&self, store: &Store) -> Result<(), ApiError> {
         self.ensure_current(
             store,
             ErrorKind::Validation,
@@ -404,6 +404,23 @@ impl Connection<'_> {
         }
         Err(ApiError::new(kind, message))
     }
+}
+
+/// Refuses a preference save unless `snapshot` is still the connected
+/// tracker: a removed or different one is a login problem, while a
+/// reconnect of the same login is a save problem.
+fn ensure_same_tracker_generation(
+    store: &Store,
+    snapshot: &crate::store::StoredTimeTracker,
+    connection: &Connection<'_>,
+) -> Result<(), ApiError> {
+    if store.time_tracker()?.as_ref() != Some(snapshot) {
+        return Err(ApiError::new(
+            ErrorKind::NeedsLogin,
+            "the connected Time tracker changed; reload settings and try again",
+        ));
+    }
+    connection.ensure_same_generation(store)
 }
 
 /// The Tracking mapping to pre-fill the dialog with: the connected

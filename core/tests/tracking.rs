@@ -460,6 +460,54 @@ fn a_preference_save_cannot_commit_after_reconnecting_as_the_same_login() {
 }
 
 #[test]
+fn a_preference_save_after_reconnecting_as_another_login_needs_login() {
+    const ME_OTHER: &str =
+        r#"{"data":{"id":43,"name":"Grace Hopper","email":"grace@example.org"}}"#;
+    let server = Http::serve_with(|exchange| match exchange.index() {
+        0 => Some(Reply::json(ME)),
+        1 => {
+            exchange.hold();
+            Some(Reply::json(CUSTOMERS))
+        }
+        2 => Some(Reply::json(ME_OTHER)),
+        3 => Some(Reply::json(PROJECTS)),
+        4 => Some(Reply::json(SUBPROJECTS)),
+        5 => Some(Reply::json(SERVICES)),
+        _ => Some(Reply::new(500, "")),
+    });
+    let base = Url::parse(&format!("{}api/", server.url())).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
+    let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+    let tracker = TimeTracker::new(Some(keyring), base, APP_ID);
+    tracker
+        .connect(&store, "ada@example.org", "secret-key")
+        .unwrap();
+
+    std::thread::scope(|scope| {
+        let saving =
+            scope.spawn(|| tracking::set_customer_project_default(&tracker, &store, 1, Some(10)));
+        server
+            .arrival_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        tracker.disconnect(&store).unwrap();
+        tracker
+            .connect(&store, "grace@example.org", "other-key")
+            .unwrap();
+        server.release();
+        let error = saving.join().unwrap().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NeedsLogin);
+        assert!(error.message.contains("changed"), "{}", error.message);
+    });
+    assert!(
+        tracking::customer_booking_preferences(&store)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn booking_an_event_posts_one_entry_and_caches_it() {
     let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
 
