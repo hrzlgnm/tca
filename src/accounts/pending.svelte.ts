@@ -46,6 +46,11 @@ export function createPending<K = never>(hooks: PendingHooks<K> = {}) {
     set notice(text: string) {
       notice = text
     },
+    /** Forgets what the last global run said, when the form it answered changed. */
+    dismiss() {
+      error = null
+      notice = ''
+    },
     /** Whether a run for `id` is in flight. */
     running(id: K): boolean {
       return keyed.has(id)
