@@ -57,6 +57,8 @@ export function createAccountAccess(refresh: () => Promise<void>) {
     forgetServer() {
       resolvedUrl = null
       setup.password = ''
+      // The last lookup's answer was about the old server.
+      pending.dismiss()
     },
     /** A typed address forgets the server, and fills an unedited user name. */
     onAddress() {

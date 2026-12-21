@@ -308,3 +308,49 @@ test('toggling Advanced after a server was found forgets it and the password', a
   await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
   await vi.waitFor(() => expect(field(/app password/i).value).toBe(''))
 })
+
+test('a running removal marks Remove unavailable', async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  serve({
+    list_accounts: () => [
+      {
+        id: 7,
+        emailAddress: 'Work',
+        url: 'https://dav.example.org/',
+        username: 'ada',
+        calendars: 1,
+        needsLogin: false,
+        unsyncedChanges: 0,
+      },
+    ],
+    remove_account: async () => {
+      await gate
+      throw { kind: 'network', message: 'the server went away' }
+    },
+  })
+  render(Accounts)
+  const remove = await screen.findByRole('button', { name: 'Remove Work' })
+  expect(remove.getAttribute('aria-disabled')).toBe('false')
+  await fireEvent.click(remove)
+  await vi.waitFor(() => expect(remove.getAttribute('aria-disabled')).toBe('true'))
+  release()
+  await screen.findByText('the server went away')
+  await vi.waitFor(() => expect(remove.getAttribute('aria-disabled')).toBe('false'))
+})
+
+test('a changed server forgets the last lookup failure', async () => {
+  serve({
+    list_accounts: () => [],
+    preview_account_setup: () => {
+      throw { kind: 'validation', message: 'no CalDAV there', tried: ['https://a.example/: 404'] }
+    },
+  })
+  render(Accounts)
+  const address = field(/add calendar via email or server/i)
+  await fireEvent.input(address, { target: { value: 'ada@a.example' } })
+  await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+  expect(await screen.findByText('no CalDAV there')).toBeTruthy()
+  await fireEvent.input(address, { target: { value: 'ada@b.example' } })
+  expect(screen.queryByText('no CalDAV there')).toBeNull()
+})

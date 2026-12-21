@@ -49,6 +49,7 @@
   <button
     class="quiet"
     aria-label={`Remove ${account.emailAddress}`}
+    aria-disabled={access.pending.running(account.id)}
     onclick={() => access.remove(account)}
   >
     Remove
