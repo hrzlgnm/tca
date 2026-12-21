@@ -6,7 +6,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import AccountsLoading from './AccountsLoading.svelte'
-  import KnownWords from './KnownWords.svelte'
+  import KnownWords from './accounts/KnownWords.svelte'
   import CalendarRow from './accounts/CalendarRow.svelte'
   import Categories from './accounts/Categories.svelte'
   import Subscriptions from './accounts/Subscriptions.svelte'

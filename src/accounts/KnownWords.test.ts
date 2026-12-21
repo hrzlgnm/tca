@@ -4,8 +4,8 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import KnownWords from './KnownWords.svelte'
-import { fakeCore, type FakeCore } from './testing/fake-core'
-import { forgetKnownWords, rememberKnownWord } from './spell/known'
+import { fakeCore, type FakeCore } from '../testing/fake-core'
+import { forgetKnownWords, rememberKnownWord } from '../spell/known'
 
 type Args = Record<string, unknown>
 

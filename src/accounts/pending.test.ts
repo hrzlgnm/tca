@@ -138,3 +138,14 @@ test('working covers a global run too', async () => {
   await run
   expect(pending.working).toBe(false)
 })
+
+test('dismiss clears what the last global run said', async () => {
+  const pending = createPending()
+  await pending.run(async () => {
+    throw { kind: 'validation', message: 'nope' }
+  })
+  pending.notice = 'done'
+  pending.dismiss()
+  expect(pending.error).toBeNull()
+  expect(pending.notice).toBe('')
+})
