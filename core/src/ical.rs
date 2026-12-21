@@ -395,16 +395,39 @@ fn one() -> u32 {
     1
 }
 
+/// Why a repeat rule can't be written: which part of the rule is wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecurrenceProblem {
+    Interval,
+    Weekdays,
+    Count,
+    Until,
+}
+
+impl RecurrenceProblem {
+    /// The refusal in plain words, for the user.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Interval => "a repeat interval is between 1 and 99",
+            Self::Weekdays => {
+                "a weekly repeat needs at least one weekday, 1 (Monday) to 7 (Sunday)"
+            }
+            Self::Count => "a repeat count is between 1 and 999",
+            Self::Until => "the repeat's end is not a YYYY-MM-DD date",
+        }
+    }
+}
+
 impl Recurrence {
     /// Why this rule can't be written, if it can't.
-    pub fn problem(&self) -> Option<&'static str> {
+    pub fn problem(&self) -> Option<RecurrenceProblem> {
         if !(1..=99).contains(&self.interval) {
-            return Some("a repeat interval is between 1 and 99");
+            return Some(RecurrenceProblem::Interval);
         }
         match &self.end {
             RecurrenceEnd::Never => {}
             RecurrenceEnd::Count { count } if !(1..=999).contains(count) => {
-                return Some("a repeat count is between 1 and 999");
+                return Some(RecurrenceProblem::Count);
             }
             RecurrenceEnd::Count { .. } => {}
             RecurrenceEnd::Until { date } => {
@@ -413,20 +436,20 @@ impl Recurrence {
                     .map(|parsed| parsed.to_string() != *date)
                     .unwrap_or(true)
                 {
-                    return Some("the repeat's end is not a YYYY-MM-DD date");
+                    return Some(RecurrenceProblem::Until);
                 }
             }
         }
         match &self.weekdays {
             None => {}
             Some(days) if self.freq != RecurrenceFrequency::Weekly => {
-                return Some("only a weekly repeat picks weekdays");
+                return Some(RecurrenceProblem::Weekdays);
             }
             Some(days) if days.is_empty() => {
-                return Some("a weekly repeat needs at least one weekday");
+                return Some(RecurrenceProblem::Weekdays);
             }
             Some(days) if days.iter().any(|day| !(1..=7).contains(day)) => {
-                return Some("a weekday is 1 (Monday) to 7 (Sunday)");
+                return Some(RecurrenceProblem::Weekdays);
             }
             Some(_) => {}
         }

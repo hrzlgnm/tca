@@ -22,10 +22,7 @@ use tca_core::{
     },
 };
 
-use crate::{
-    accounts::{Accounts, Failure},
-    sync::SharedSync,
-};
+use crate::{accounts::Accounts, sync::SharedSync};
 
 /// The connected Time tracker as the UI sees it; never its API key.
 #[derive(Serialize)]
@@ -50,47 +47,24 @@ impl From<StoredTimeTracker> for TimeTrackerStatus {
     }
 }
 
-impl From<TrackerError> for Failure {
-    fn from(err: TrackerError) -> Self {
-        let message = err.to_string();
-        let kind = match err {
-            TrackerError::NoKeyring => "noKeyring",
-            TrackerError::InvalidEmail => "invalidEmail",
-            TrackerError::WrongLogin => "wrongLogin",
-            TrackerError::RateLimited => "rateLimited",
-            TrackerError::NeedsLogin => "needsLogin",
-            TrackerError::Refused(_)
-            | TrackerError::AbsenceRefused { .. }
-            | TrackerError::Stale(_) => "refused",
-            TrackerError::NotFound(_) => "notFound",
-            TrackerError::Unreachable(_) | TrackerError::Uncertain(_) | TrackerError::Server(_) => {
-                "server"
-            }
-            TrackerError::Keyring(_) => "keyring",
-            TrackerError::Store(_) => "store",
-        };
-        Failure::new(kind, message)
-    }
-}
-
 type Shared<'a> = State<'a, Arc<Accounts>>;
 
 async fn blocking<T: Send + 'static>(
     accounts: &Shared<'_>,
-    work: impl FnOnce(&Accounts) -> Result<T, Failure> + Send + 'static,
-) -> Result<T, Failure> {
+    work: impl FnOnce(&Accounts) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
     let accounts = Arc::clone(accounts);
     spawn_blocking(move || work(&accounts))
         .await
-        .map_err(|err| Failure::new("internal", err.to_string()))?
+        .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?
 }
 
 #[tauri::command]
 pub async fn get_clockodo_status(
     accounts: Shared<'_>,
-) -> Result<Option<TimeTrackerStatus>, Failure> {
+) -> Result<Option<TimeTrackerStatus>, ApiError> {
     blocking(&accounts, |a| {
-        Ok(a.tracker.status(a.store()?)?.map(TimeTrackerStatus::from))
+        Ok(a.tracker.status(store_of(a)?)?.map(TimeTrackerStatus::from))
     })
     .await
 }
@@ -163,9 +137,9 @@ pub async fn connect_clockodo(
     accounts: Shared<'_>,
     email: String,
     api_key: String,
-) -> Result<TimeTrackerStatus, Failure> {
+) -> Result<TimeTrackerStatus, ApiError> {
     let connected = blocking(&accounts, move |a| {
-        Ok(a.tracker.connect(a.store()?, &email, &api_key)?)
+        Ok(a.tracker.connect(store_of(a)?, &email, &api_key)?)
     })
     .await?;
     let _ = app.emit(events::CLOCKODO_CHANGED, ());
@@ -174,8 +148,8 @@ pub async fn connect_clockodo(
 }
 
 #[tauri::command]
-pub async fn disconnect_clockodo(app: AppHandle, accounts: Shared<'_>) -> Result<(), Failure> {
-    blocking(&accounts, |a| Ok(a.tracker.disconnect(a.store()?)?)).await?;
+pub async fn disconnect_clockodo(app: AppHandle, accounts: Shared<'_>) -> Result<(), ApiError> {
+    blocking(&accounts, |a| Ok(a.tracker.disconnect(store_of(a)?)?)).await?;
     let _ = app.emit(events::CLOCKODO_CHANGED, ());
     Ok(())
 }
@@ -191,14 +165,14 @@ pub async fn refresh_time_entries(
     from_date: String,
     to_date: String,
     display_zone: String,
-) -> Result<(), Failure> {
+) -> Result<(), ApiError> {
     // Only the range read counts as Time tracker activity: the picker
     // prefetch below is best effort and must not light the indicator.
     let sync = Arc::clone(sync.inner());
     let refreshed = blocking(&accounts, move |a| {
         let window = contract::range_window(&from_date, &to_date, &display_zone)
-            .map_err(|err| Failure::new("validation", err.message))?;
-        let store = a.store()?;
+            .map_err(|err| ApiError::validation(err.message))?;
+        let store = store_of(a)?;
         let mut refreshed = {
             let _refreshing = sync.track_time_refresh();
             a.tracker.refresh(store, window.start, window.end)?
