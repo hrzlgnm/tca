@@ -36,12 +36,12 @@ impl Sync {
         calendar: &StoredCalendar,
         change: &PendingChange,
         wrote: &Cell<bool>,
-    ) -> Result<(Outcome, u32), SyncError> {
+    ) -> Result<Outcome, SyncError> {
         let intent = match Intent::from_stored(&change.kind, &change.intent) {
             Some(intent) => intent,
             None => {
-                return Ok((
-                    Outcome::Conflict(pending::UNREADABLE_INTENT.into()),
+                return Ok(Outcome::at(
+                    OutcomeKind::Conflict(pending::UNREADABLE_INTENT.into()),
                     change.revision,
                 ));
             }
@@ -76,40 +76,26 @@ impl Sync {
                             .is_some_and(|row| !row.local))
             };
             if destination_pending {
-                return Ok((Outcome::RetryLater, change.revision));
+                return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
             }
         }
-        // The revision the returned outcome applies at: the snapshot
-        // revision, unless this push's own Split phase transitions (each
-        // bumps the revision) produced a newer token — tracked in the
-        // cell so every return path in `push_split` names the revision
-        // its outcome was produced at, never whatever is current by the
-        // time the caller applies it.
+        // The revision each outcome applies at is carried by the outcome
+        // itself: the snapshot revision, unless this push's own phase
+        // transitions (each bumps it) produced a newer token. Applying it
+        // anywhere else would let an earlier push's outcome settle a newer
+        // revision another push owns.
         match intent {
-            Intent::Create { uid, .. } => Ok((
-                self.push_create(store, creds, calendar, change, &uid, wrote)?,
-                change.revision,
-            )),
-            Intent::Edit(_) | Intent::Exclude { .. } | Intent::Truncate { .. } => Ok((
-                self.push_edit(store, creds, calendar, change, &intent, wrote)?,
-                change.revision,
-            )),
-            Intent::Move { .. } => {
-                let outcome_rev = Cell::new(change.revision);
-                let outcome =
-                    self.push_move(store, creds, calendar, change, &intent, &outcome_rev, wrote)?;
-                Ok((outcome, outcome_rev.get()))
+            Intent::Create { uid, .. } => {
+                self.push_create(store, creds, calendar, change, &uid, wrote)
             }
-            Intent::Delete { .. } => Ok((
-                self.push_delete(store, creds, calendar, change, &intent, wrote)?,
-                change.revision,
-            )),
-            Intent::Split { .. } => {
-                let outcome_rev = Cell::new(change.revision);
-                let outcome =
-                    self.push_split(store, creds, calendar, change, &intent, &outcome_rev, wrote)?;
-                Ok((outcome, outcome_rev.get()))
+            Intent::Edit(_) | Intent::Exclude { .. } | Intent::Truncate { .. } => {
+                self.push_edit(store, creds, calendar, change, &intent, wrote)
             }
+            Intent::Move { .. } => self.push_move(store, creds, calendar, change, &intent, wrote),
+            Intent::Delete { .. } => {
+                self.push_delete(store, creds, calendar, change, &intent, wrote)
+            }
+            Intent::Split { .. } => self.push_split(store, creds, calendar, change, &intent, wrote),
         }
     }
 
@@ -162,7 +148,7 @@ impl Sync {
                     None,
                 )?;
                 lock(store).remove_change_at_revision(change.id, revision)?;
-                Ok(Outcome::Pushed)
+                Ok(Outcome::at(OutcomeKind::Pushed, revision))
             }
             Ok(_) => {
                 // Whatever stands there is not this Event (or is
@@ -179,9 +165,12 @@ impl Sync {
                     };
                     lock(store).set_intent_checked(change.id, &unclaimed.to_stored().1)?;
                 }
-                Ok(Outcome::Conflict(pending::rejected(412)))
+                Ok(Outcome::at(
+                    OutcomeKind::Conflict(pending::rejected(412)),
+                    revision,
+                ))
             }
-            Err(err) => classify(err),
+            Err(err) => settle(err, revision),
         }
     }
 
@@ -223,21 +212,29 @@ impl Sync {
                         intent.is_reply(),
                     )?;
                     if !settled {
-                        return Ok(Outcome::Discarded);
+                        return Ok(Outcome::at(OutcomeKind::Discarded, change.revision));
                     }
                     return Ok(if intent.is_reply() {
                         // A cancelled or deleted Invitation needs no
                         // answer: the Reply drops silently, its deletion
                         // already recorded by the settlement above.
-                        Outcome::Pushed
+                        Outcome::at(OutcomeKind::Pushed, change.revision)
                     } else {
-                        Outcome::Conflict(pending::EVENT_GONE.into())
+                        Outcome::at(
+                            OutcomeKind::Conflict(pending::EVENT_GONE.into()),
+                            change.revision,
+                        )
                     });
                 }
                 Fresh::Unreadable => {
-                    return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into()));
+                    return Ok(Outcome::at(
+                        OutcomeKind::Conflict(pending::UNREADABLE_COPY.into()),
+                        change.revision,
+                    ));
                 }
-                Fresh::Unavailable => return Ok(Outcome::RetryLater),
+                Fresh::Unavailable => {
+                    return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
+                }
             };
             // The fresh copy stands in the store whatever happens next:
             // the local view replays this intent over it until it lands.
@@ -249,7 +246,10 @@ impl Sync {
                 None,
             )?;
             if !intent.is_reply() && event.organizer_with_attendees() {
-                return Ok(Outcome::Conflict(pending::READ_ONLY.into()));
+                return Ok(Outcome::at(
+                    OutcomeKind::Conflict(pending::READ_ONLY.into()),
+                    change.revision,
+                ));
             }
             // An edit that can't apply over the fresh copy must not PUT
             // that copy unchanged: it is the user's Conflict to settle.
@@ -267,7 +267,7 @@ impl Sync {
                     )
                 {
                     lock(store).remove_change_at_revision(change.id, change.revision)?;
-                    return Ok(Outcome::Pushed);
+                    return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
                 }
                 use crate::ical::SplitError;
                 let reason: String = match &err {
@@ -293,13 +293,13 @@ impl Sync {
                         | EditError::UnsupportedRuleShift => pending::EDIT_NO_LONGER_APPLIES.into(),
                     },
                 };
-                return Ok(Outcome::Conflict(reason));
+                return Ok(Outcome::at(OutcomeKind::Conflict(reason), change.revision));
             }
             if fresh.etag.is_none() {
                 // No validator, no safe PUT: without If-Match a server
                 // edit between this fetch and the write would be
                 // overwritten blind. Keep the intent for a later sync.
-                return Ok(Outcome::NoValidator);
+                return Ok(Outcome::at(OutcomeKind::NoValidator, change.revision));
             }
             wrote.set(true);
             // A resend asks the server to send the REPLY again even though
@@ -309,7 +309,10 @@ impl Sync {
             let body = if resend {
                 let mut wire = event.clone();
                 if !wire.force_send_reply(&change.target.recurrence_id) {
-                    return Ok(Outcome::Conflict(pending::REPLY_NOT_RESENT.into()));
+                    return Ok(Outcome::at(
+                        OutcomeKind::Conflict(pending::REPLY_NOT_RESENT.into()),
+                        change.revision,
+                    ));
                 }
                 wire.to_bytes()
             } else {
@@ -358,9 +361,12 @@ impl Sync {
                         // just be the pre-write copy, so it stays queued.
                         if !persisted {
                             if !stored.confirmed {
-                                return Ok(Outcome::RetryLater);
+                                return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
                             }
-                            return Ok(Outcome::Conflict(pending::REPLY_NOT_STORED.into()));
+                            return Ok(Outcome::at(
+                                OutcomeKind::Conflict(pending::REPLY_NOT_STORED.into()),
+                                change.revision,
+                            ));
                         }
                         // A stored answer settles a resend only when the
                         // server left a new delivery attempt: the same
@@ -378,13 +384,19 @@ impl Sync {
                                 // An unconfirmed write's read-back may be the
                                 // pre-write copy: no verdict yet, try later.
                                 if !stored.confirmed {
-                                    return Ok(Outcome::RetryLater);
+                                    return Ok(Outcome::at(
+                                        OutcomeKind::RetryLater,
+                                        change.revision,
+                                    ));
                                 }
-                                return Ok(Outcome::Conflict(pending::REPLY_NOT_RESENT.into()));
+                                return Ok(Outcome::at(
+                                    OutcomeKind::Conflict(pending::REPLY_NOT_RESENT.into()),
+                                    change.revision,
+                                ));
                             }
                         }
                         lock(store).remove_change_at_revision(change.id, change.revision)?;
-                        return Ok(Outcome::Pushed);
+                        return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
                     }
                     // Settle only on what we actually wrote: the
                     // read-back, canonicalized by a parse round-trip
@@ -398,22 +410,25 @@ impl Sync {
                                 .is_ok_and(|written| written.to_bytes() == read_back.to_bytes())
                         });
                     if !settled {
-                        return Ok(Outcome::RetryLater);
+                        return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
                     }
                     lock(store).remove_change_at_revision(change.id, change.revision)?;
-                    return Ok(Outcome::Pushed);
+                    return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
                 }
                 Err(SyncError::PreconditionFailed) | Err(SyncError::NotFound) => continue,
                 // A resource-specific refusal of a Reply (RFC 6638 §3.2.4.4)
                 // is that Reply's failure, not the Calendar losing write
                 // access: reverting every other change there would be wrong.
                 Err(SyncError::Forbidden) if intent.is_reply() => {
-                    return Ok(Outcome::Conflict(pending::REPLY_REFUSED.into()));
+                    return Ok(Outcome::at(
+                        OutcomeKind::Conflict(pending::REPLY_REFUSED.into()),
+                        change.revision,
+                    ));
                 }
-                Err(err) => return classify(err),
+                Err(err) => return settle(err, change.revision),
             }
         }
-        Ok(Outcome::RetryLater)
+        Ok(Outcome::at(OutcomeKind::RetryLater, change.revision))
     }
 
     /// Pushes a cross-Calendar Move ("Move to calendar …"): create the
@@ -435,7 +450,6 @@ impl Sync {
         calendar: &StoredCalendar,
         change: &PendingChange,
         intent: &Intent,
-        outcome_rev: &Cell<u32>,
         wrote: &Cell<bool>,
     ) -> Result<Outcome, SyncError> {
         let Intent::Move {
@@ -450,6 +464,7 @@ impl Sync {
         else {
             unreachable!("push_move is only called for a Move intent")
         };
+        let mut revision = change.revision;
         // A chained Move (A->B->C) waits until the earlier Move has
         // created its source in B: pushing it first would replay over
         // B's stale or absent copy and lose server edits to A.
@@ -471,17 +486,22 @@ impl Sync {
             // upstream source-delete is outstanding would let the
             // upstream retry recreate it afterwards.
             if source_pending {
-                return Ok(Outcome::RetryLater);
+                return Ok(Outcome::at(OutcomeKind::RetryLater, revision));
             }
         }
         let target_calendar = match lock(store).calendar(CalendarId::from_raw(*calendar_id))? {
             Some(target) => target,
-            None => return Ok(Outcome::Conflict(pending::EVENT_GONE.into())),
+            None => {
+                return Ok(Outcome::at(
+                    OutcomeKind::Conflict(pending::EVENT_GONE.into()),
+                    revision,
+                ));
+            }
         };
         // A Disabled destination is dormant: hold the move (phase
         // untouched) until it is re-enabled, like a held source Calendar.
         if target_calendar.disabled {
-            return Ok(Outcome::RetryLater);
+            return Ok(Outcome::at(OutcomeKind::RetryLater, revision));
         }
         let mut phase = *start_phase;
         // Persists a phase transition (and the delete leg's baseline
@@ -558,21 +578,16 @@ impl Sync {
                     }
                     Ok(_) => {
                         if phase == SplitPhase::Confirmed {
-                            match persist(
-                                store,
-                                outcome_rev.get(),
-                                SplitPhase::Attempted,
-                                base_etag,
-                            )? {
-                                Some(rev) => outcome_rev.set(rev),
-                                None => return Ok(Outcome::Discarded),
+                            match persist(store, revision, SplitPhase::Attempted, base_etag)? {
+                                Some(rev) => revision = rev,
+                                None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
                             }
                             phase = SplitPhase::Attempted;
                         }
                         bypass_cached = true;
                         continue;
                     }
-                    Err(err) => return classify(err),
+                    Err(err) => return settle(err, revision),
                 }
             }
             let row = lock(store).server_copy(target_calendar.id, target_href)?;
@@ -583,12 +598,12 @@ impl Sync {
                             .is_ok_and(|event| event.uid() == uid.as_str())
                 });
             if landed {
-                match persist(store, outcome_rev.get(), SplitPhase::Confirmed, base_etag)? {
+                match persist(store, revision, SplitPhase::Confirmed, base_etag)? {
                     Some(rev) => {
-                        outcome_rev.set(rev);
+                        revision = rev;
                         phase = SplitPhase::Confirmed;
                     }
-                    None => return Ok(Outcome::Discarded),
+                    None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
                 }
                 break;
             }
@@ -599,11 +614,17 @@ impl Sync {
             // row is simply gone.
             if !bypass_cached {
                 let Some(row) = &row else {
-                    return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+                    return Ok(Outcome::at(
+                        OutcomeKind::Conflict(pending::EVENT_GONE.into()),
+                        revision,
+                    ));
                 };
                 if !row.local {
                     // A foreign Event stands at the target href.
-                    return Ok(Outcome::Conflict(pending::MOVE_TARGET_TAKEN.into()));
+                    return Ok(Outcome::at(
+                        OutcomeKind::Conflict(pending::MOVE_TARGET_TAKEN.into()),
+                        revision,
+                    ));
                 }
             }
             // Replay the move's edit over the freshest source copy
@@ -622,22 +643,28 @@ impl Sync {
                             // The source href holds another Event now:
                             // reject before any PUT leaves a stray copy.
                             if phase == SplitPhase::Attempted
-                                && let Some(rev) = release(store, outcome_rev.get())?
+                                && let Some(rev) = release(store, revision)?
                             {
-                                outcome_rev.set(rev);
+                                revision = rev;
                             }
-                            return Ok(Outcome::Conflict(pending::EDIT_NO_LONGER_APPLIES.into()));
+                            return Ok(Outcome::at(
+                                OutcomeKind::Conflict(pending::EDIT_NO_LONGER_APPLIES.into()),
+                                revision,
+                            ));
                         }
                         Ok(fresh_event) if fresh_event.organizer_with_attendees() => {
                             // The Event became an Invitation on the
                             // server after queueing: like an ordinary
                             // edit replay, leave it untouched.
                             if phase == SplitPhase::Attempted
-                                && let Some(rev) = release(store, outcome_rev.get())?
+                                && let Some(rev) = release(store, revision)?
                             {
-                                outcome_rev.set(rev);
+                                revision = rev;
                             }
-                            return Ok(Outcome::Conflict(pending::READ_ONLY.into()));
+                            return Ok(Outcome::at(
+                                OutcomeKind::Conflict(pending::READ_ONLY.into()),
+                                revision,
+                            ));
                         }
                         Ok(mut fresh_event) => {
                             if let Some(changes) = move_changes
@@ -646,24 +673,33 @@ impl Sync {
                                     .is_err()
                             {
                                 if phase == SplitPhase::Attempted && bypass_cached {
-                                    match release(store, outcome_rev.get())? {
-                                        Some(rev) => outcome_rev.set(rev),
-                                        None => return Ok(Outcome::Discarded),
+                                    match release(store, revision)? {
+                                        Some(rev) => revision = rev,
+                                        None => {
+                                            return Ok(Outcome::at(
+                                                OutcomeKind::Discarded,
+                                                revision,
+                                            ));
+                                        }
                                     }
                                 }
-                                return Ok(Outcome::Conflict(
-                                    pending::EDIT_NO_LONGER_APPLIES.into(),
+                                return Ok(Outcome::at(
+                                    OutcomeKind::Conflict(pending::EDIT_NO_LONGER_APPLIES.into()),
+                                    revision,
                                 ));
                             }
                             fresh_event.to_bytes()
                         }
                         Err(_) => {
                             if phase == SplitPhase::Attempted
-                                && let Some(rev) = release(store, outcome_rev.get())?
+                                && let Some(rev) = release(store, revision)?
                             {
-                                outcome_rev.set(rev);
+                                revision = rev;
                             }
-                            return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into()));
+                            return Ok(Outcome::at(
+                                OutcomeKind::Conflict(pending::UNREADABLE_COPY.into()),
+                                revision,
+                            ));
                         }
                     }
                 }
@@ -679,36 +715,36 @@ impl Sync {
                                 if EventResource::parse(&stored.raw)
                                     .is_ok_and(|event| event.uid() == uid.as_str()) =>
                             {
-                                match persist(
-                                    store,
-                                    outcome_rev.get(),
-                                    SplitPhase::Confirmed,
-                                    base_etag,
-                                )? {
-                                    Some(rev) => outcome_rev.set(rev),
-                                    None => return Ok(Outcome::Discarded),
+                                match persist(store, revision, SplitPhase::Confirmed, base_etag)? {
+                                    Some(rev) => revision = rev,
+                                    None => {
+                                        return Ok(Outcome::at(OutcomeKind::Discarded, revision));
+                                    }
                                 }
                                 phase = SplitPhase::Confirmed;
                                 break;
                             }
                             Ok(_) => {
                                 if phase == SplitPhase::Attempted
-                                    && let Some(rev) = release(store, outcome_rev.get())?
+                                    && let Some(rev) = release(store, revision)?
                                 {
-                                    outcome_rev.set(rev);
+                                    revision = rev;
                                 }
-                                return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+                                return Ok(Outcome::at(
+                                    OutcomeKind::Conflict(pending::EVENT_GONE.into()),
+                                    revision,
+                                ));
                             }
-                            Err(err) => return classify(err),
+                            Err(err) => return settle(err, revision),
                         }
                     }
                 },
-                Err(err) => return classify(err),
+                Err(err) => return settle(err, revision),
             };
             if phase == SplitPhase::None {
-                match persist(store, outcome_rev.get(), SplitPhase::Attempted, base_etag)? {
-                    Some(rev) => outcome_rev.set(rev),
-                    None => return Ok(Outcome::Discarded),
+                match persist(store, revision, SplitPhase::Attempted, base_etag)? {
+                    Some(rev) => revision = rev,
+                    None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
                 }
             }
             let confirmed_etag = copied_etag.clone().or_else(|| base_etag.clone());
@@ -721,11 +757,14 @@ impl Sync {
                     if landed_uid != *uid {
                         // Release the claim: the PUT definitively did
                         // not land ours at this href.
-                        match release(store, outcome_rev.get())? {
-                            Some(rev) => outcome_rev.set(rev),
-                            None => return Ok(Outcome::Discarded),
+                        match release(store, revision)? {
+                            Some(rev) => revision = rev,
+                            None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
                         }
-                        return Ok(Outcome::Conflict(pending::MOVE_TARGET_TAKEN.into()));
+                        return Ok(Outcome::at(
+                            OutcomeKind::Conflict(pending::MOVE_TARGET_TAKEN.into()),
+                            revision,
+                        ));
                     }
                     // Attributable only when the PUT's own ETag matches
                     // the read-back's: no intervening write changed it.
@@ -742,14 +781,9 @@ impl Sync {
                         // on the destination while the Move was pending.
                         verified,
                     )?;
-                    match persist(
-                        store,
-                        outcome_rev.get(),
-                        SplitPhase::Confirmed,
-                        &confirmed_etag,
-                    )? {
-                        Some(rev) => outcome_rev.set(rev),
-                        None => return Ok(Outcome::Discarded),
+                    match persist(store, revision, SplitPhase::Confirmed, &confirmed_etag)? {
+                        Some(rev) => revision = rev,
+                        None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
                     }
                     phase = SplitPhase::Confirmed;
                 }
@@ -775,25 +809,24 @@ impl Sync {
                                 // queued on the destination.
                                 None,
                             )?;
-                            match persist(
-                                store,
-                                outcome_rev.get(),
-                                SplitPhase::Confirmed,
-                                &confirmed_etag,
-                            )? {
-                                Some(rev) => outcome_rev.set(rev),
-                                None => return Ok(Outcome::Discarded),
+                            match persist(store, revision, SplitPhase::Confirmed, &confirmed_etag)?
+                            {
+                                Some(rev) => revision = rev,
+                                None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
                             }
                             phase = SplitPhase::Confirmed;
                         }
                         Ok(_other) => {
-                            match release(store, outcome_rev.get())? {
-                                Some(rev) => outcome_rev.set(rev),
-                                None => return Ok(Outcome::Discarded),
+                            match release(store, revision)? {
+                                Some(rev) => revision = rev,
+                                None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
                             }
-                            return Ok(Outcome::Conflict(pending::EDIT_NO_LONGER_APPLIES.into()));
+                            return Ok(Outcome::at(
+                                OutcomeKind::Conflict(pending::EDIT_NO_LONGER_APPLIES.into()),
+                                revision,
+                            ));
                         }
-                        Err(err) => return classify(err),
+                        Err(err) => return settle(err, revision),
                     }
                 }
                 Err(err) => {
@@ -801,24 +834,26 @@ impl Sync {
                     // Move's Conflict, never the source Calendar's
                     // read-only outcome (which would revert the
                     // source's unrelated queued work).
-                    let outcome = classify(err)?;
-                    let (outcome, definitive) = match outcome {
-                        Outcome::ReadOnlyCalendar => {
-                            (Outcome::Conflict(pending::READ_ONLY.into()), true)
+                    let kind = settle(err, revision)?.kind;
+                    let (kind, definitive) = match kind {
+                        OutcomeKind::ReadOnlyCalendar => {
+                            (OutcomeKind::Conflict(pending::READ_ONLY.into()), true)
                         }
                         other => {
-                            let definitive =
-                                matches!(other, Outcome::Conflict(_) | Outcome::ReadOnlyCalendar);
+                            let definitive = matches!(
+                                other,
+                                OutcomeKind::Conflict(_) | OutcomeKind::ReadOnlyCalendar
+                            );
                             (other, definitive)
                         }
                     };
                     if definitive {
-                        match release(store, outcome_rev.get())? {
-                            Some(rev) => outcome_rev.set(rev),
-                            None => return Ok(Outcome::Discarded),
+                        match release(store, revision)? {
+                            Some(rev) => revision = rev,
+                            None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
                         }
                     }
-                    return Ok(outcome);
+                    return Ok(Outcome::at(kind, revision));
                 }
             }
             break;
@@ -832,13 +867,13 @@ impl Sync {
                 // The source was a local-only row cancelled when the
                 // move was queued: nothing stands on the server to
                 // delete, and the target copy above is the Event now.
-                lock(store).remove_change_at_revision(change.id, outcome_rev.get())?;
-                Ok(Outcome::Pushed)
+                lock(store).remove_change_at_revision(change.id, revision)?;
+                Ok(Outcome::at(OutcomeKind::Pushed, revision))
             }
             Some(row) if row.local && *await_create => {
                 // The source's own Create lands earlier in this push
                 // (changes go in queue order); until it does, wait.
-                Ok(Outcome::RetryLater)
+                Ok(Outcome::at(OutcomeKind::RetryLater, revision))
             }
             Some(row) if row.local => {
                 // A local-only source cancelled when the move was
@@ -846,8 +881,8 @@ impl Sync {
                 // target copy above is the Event now. (Its tombstone
                 // row stays as the Move's anchor until settlement
                 // purges it.)
-                lock(store).remove_change_at_revision(change.id, outcome_rev.get())?;
-                Ok(Outcome::Pushed)
+                lock(store).remove_change_at_revision(change.id, revision)?;
+                Ok(Outcome::at(OutcomeKind::Pushed, revision))
             }
             Some(row) => match self.read_resource(creds, &source_url) {
                 Ok(Some(fresh)) => {
@@ -866,7 +901,10 @@ impl Sync {
                         .or(cached_fallback);
                     let verified = matches!((baseline, &fresh.etag), (Some(a), Some(b)) if a == b);
                     if !verified {
-                        return Ok(Outcome::Conflict(pending::DELETE_RACES_EDIT.into()));
+                        return Ok(Outcome::at(
+                            OutcomeKind::Conflict(pending::DELETE_RACES_EDIT.into()),
+                            revision,
+                        ));
                     }
                     wrote.set(true);
                     match self.delete_resource(creds, &source_url, fresh.etag.as_deref()) {
@@ -877,34 +915,33 @@ impl Sync {
                                         calendar.id,
                                         &change.target.href,
                                     )?;
-                                    lock(store)
-                                        .remove_change_at_revision(change.id, outcome_rev.get())?;
-                                    Ok(Outcome::Pushed)
+                                    lock(store).remove_change_at_revision(change.id, revision)?;
+                                    Ok(Outcome::at(OutcomeKind::Pushed, revision))
                                 }
-                                Ok(Some(_)) => Ok(Outcome::RetryLater),
-                                Err(err) => classify(err),
+                                Ok(Some(_)) => Ok(Outcome::at(OutcomeKind::RetryLater, revision)),
+                                Err(err) => settle(err, revision),
                             }
                         }
                         Ok(DeleteConfirmation::Confirmed) => {
                             lock(store).record_server_deletion(calendar.id, &change.target.href)?;
-                            lock(store).remove_change_at_revision(change.id, outcome_rev.get())?;
-                            Ok(Outcome::Pushed)
+                            lock(store).remove_change_at_revision(change.id, revision)?;
+                            Ok(Outcome::at(OutcomeKind::Pushed, revision))
                         }
                         Err(SyncError::NotFound) => {
                             lock(store).record_server_deletion(calendar.id, &change.target.href)?;
-                            lock(store).remove_change_at_revision(change.id, outcome_rev.get())?;
-                            Ok(Outcome::Pushed)
+                            lock(store).remove_change_at_revision(change.id, revision)?;
+                            Ok(Outcome::at(OutcomeKind::Pushed, revision))
                         }
-                        Err(err) => classify(err),
+                        Err(err) => settle(err, revision),
                     }
                 }
                 Ok(None) => {
                     let _ = lock(store)
                         .record_server_deletion_if_server(calendar.id, &change.target.href)?;
-                    lock(store).remove_change_at_revision(change.id, outcome_rev.get())?;
-                    Ok(Outcome::Pushed)
+                    lock(store).remove_change_at_revision(change.id, revision)?;
+                    Ok(Outcome::at(OutcomeKind::Pushed, revision))
                 }
-                Err(err) => classify(err),
+                Err(err) => settle(err, revision),
             },
         }
     }
@@ -920,7 +957,10 @@ impl Sync {
     ) -> Result<Outcome, SyncError> {
         let row = lock(store).server_copy(calendar.id, &change.target.href)?;
         let Some(row) = row else {
-            return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+            return Ok(Outcome::at(
+                OutcomeKind::Conflict(pending::EVENT_GONE.into()),
+                change.revision,
+            ));
         };
         if !row.local {
             // A server copy stands at this href: proof of landing only
@@ -931,9 +971,12 @@ impl Sync {
                 .unwrap_or_default();
             if landed_uid == intended_uid && !intended_uid.is_empty() {
                 lock(store).remove_change_at_revision(change.id, change.revision)?;
-                return Ok(Outcome::Pushed);
+                return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
             }
-            return Ok(Outcome::Conflict(pending::rejected(412)));
+            return Ok(Outcome::at(
+                OutcomeKind::Conflict(pending::rejected(412)),
+                change.revision,
+            ));
         }
         let url = resource_url_for(creds, calendar, &change.target.href)?;
         // Claim before sending: `claimed` is persisted in the intent
@@ -948,7 +991,7 @@ impl Sync {
             claimed: true,
         };
         if !lock(store).set_intent_checked(change.id, &claimed.to_stored().1)? {
-            return Ok(Outcome::Discarded);
+            return Ok(Outcome::at(OutcomeKind::Discarded, change.revision));
         }
         wrote.set(true);
         match self.create_resource(creds, &url, &row.raw) {
@@ -972,7 +1015,10 @@ impl Sync {
                         claimed: false,
                     };
                     lock(store).set_intent_checked(change.id, &unclaimed.to_stored().1)?;
-                    return Ok(Outcome::Conflict(pending::rejected(412)));
+                    return Ok(Outcome::at(
+                        OutcomeKind::Conflict(pending::rejected(412)),
+                        change.revision,
+                    ));
                 }
                 // Attributable only when the PUT's own ETag matches the
                 // read-back's: no intervening write changed it.
@@ -988,7 +1034,7 @@ impl Sync {
                     verified,
                 )?;
                 lock(store).remove_change_at_revision(change.id, change.revision)?;
-                Ok(Outcome::Pushed)
+                Ok(Outcome::at(OutcomeKind::Pushed, change.revision))
             }
             Err(SyncError::AlreadyExists) => self.adopt_if_landed(
                 store,
@@ -999,7 +1045,7 @@ impl Sync {
                 change,
                 change.revision,
             ),
-            Err(err) => classify(err),
+            Err(err) => settle(err, change.revision),
         }
     }
 
@@ -1041,7 +1087,7 @@ impl Sync {
                     };
                     (found.revision, base)
                 }
-                None => return Ok(Outcome::Discarded),
+                None => return Ok(Outcome::at(OutcomeKind::Discarded, change.revision)),
             }
         };
         // The baseline is whatever the intent carries and nothing else:
@@ -1062,9 +1108,9 @@ impl Sync {
                     let _ = lock(store)
                         .record_server_deletion_if_server(calendar.id, &change.target.href)?;
                     lock(store).remove_change_at_revision(change.id, current_revision)?;
-                    return Ok(Outcome::Pushed);
+                    return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
                 }
-                Err(err) => return classify(err),
+                Err(err) => return settle(err, change.revision),
             };
             // A delete queued on an Invitation replays only onto one: a
             // copy that is no longer an Invitation, or one the user now
@@ -1084,12 +1130,25 @@ impl Sync {
                 // No address to tell the user by: never guess the Event is
                 // theirs to delete.
                 if me.is_empty() {
-                    return Ok(Outcome::Conflict(pending::READ_ONLY.into()));
+                    return Ok(Outcome::at(
+                        OutcomeKind::Conflict(pending::READ_ONLY.into()),
+                        change.revision,
+                    ));
                 }
                 match EventResource::parse(&fresh.raw) {
                     Ok(event) if event.is_invitation(&me) => {}
-                    Ok(_) => return Ok(Outcome::Conflict(pending::READ_ONLY.into())),
-                    Err(_) => return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into())),
+                    Ok(_) => {
+                        return Ok(Outcome::at(
+                            OutcomeKind::Conflict(pending::READ_ONLY.into()),
+                            change.revision,
+                        ));
+                    }
+                    Err(_) => {
+                        return Ok(Outcome::at(
+                            OutcomeKind::Conflict(pending::UNREADABLE_COPY.into()),
+                            change.revision,
+                        ));
+                    }
                 }
             }
             // Deletes never win silently: the ETag is re-checked here
@@ -1101,7 +1160,10 @@ impl Sync {
             let verified = matches!((&known_etag, &fresh.etag), (Some(a), Some(b)) if a == b);
             let raced = !verified;
             if raced && !force {
-                return Ok(Outcome::Conflict(pending::DELETE_RACES_EDIT.into()));
+                return Ok(Outcome::at(
+                    OutcomeKind::Conflict(pending::DELETE_RACES_EDIT.into()),
+                    change.revision,
+                ));
             }
             wrote.set(true);
             match self.delete_resource(creds, &url, fresh.etag.as_deref()) {
@@ -1119,32 +1181,37 @@ impl Sync {
                                 &change.target.href,
                             )?;
                             lock(store).remove_change_at_revision(change.id, current_revision)?;
-                            return Ok(Outcome::Pushed);
+                            return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
                         }
-                        Ok(Some(_)) => return Ok(Outcome::RetryLater),
-                        Err(err) => return classify(err),
+                        Ok(Some(_)) => {
+                            return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
+                        }
+                        Err(err) => return settle(err, change.revision),
                     }
                 }
                 Ok(DeleteConfirmation::Confirmed) => {
                     lock(store).record_server_deletion(calendar.id, &change.target.href)?;
                     lock(store).remove_change_at_revision(change.id, current_revision)?;
-                    return Ok(Outcome::Pushed);
+                    return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
                 }
                 Err(SyncError::NotFound) => {
                     lock(store).record_server_deletion(calendar.id, &change.target.href)?;
                     lock(store).remove_change_at_revision(change.id, current_revision)?;
-                    return Ok(Outcome::Pushed);
+                    return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
                 }
                 Err(SyncError::PreconditionFailed) => {
                     if force {
                         continue;
                     }
-                    return Ok(Outcome::Conflict(pending::DELETE_RACES_EDIT.into()));
+                    return Ok(Outcome::at(
+                        OutcomeKind::Conflict(pending::DELETE_RACES_EDIT.into()),
+                        change.revision,
+                    ));
                 }
-                Err(err) => return classify(err),
+                Err(err) => return settle(err, change.revision),
             }
         }
-        Ok(Outcome::RetryLater)
+        Ok(Outcome::at(OutcomeKind::RetryLater, change.revision))
     }
 
     /// A Split, in ADR 0005's order: truncate the old Series first
@@ -1160,7 +1227,6 @@ impl Sync {
         calendar: &StoredCalendar,
         change: &PendingChange,
         intent: &Intent,
-        outcome_rev: &Cell<u32>,
         wrote: &Cell<bool>,
     ) -> Result<Outcome, SyncError> {
         let Intent::Split {
@@ -1173,6 +1239,7 @@ impl Sync {
         else {
             unreachable!("push_split is only called for a Split intent")
         };
+        let mut revision = change.revision;
         let url = resource_url_for(creds, calendar, &change.target.href)?;
         let tail_url = resource_url_for(creds, calendar, tail_href)?;
         let mut tail_bytes: Option<Vec<u8>> = None;
@@ -1242,7 +1309,7 @@ impl Sync {
                         && attempt_rev.is_none()
                         && change.attempts == 0
                     {
-                        return Ok(Outcome::RetryLater);
+                        return Ok(Outcome::at(OutcomeKind::RetryLater, revision));
                     }
                     // A Confirmed truncate whose head was deleted since:
                     // the confirmation itself is proof, so finish the
@@ -1268,7 +1335,7 @@ impl Sync {
                             false,
                         )?;
                         if !recorded {
-                            return Ok(Outcome::Discarded);
+                            return Ok(Outcome::at(OutcomeKind::Discarded, revision));
                         }
                         truncate_done = true;
                         break;
@@ -1301,18 +1368,27 @@ impl Sync {
                         false,
                     )?;
                     if !settled {
-                        return Ok(Outcome::Discarded);
+                        return Ok(Outcome::at(OutcomeKind::Discarded, revision));
                     }
-                    outcome_rev.set(clear_rev + 1);
-                    return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+                    revision = clear_rev + 1;
+                    return Ok(Outcome::at(
+                        OutcomeKind::Conflict(pending::EVENT_GONE.into()),
+                        revision,
+                    ));
                 }
                 Fresh::Unreadable => {
-                    return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into()));
+                    return Ok(Outcome::at(
+                        OutcomeKind::Conflict(pending::UNREADABLE_COPY.into()),
+                        revision,
+                    ));
                 }
-                Fresh::Unavailable => return Ok(Outcome::RetryLater),
+                Fresh::Unavailable => return Ok(Outcome::at(OutcomeKind::RetryLater, revision)),
             };
             if event.organizer_with_attendees() {
-                return Ok(Outcome::Conflict(pending::READ_ONLY.into()));
+                return Ok(Outcome::at(
+                    OutcomeKind::Conflict(pending::READ_ONLY.into()),
+                    revision,
+                ));
             }
             // Compose the tail from this fresh copy before truncating: once
             // the truncate lands, the cut Occurrence is gone to compose from.
@@ -1323,11 +1399,17 @@ impl Sync {
                         let mut parsed = match EventResource::parse(&tail) {
                             Ok(parsed) => parsed,
                             Err(_) => {
-                                return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into()));
+                                return Ok(Outcome::at(
+                                    OutcomeKind::Conflict(pending::UNREADABLE_COPY.into()),
+                                    revision,
+                                ));
                             }
                         };
                         if event.retime_tail(&mut parsed, at, changes).is_err() {
-                            return Ok(Outcome::Conflict(pending::EDIT_NO_LONGER_APPLIES.into()));
+                            return Ok(Outcome::at(
+                                OutcomeKind::Conflict(pending::EDIT_NO_LONGER_APPLIES.into()),
+                                revision,
+                            ));
                         }
                         tail = parsed.to_bytes();
                     }
@@ -1342,7 +1424,10 @@ impl Sync {
                     // the same, RDATEs and all. Unconfirmed stays a
                     // Conflict with the tail preserved locally.
                     if phase != SplitPhase::Confirmed || !event.ends_before(at).unwrap_or(false) {
-                        return Ok(Outcome::Conflict(pending::OCCURRENCE_GONE.into()));
+                        return Ok(Outcome::at(
+                            OutcomeKind::Conflict(pending::OCCURRENCE_GONE.into()),
+                            revision,
+                        ));
                     }
                     truncate_done = true;
                 }
@@ -1355,14 +1440,23 @@ impl Sync {
                     if phase == SplitPhase::Confirmed && event.ends_before(at).unwrap_or(false) {
                         truncate_done = true;
                     } else {
-                        return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+                        return Ok(Outcome::at(
+                            OutcomeKind::Conflict(pending::EVENT_GONE.into()),
+                            revision,
+                        ));
                     }
                 }
                 Err(SplitError::BadCut) => {
-                    return Ok(Outcome::Conflict(pending::UNREADABLE_INTENT.into()));
+                    return Ok(Outcome::at(
+                        OutcomeKind::Conflict(pending::UNREADABLE_INTENT.into()),
+                        revision,
+                    ));
                 }
                 Err(SplitError::UnresolvedZone) => {
-                    return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into()));
+                    return Ok(Outcome::at(
+                        OutcomeKind::Conflict(pending::UNREADABLE_COPY.into()),
+                        revision,
+                    ));
                 }
             }
             if truncate_done {
@@ -1379,16 +1473,21 @@ impl Sync {
                 break;
             }
             if let Err(err) = event.truncate_at(at) {
-                return Ok(Outcome::Conflict(match err {
-                    SplitError::CutGone | SplitError::NotSeries => pending::OCCURRENCE_GONE.into(),
-                    SplitError::BadCut => pending::UNREADABLE_INTENT.into(),
-                    SplitError::UnresolvedZone => pending::UNREADABLE_COPY.into(),
-                }));
+                return Ok(Outcome::at(
+                    OutcomeKind::Conflict(match err {
+                        SplitError::CutGone | SplitError::NotSeries => {
+                            pending::OCCURRENCE_GONE.into()
+                        }
+                        SplitError::BadCut => pending::UNREADABLE_INTENT.into(),
+                        SplitError::UnresolvedZone => pending::UNREADABLE_COPY.into(),
+                    }),
+                    revision,
+                ));
             }
             if fresh.etag.is_none() {
                 // No validator, no safe truncate (same rule as edits):
                 // keep the intent for a sync that can prove its write.
-                return Ok(Outcome::NoValidator);
+                return Ok(Outcome::at(OutcomeKind::NoValidator, revision));
             }
             // Attempted and the recomposed tail are persisted in ONE
             // store transaction, checked against this push's expected
@@ -1397,7 +1496,7 @@ impl Sync {
             // row remains to mark and neither tail nor PUT may follow;
             // a concurrent push's transition likewise aborts this one.
             let Some(tail) = &tail_bytes else {
-                return Ok(Outcome::RetryLater);
+                return Ok(Outcome::at(OutcomeKind::RetryLater, revision));
             };
             let attempted = Intent::Split {
                 at: (*at).clone(),
@@ -1416,10 +1515,10 @@ impl Sync {
                 tail,
             )?;
             let Some(rev) = saved else {
-                return Ok(Outcome::Discarded);
+                return Ok(Outcome::at(OutcomeKind::Discarded, revision));
             };
             attempt_rev = Some(rev);
-            outcome_rev.set(rev);
+            revision = rev;
             phase = SplitPhase::Attempted;
             lock(store).record_server_copy_keeping_delete(
                 calendar.id,
@@ -1441,7 +1540,7 @@ impl Sync {
                     };
                     if let Some(new_rev) = confirmed {
                         attempt_rev = Some(new_rev);
-                        outcome_rev.set(new_rev);
+                        revision = new_rev;
                     } else {
                         // A concurrent push transitioned first (cleared
                         // or confirmed): our own PUT just answered 2xx
@@ -1462,10 +1561,10 @@ impl Sync {
                         let Some(forced_rev) = lock(store)
                             .set_intent_bumping_revision(change.id, &forced.to_stored().1)?
                         else {
-                            return Ok(Outcome::Discarded);
+                            return Ok(Outcome::at(OutcomeKind::Discarded, revision));
                         };
                         attempt_rev = Some(forced_rev);
-                        outcome_rev.set(forced_rev);
+                        revision = forced_rev;
                     }
                     match self.read_resource(creds, &effective) {
                         Ok(Some(stored)) => {
@@ -1477,8 +1576,8 @@ impl Sync {
                                 None,
                             )?;
                         }
-                        Ok(None) => return Ok(Outcome::RetryLater),
-                        Err(err) => return classify(err),
+                        Ok(None) => return Ok(Outcome::at(OutcomeKind::RetryLater, revision)),
+                        Err(err) => return settle(err, revision),
                     }
                     truncate_done = true;
                     break;
@@ -1486,7 +1585,9 @@ impl Sync {
                 // A receipt-chain answer does not establish the
                 // mutation: stay Attempted (tail protected) and let a
                 // later sync verify the head before creating anything.
-                Ok((_, PutConfirmation::Uncertain)) => return Ok(Outcome::RetryLater),
+                Ok((_, PutConfirmation::Uncertain)) => {
+                    return Ok(Outcome::at(OutcomeKind::RetryLater, revision));
+                }
                 Err(SyncError::PreconditionFailed) | Err(SyncError::NotFound) => {
                     // Definitively rejected: this attempt landed nothing.
                     // Clear it at once — before the retry's fetch — so a
@@ -1499,7 +1600,7 @@ impl Sync {
                         && let Some(new_rev) = persist_phase(store, rev, SplitPhase::None)?
                     {
                         attempt_rev = Some(new_rev);
-                        outcome_rev.set(new_rev);
+                        revision = new_rev;
                         phase = SplitPhase::None;
                     }
                     continue;
@@ -1514,9 +1615,9 @@ impl Sync {
                         && let Some(rev) = attempt_rev
                         && let Some(new_rev) = persist_phase(store, rev, SplitPhase::None)?
                     {
-                        outcome_rev.set(new_rev);
+                        revision = new_rev;
                     }
-                    return classify(err);
+                    return settle(err, revision);
                 }
             }
         }
@@ -1531,9 +1632,12 @@ impl Sync {
                 && let Some(rev) = attempt_rev
                 && let Some(new_rev) = persist_phase(store, rev, SplitPhase::None)?
             {
-                outcome_rev.set(new_rev);
+                revision = new_rev;
             }
-            return Ok(Outcome::Conflict(pending::SPLIT_RACED.into()));
+            return Ok(Outcome::at(
+                OutcomeKind::Conflict(pending::SPLIT_RACED.into()),
+                revision,
+            ));
         }
         // The truncate stands (or stood already); the create is what may
         // still owe. Without composed tail bytes there is nothing to land.
@@ -1544,7 +1648,7 @@ impl Sync {
                 .flatten()
                 .map(|row| row.raw)
         }) else {
-            return Ok(Outcome::RetryLater);
+            return Ok(Outcome::at(OutcomeKind::RetryLater, revision));
         };
         wrote.set(true);
         match self.create_resource(creds, &tail_url, &tail) {
@@ -1553,7 +1657,10 @@ impl Sync {
                     .map(|event| event.uid().to_owned())
                     .unwrap_or_default();
                 if landed_uid != *uid {
-                    return Ok(Outcome::Conflict(pending::rejected(412)));
+                    return Ok(Outcome::at(
+                        OutcomeKind::Conflict(pending::rejected(412)),
+                        revision,
+                    ));
                 }
                 let verified = match (&stored.put_etag, &stored.etag) {
                     (Some(put), Some(get)) if put == get => Some(put.as_str()),
@@ -1568,7 +1675,7 @@ impl Sync {
                 )?;
                 lock(store)
                     .remove_change_at_revision(change.id, attempt_rev.unwrap_or(change.revision))?;
-                Ok(Outcome::Pushed)
+                Ok(Outcome::at(OutcomeKind::Pushed, revision))
             }
             Err(SyncError::AlreadyExists) => self.adopt_if_landed(
                 store,
@@ -1579,7 +1686,7 @@ impl Sync {
                 change,
                 attempt_rev.unwrap_or(change.revision),
             ),
-            Err(err) => classify(err),
+            Err(err) => settle(err, revision),
         }
     }
 }
@@ -1604,8 +1711,23 @@ struct FetchedEvent {
     event: EventResource,
 }
 
+/// What one push settled at: the kind of answer and the revision it
+/// applies at. The revision is the snapshot's, unless this push's own
+/// phase transitions bumped it; settling anywhere else would let an
+/// earlier push's outcome land on a newer revision another push owns.
+pub(super) struct Outcome {
+    pub(super) kind: OutcomeKind,
+    pub(super) revision: u32,
+}
+
+impl Outcome {
+    fn at(kind: OutcomeKind, revision: u32) -> Self {
+        Self { kind, revision }
+    }
+}
+
 /// What replaying one intent came to.
-pub(super) enum Outcome {
+pub(super) enum OutcomeKind {
     /// Landed on the server (or, for a Reply to a gone Invitation,
     /// silently done).
     Pushed,
@@ -1629,7 +1751,7 @@ pub(super) enum Outcome {
 /// (login refused, unusable setup, a broken store) propagate; a forbidden
 /// write reverts the Calendar; another client error is the user's
 /// `Rejected by server` Conflict to decide.
-fn classify(err: SyncError) -> Result<Outcome, SyncError> {
+fn classify(err: SyncError) -> Result<OutcomeKind, SyncError> {
     Ok(match err {
         SyncError::Unauthorized
         | SyncError::Setup(_)
@@ -1637,15 +1759,20 @@ fn classify(err: SyncError) -> Result<Outcome, SyncError> {
         | SyncError::Dormant => {
             return Err(err);
         }
-        SyncError::Forbidden => Outcome::ReadOnlyCalendar,
+        SyncError::Forbidden => OutcomeKind::ReadOnlyCalendar,
         // A timeout or throttling answer is no verdict on the intent:
         // back off and try again, never a permanent Conflict.
-        SyncError::Rejected(408 | 429) => Outcome::RetryLater,
-        SyncError::Rejected(status) => Outcome::Conflict(pending::rejected(status)),
-        SyncError::AlreadyExists => Outcome::Conflict(pending::rejected(412)),
-        SyncError::PreconditionFailed | SyncError::NotFound => Outcome::RetryLater,
-        SyncError::Server(_) => Outcome::RetryLater,
+        SyncError::Rejected(408 | 429) => OutcomeKind::RetryLater,
+        SyncError::Rejected(status) => OutcomeKind::Conflict(pending::rejected(status)),
+        SyncError::AlreadyExists => OutcomeKind::Conflict(pending::rejected(412)),
+        SyncError::PreconditionFailed | SyncError::NotFound => OutcomeKind::RetryLater,
+        SyncError::Server(_) => OutcomeKind::RetryLater,
     })
+}
+
+/// [`classify`], settled at the revision the failed push was working at.
+fn settle(err: SyncError, revision: u32) -> Result<Outcome, SyncError> {
+    Ok(Outcome::at(classify(err)?, revision))
 }
 
 fn parse_fresh(raw: &[u8]) -> Result<EventResource, ()> {
