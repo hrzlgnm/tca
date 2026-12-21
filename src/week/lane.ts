@@ -372,7 +372,9 @@ export function moveEntry(
 ): { start: string; end: string } | null {
   const start = Date.parse(entry.start) + minutes * 60_000
   const end = Date.parse(entry.end) + minutes * 60_000
-  if (wallClock(start, zone).day !== wallClock(end, zone).day) return null
+  // The day's closing midnight is an allowed end, as it is when resizing.
+  const day = wallClock(start, zone).day
+  if (end > Date.parse(zonedInstant(`${addDays(day, 1)}T00:00`, zone))) return null
   return { start: instant(start), end: instant(end) }
 }
 
@@ -389,7 +391,10 @@ export function resizeEntry(
   const was = Date.parse(entry.end)
   const day = wallClock(start, zone).day
   const dayEnd = Date.parse(zonedInstant(`${addDays(day, 1)}T00:00`, zone))
-  const end = Math.min(dayEnd, Math.max(start + minimum * 60_000, was + minutes * 60_000))
+  // The floor is never above the current end: a shrink of an entry already
+  // shorter than the minimum must not lengthen it.
+  const floor = Math.min(was, start + minimum * 60_000)
+  const end = Math.min(dayEnd, Math.max(floor, was + minutes * 60_000))
   if (end === was) return null
   return { start: entry.start, end: instant(end) }
 }

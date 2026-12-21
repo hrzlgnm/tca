@@ -1219,7 +1219,7 @@ test('repeated keyboard presses accumulate (#508)', async () => {
   })
 })
 
-test('a keyboard move across midnight is refused with a message (#508)', async () => {
+test('a keyboard move may end at the closing midnight (#508, #513 review)', async () => {
   const late = aTimeEntry({
     id: 7,
     start: '2026-12-14T23:30:00Z',
@@ -1232,6 +1232,10 @@ test('a keyboard move across midnight is refused with a message (#508)', async (
   run.focus()
   await fireEvent.keyDown(run, { key: 'ArrowDown', altKey: true })
 
-  expect(await screen.findByText(/cross midnight/)).toBeTruthy()
-  expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, args] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(args.edit).toMatchObject({
+    start: '2026-12-14T23:45:00Z',
+    end: '2026-12-15T00:00:00Z',
+  })
 })

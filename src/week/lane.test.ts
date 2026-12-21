@@ -342,9 +342,18 @@ test('a move keeps the entry length and may land on another day (#508)', () => {
   })
 })
 
-test('a move across midnight is refused: the entry would become multi-day (#508)', () => {
+test('a move may end at the closing midnight and land on the next day (#508)', () => {
   const one = entry('2026-12-14T23:30:00Z', '2026-12-14T23:45:00Z')
-  expect(moveEntry(one, 15, 'UTC')).toBeNull()
+  // Exactly the day's end is still one day's entry.
+  expect(moveEntry(one, 15, 'UTC')).toEqual({
+    start: '2026-12-14T23:45:00Z',
+    end: '2026-12-15T00:00:00Z',
+  })
+  // Wholly into the next day: one day still, just a later one.
+  expect(moveEntry(one, 30, 'UTC')).toEqual({
+    start: '2026-12-15T00:00:00Z',
+    end: '2026-12-15T00:15:00Z',
+  })
   expect(moveEntry(one, -15, 'UTC')).toEqual({
     start: '2026-12-14T23:15:00Z',
     end: '2026-12-14T23:30:00Z',
@@ -383,4 +392,14 @@ test('the bottom strip of an entry resizes it, the rest moves it (#508)', () => 
   expect(onResizeStrip(box, 10)).toBe(false)
   // Below the entry is not part of it (an unstyled box is all zero).
   expect(onResizeStrip(box, 101)).toBe(false)
+})
+
+test('shrinking an entry already below the minimum never lengthens it (#513 review)', () => {
+  const tiny = entry('2026-12-14T10:00:00Z', '2026-12-14T10:10:00Z')
+  expect(resizeEntry(tiny, -15, 'UTC')).toBeNull()
+  // Extending it still works, from its own length.
+  expect(resizeEntry(tiny, 15, 'UTC')).toEqual({
+    start: '2026-12-14T10:00:00Z',
+    end: '2026-12-14T10:25:00Z',
+  })
 })
