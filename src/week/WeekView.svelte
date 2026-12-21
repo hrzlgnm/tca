@@ -1452,7 +1452,11 @@
 
   // Booking a Time entry from an Event (#44): the dialog at its card.
   /** What the tracking dialog books: see `TrackTarget` in TrackDialog. */
-  let tracking = $state<{ target: TrackTarget; anchor: Element | null } | null>(null)
+  let tracking = $state<{ target: TrackTarget; anchor: Element | null; opening?: number } | null>(
+    null,
+  )
+  /** Numbers each editor opening: an answer belongs to the one that asked. */
+  let editorOpening = 0
   /** Entry-editor openings a view leave supersedes: an `openEntry` still
    * waiting on a drop compares it before assigning `tracking`. */
   let entryOpenings = 0
@@ -1779,15 +1783,66 @@
     tracking = {
       target: { kind: 'entry', entry, prior, apply, reason: entryReason(entry) },
       anchor,
+      opening: ++editorOpening,
     }
   }
 
   /** An edit landed (#126). */
-  function edited(result: Booked) {
-    tracking = null
+  function edited(result: Booked, opening?: number) {
+    // An answer belongs to the opening that asked: a later editor stays
+    // open, and a reopened entry is not focused by an older save (#517).
+    const current = tracking?.opening === opening
+    if (current) tracking = null
     choiceCache.invalidate()
     say(bookedText(result.entry, 'Updated'))
-    reload()
+    const returnFocus = current && dismissedOutsideOpening !== opening
+    if (dismissedOutsideOpening === opening) dismissedOutsideOpening = null
+    void reload().then(() => {
+      if (returnFocus) void focusEntry(result.entry.id)
+    })
+  }
+
+  /** The editor opening dismissed by an outside press: its late save
+   * returns no focus. Tied to the opening, not the entry, so reopening the
+   * same entry starts clean. */
+  let dismissedOutsideOpening: number | null = null
+
+  /** Hands the keyboard back to an entry's run button, once drawn: the
+   * pressed part when it survived, else the first part of that entry. */
+  const focusEntry = (id: number, anchor?: Element | null, closing?: Element | null) =>
+    tick().then(() => {
+      // Never yank focus from where the user moved it meanwhile. The editor
+      // being closed is still mounted during its outro, so focus inside it
+      // counts as here; another popover does not (#517 review).
+      const active = document.activeElement as HTMLElement | null
+      if (
+        active &&
+        active !== document.body &&
+        active.dataset?.key !== `${LANE_PREFIX}${id}` &&
+        !(closing && closing.contains(active))
+      )
+        return
+      const target =
+        anchor instanceof HTMLElement &&
+        anchor.isConnected &&
+        anchor.dataset.key === `${LANE_PREFIX}${id}`
+          ? anchor
+          : document.querySelector<HTMLElement>(`[data-key="${LANE_PREFIX}${id}"]`)
+      target?.focus()
+    })
+
+  /** Closes the entry editor: the entry that opened it takes the focus
+   * back, so the keyboard keeps working on it (WebKit does not focus a
+   * button on click). An outside press means the user moved on. */
+  function closeTracking(cause?: 'outside') {
+    const target = tracking?.target
+    const anchor = tracking?.anchor
+    // Captured before the dialog goes: the outro keeps it mounted.
+    const closing = (document.activeElement as HTMLElement | null)?.closest('.pop') ?? null
+    dismissedOutsideOpening = cause === 'outside' ? (tracking?.opening ?? null) : null
+    tracking = null
+    if (target?.kind === 'entry' && cause !== 'outside')
+      void focusEntry(target.entry.id, anchor, closing)
   }
 
   /** Hides an entry at once while Clockodo deletes it (#221). */
@@ -4358,6 +4413,9 @@
                       suppressLaneClick = false
                       return
                     }
+                    // A click selects the entry: WebKit does not focus a
+                    // button on click, and the keyboard gestures need it.
+                    event.currentTarget.focus()
                     if (entry) openEntry(entry, 'update', event.currentTarget)
                   }}
                 >
@@ -4581,6 +4639,7 @@
   {/if}
 
   {#if tracking}
+    {@const opening = tracking.opening}
     {#key tracking.target.kind === 'event' ? key(tracking.target.occurrence) : tracking.target.kind === 'manual' ? `${tracking.target.span.start}/${tracking.target.span.end}` : `entry:${tracking.target.entry.id}:${tracking.target.apply}:${tracking.target.entry.start}`}
       <TrackDialog
         anchor={tracking.anchor}
@@ -4591,11 +4650,11 @@
         choices={choiceCache}
         onpending={project}
         onbooked={booked}
-        onedited={edited}
+        onedited={(result) => edited(result, opening)}
         ondeleting={deleting}
         ondeleted={deleted}
         onfailed={pendingFailed}
-        onclose={() => (tracking = null)}
+        onclose={closeTracking}
       />
     {/key}
   {/if}

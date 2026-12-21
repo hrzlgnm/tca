@@ -25,7 +25,7 @@
     anchor: Element | null
     label: string
     width?: number
-    onclose: () => void
+    onclose: (cause?: 'outside') => void
     closeOnOutsidePointer?: boolean
     modal?: boolean
     initialFocus?: boolean
@@ -78,7 +78,7 @@
     if (!closeOnOutsidePointer) return
     const target = event.target as Node
     if (root?.contains(target) || anchor?.contains(target)) return
-    onclose()
+    onclose('outside')
   }
 
   const takeFocus = (element: HTMLElement) => {
