@@ -6620,6 +6620,35 @@ END:VEVENT\r\n",
 }
 
 #[test]
+fn a_timed_occurrence_at_midnight_keeps_its_override() {
+    // A timed Occurrence at 00:00:00 is still a date-time: its Override
+    // must match it, not be taken for an All-day date.
+    let f = fixture();
+    let day = from_now(3 * 24 * 60).as_second();
+    let start = jiff::Timestamp::from_second(day - day.rem_euclid(86_400)).unwrap();
+    let third = minutes(start, 2 * 24 * 60);
+    let raw = daily_series(
+        "midnight-series@tca",
+        start,
+        "STATUS:CANCELLED\r\n",
+        &format!(
+            "BEGIN:VEVENT\r\nUID:midnight-series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:{}\r\nDTSTART:{}\r\nDTEND:{}\r\nSUMMARY:Kept\r\nSTATUS:CONFIRMED\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\n",
+            ical_instant(third),
+            ical_instant(third),
+            ical_instant(minutes(third, 60)),
+        ),
+    );
+    record(&f, "/dav/calendars/me/work/midnight-series.ics", &raw);
+    assert!(around(&f, minutes(start, -10), "UTC").is_empty());
+    let kept = around(&f, minutes(third, -10), "UTC");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].title, "Kept");
+}
+
+#[test]
 fn a_recent_reminder_names_its_occurrence_and_goes_with_it() {
     let f = fixture();
     let start = from_now(-60 * 24 + 120);
