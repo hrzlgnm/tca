@@ -257,7 +257,8 @@
     width: 100%;
   }
   :global(.config .quiet) {
-    color: var(--muted);
+    /* Small must-read text: --muted misses AA on the dark surface (ADR 0014). */
+    color: var(--fg);
   }
   .back {
     position: absolute;
