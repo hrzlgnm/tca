@@ -4,6 +4,7 @@
 // connection, and an invalidation discards a preload still in flight.
 // Plain TS, no Svelte: WeekView mirrors `snapshot()` through `onChange`.
 
+import { createSubscribers } from './subscribers'
 import type { CalendarView, RangeQuery, RangeView } from '../api'
 import { absencesInWeek, entriesInWeek, touchesDays, type IsoDate } from './layout'
 
@@ -76,11 +77,21 @@ export function createRangeLoader(deps: {
    * older one is discarded. */
   let preloadGeneration = 0
   let preloaded: PreloadedMonth | null = null
-  const listeners = new Set<(snapshot: RangeSnapshot) => void>()
+  const subscribers = createSubscribers<RangeSnapshot>()
+
+  /** Reads the days `from`..`to` of every listed Calendar, with Time entries. */
+  const read = (from: IsoDate, to: IsoDate, zone: string, calendars: CalendarView[]) =>
+    deps.getRange({
+      fromDate: from,
+      toDate: to,
+      calendarIds: calendars.map((calendar) => calendar.id),
+      displayZone: zone,
+      includeTimeEntries: true,
+    })
 
   const change = (next: Partial<RangeSnapshot>) => {
     state = { ...state, ...next }
-    for (const listener of listeners) listener(state)
+    subscribers.notify(state)
   }
 
   function invalidate() {
@@ -94,15 +105,9 @@ export function createRangeLoader(deps: {
     const generation = ++preloadGeneration
     const epoch = state.loginEpoch
     try {
-      const range = await deps.getRange({
-        fromDate: month.from,
-        toDate: month.to,
-        calendarIds: calendars.map((calendar) => calendar.id),
-        // The zone the answer is read in is kept with it: a zone change
-        // while the read is in flight must not relabel old-zone data.
-        displayZone: zone,
-        includeTimeEntries: true,
-      })
+      // The zone the answer is read in is kept with it: a zone change
+      // while the read is in flight must not relabel old-zone data.
+      const range = await read(month.from, month.to, zone, calendars)
       if (generation !== preloadGeneration || epoch !== state.loginEpoch) return
       preloaded = { ...month, zone, range }
     } catch {
@@ -146,13 +151,7 @@ export function createRangeLoader(deps: {
     let calendars: CalendarView[] | null = null
     try {
       calendars = await deps.listCalendars()
-      const range = await deps.getRange({
-        fromDate: week[0],
-        toDate: week[6],
-        calendarIds: calendars.map((calendar) => calendar.id),
-        displayZone: zone,
-        includeTimeEntries: true,
-      })
+      const range = await read(week[0], week[6], zone, calendars)
       if (!owns()) return
       // A copy: every paint is a new object, even for an answer the core
       // handed back before.
@@ -181,9 +180,6 @@ export function createRangeLoader(deps: {
       change({ loginEpoch: state.loginEpoch + 1 })
     },
     snapshot: () => state,
-    onChange(listener) {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    },
+    onChange: subscribers.onChange,
   }
 }

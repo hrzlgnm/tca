@@ -514,16 +514,16 @@
   /** The shown week's range load and the month preload behind it,
    * mirrored from the module that owns their generations. */
   const rangeLoader = createRangeLoader({ listCalendars, getRange })
-  let loaded = $state.raw(rangeLoader.snapshot())
+  let weekRange = $state.raw(rangeLoader.snapshot())
   /** Bumped whenever the connection may have changed: a write begun under
    * an older one is not this view's to show. */
-  const loginEpoch = $derived(loaded.loginEpoch)
+  const loginEpoch = $derived(weekRange.loginEpoch)
   /** True while the newest read of the shown week is in flight: only a real
    * read sets it, never the month preload, the tracker refresh or sync. */
-  const weekLoading = $derived(loaded.loading)
+  const weekLoading = $derived(weekRange.loading)
   rangeLoader.onChange((next) => {
-    const was = loaded
-    loaded = next
+    const was = weekRange
+    weekRange = next
     if (next.listed && next.listed !== was.listed) {
       calendars = next.listed.calendars
       calendarsLoaded = true
@@ -543,7 +543,6 @@
     resolveCalendarReady = resolve
   })
 
-  const invalidatePreload = () => rangeLoader.invalidate()
   /** The last day of `day`'s month. */
   function lastDayOfMonth(day: IsoDate): IsoDate {
     const [year, month] = day.split('-').map(Number)
@@ -637,7 +636,7 @@
   async function resync() {
     // At once: a week switch while Clockodo is re-read must not paint the
     // pre-write rows from the cache.
-    invalidatePreload()
+    rangeLoader.invalidate()
     void readTracker()
     await refreshTimeEntries(visibleDays[0], visibleDays.at(-1)!, zone).catch(() => {})
     await reload()
@@ -787,7 +786,7 @@
     untrack(() => {
       if (current === lastZone) return
       lastZone = current
-      invalidatePreload()
+      rangeLoader.invalidate()
     })
   })
 
