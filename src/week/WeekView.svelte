@@ -1776,6 +1776,7 @@
       entry = apply === 'update' ? settled : entry
       prior = settled
     }
+    entryDismissedOutside = false
     tracking = {
       target: { kind: 'entry', entry, prior, apply, reason: entryReason(entry) },
       anchor,
@@ -1787,16 +1788,33 @@
     tracking = null
     choiceCache.invalidate()
     say(bookedText(result.entry, 'Updated'))
-    void reload().then(() => focusEntry(result.entry.id))
+    // An editor dismissed outside while saving keeps the dismissal: its
+    // late answer returns no focus (#517 review).
+    const returnFocus = !entryDismissedOutside
+    entryDismissedOutside = false
+    void reload().then(() => {
+      if (returnFocus) void focusEntry(result.entry.id)
+    })
   }
+
+  /** An editor dismissed by an outside press: its late save returns no
+   * focus. */
+  let entryDismissedOutside = false
 
   /** Hands the keyboard back to an entry's run button, once drawn: the
    * pressed part when it survived, else the first part of that entry. */
-  const focusEntry = (id: number, anchor?: Element | null) =>
+  const focusEntry = (id: number, anchor?: Element | null, closing?: Element | null) =>
     tick().then(() => {
-      // Never yank focus from where the user moved it meanwhile.
+      // Never yank focus from where the user moved it meanwhile. The editor
+      // being closed is still mounted during its outro, so focus inside it
+      // counts as here; another popover does not (#517 review).
       const active = document.activeElement as HTMLElement | null
-      if (active && active !== document.body && active.dataset?.key !== `${LANE_PREFIX}${id}`)
+      if (
+        active &&
+        active !== document.body &&
+        active.dataset?.key !== `${LANE_PREFIX}${id}` &&
+        !(closing && closing.contains(active))
+      )
         return
       const target =
         anchor instanceof HTMLElement &&
@@ -1813,8 +1831,12 @@
   function closeTracking(cause?: 'outside') {
     const target = tracking?.target
     const anchor = tracking?.anchor
+    // Captured before the dialog goes: the outro keeps it mounted.
+    const closing = (document.activeElement as HTMLElement | null)?.closest('.pop') ?? null
     tracking = null
-    if (target?.kind === 'entry' && cause !== 'outside') void focusEntry(target.entry.id, anchor)
+    entryDismissedOutside = cause === 'outside'
+    if (target?.kind === 'entry' && cause !== 'outside')
+      void focusEntry(target.entry.id, anchor, closing)
   }
 
   /** Hides an entry at once while Clockodo deletes it (#221). */
