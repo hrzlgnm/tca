@@ -118,6 +118,18 @@ fn spelled_out(mut rule: IcalRecurRule, start: IcalRecurDateTime) -> IcalRecurRu
     rule.by_day
         .sort_by_key(|day| (iso_of(day.weekday), day.ordinal));
     rule.by_day.dedup();
+    fn in_order<T: Ord>(list: &mut Vec<T>) {
+        list.sort_unstable();
+        list.dedup();
+    }
+    in_order(&mut rule.by_second);
+    in_order(&mut rule.by_minute);
+    in_order(&mut rule.by_hour);
+    in_order(&mut rule.by_month_day);
+    in_order(&mut rule.by_year_day);
+    in_order(&mut rule.by_week_no);
+    in_order(&mut rule.by_month);
+    in_order(&mut rule.by_set_pos);
     // The week's first day only counts when weeks are skipped or numbered.
     if rule.interval <= 1 && rule.by_week_no.is_empty() {
         rule.week_start = IcalRecurWeekday::Monday;
@@ -222,7 +234,7 @@ impl EventResource {
         let was = if self.uid() == before.uid() {
             before.whole_spot(display)?
         } else {
-            before.spot_near(now.when, display)?
+            before.spot_at_split(self, now.when, display)?
         };
         let mut moved = Moved {
             recurrence_id: None,
@@ -354,11 +366,12 @@ impl EventResource {
         Some(civil.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp())
     }
 
-    /// Where the Occurrence was that the Series Split off at `when` starts
-    /// with: one that starts right then has not moved. Otherwise it is the
-    /// first one a shortened Series no longer has; one not shortened yet is
-    /// taken to have moved within its day, then its week, then the least.
-    fn spot_near(&self, when: When, display: &TimeZone) -> Option<Spot> {
+    /// Where the Occurrence was that `tail`, the Series Split off this one,
+    /// starts with at `when`: one that starts right then has not moved.
+    /// Otherwise it is the first one a shortened Series no longer has; one
+    /// not shortened yet is taken to have moved within its day, then its
+    /// week, then the least.
+    fn spot_at_split(&self, tail: &Self, when: When, display: &TimeZone) -> Option<Spot> {
         let spot = |when| Spot {
             when,
             location: self.place(""),
@@ -377,13 +390,18 @@ impl EventResource {
                 .filter_map(|one| Some((start_of(one.occurrence.when)?, one.occurrence.when)))
                 .collect()
         };
-        let (kept, all) = (starts(self), starts(&rule));
+        let (kept, mut all) = (starts(self), starts(&rule));
+        let last = kept.iter().map(|(start, _)| *start).max();
+        // Its link to the tail says it was shortened: what it kept stayed.
+        let shortened = self.siblings().iter().any(|uid| uid == tail.uid());
+        if shortened {
+            all.retain(|(start, _)| last.is_none_or(|last| *start > last));
+        }
+        let kept = if shortened { &[] } else { &kept[..] };
         let exact = kept.iter().chain(&all).find(|(start, _)| *start == at);
         let first_cut = || {
-            let (last, _) = kept.iter().max_by_key(|(start, _)| *start)?;
-            (at > *last)
-                .then(|| all.iter().find(|(start, _)| start > last))
-                .flatten()
+            let last = last.filter(|last| shortened || at > *last)?;
+            all.iter().find(|(start, _)| *start > last)
         };
         let nearest = || {
             // Days as the organizer's clock has them.

@@ -541,6 +541,11 @@ fn ends_single_dates_and_other_spellings_of_a_rule_say_nothing() {
         ("FREQ=WEEKLY;COUNT=10", "FREQ=WEEKLY;UNTIL=20270105T150000Z"),
         ("FREQ=WEEKLY", "FREQ=WEEKLY;INTERVAL=1;BYDAY=TU;WKST=SU"),
         ("FREQ=WEEKLY;BYDAY=TU,TH", "BYDAY=TH,TU;FREQ=WEEKLY"),
+        // Too dense to follow, so only its wording can tell.
+        (
+            "FREQ=MINUTELY;COUNT=3;BYMINUTE=0,30;BYHOUR=10,11",
+            "FREQ=MINUTELY;COUNT=3;BYMINUTE=30,0,0;BYHOUR=11,10",
+        ),
         ("FREQ=MONTHLY", "FREQ=MONTHLY;BYMONTHDAY=15"),
         ("FREQ=MONTHLY;BYDAY=3TU", "FREQ=MONTHLY;BYDAY=TU;BYSETPOS=3"),
         ("FREQ=YEARLY", "FREQ=YEARLY;BYMONTH=12;BYMONTHDAY=15"),
@@ -890,6 +895,36 @@ fn a_split_moved_far_is_compared_with_the_occurrence_it_replaces() {
             assert_eq!(from.local, was, "head first: {head_first}\n{tail}");
         }
     }
+}
+
+/// The old Series links to the new one: what it still has was not moved,
+/// even where the new one starts among it, or right at one of it.
+#[test]
+fn a_split_moved_before_kept_occurrences_is_compared_with_the_first_cut_one() {
+    for day in ["20261223", "20261229"] {
+        let mut f = with_old_series();
+        f.sync(&head());
+        f.sync_tail(&tail().replace("20270105", day));
+        let changes = f.tail_changes(&format!("{day}T100000"));
+        assert_eq!(
+            time(&changes[0]).unwrap().0,
+            "2027-01-05T16:00:00/2027-01-05T17:00:00",
+            "{day}"
+        );
+    }
+}
+
+/// An end of its own does not mean the old Series was shortened already.
+#[test]
+fn a_split_off_a_series_that_ends_anyway_is_compared_within_its_week() {
+    let mut f = fixture();
+    f.sync(&ruled("FREQ=WEEKLY;UNTIL=20270601T140000Z", NY));
+    f.end_sync();
+    f.sync_tail(&tail().replace("20270105T", "20270107T"));
+    assert_eq!(
+        time(&f.tail_changes("20270107T100000")[0]).unwrap().0,
+        "2027-01-05T16:00:00/2027-01-05T17:00:00"
+    );
 }
 
 #[test]
