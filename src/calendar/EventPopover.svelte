@@ -1284,7 +1284,7 @@
         </p>
       {/if}
       {#if shownTransparency === 'free'}
-        <p class="muted">Free: does not block your time</p>
+        <p class="repeat-note">Free: does not block your time</p>
       {/if}
       <p class="muted">{calendarName}</p>
       {#if detail && !calendarWritable}
