@@ -4119,7 +4119,7 @@
       <div
         class="grid"
         class:entries={view === 'entries'}
-        style="height:{24 * HOUR}px; --hour:{HOUR}px"
+        style="height:{24 * HOUR}px; --hour:{HOUR}px; --step:{(HOUR * SNAP) / 60}px"
         bind:this={grid}
         onpointerdown={onGridDown}
         onpointermove={onGridMove}
@@ -5069,11 +5069,21 @@
      * The prefixed property covers older WebKitGTK. */
     user-select: none;
     -webkit-user-select: none;
-    background: repeating-linear-gradient(
-      to bottom,
-      var(--line2) 0 1px,
-      transparent 1px var(--hour)
-    );
+    /* The ruler the gestures snap to (#549): the hour line on top, then the
+     * half hour, then the quarter hour, each fainter and drawn from the step
+     * the pointer and keyboard share. */
+    background:
+      repeating-linear-gradient(to bottom, var(--line2) 0 1px, transparent 1px var(--hour)),
+      repeating-linear-gradient(
+        to bottom,
+        var(--line) 0 1px,
+        transparent 1px calc(var(--step) * 2)
+      ),
+      repeating-linear-gradient(
+        to bottom,
+        color-mix(in srgb, var(--line) 55%, transparent) 0 1px,
+        transparent 1px var(--step)
+      );
   }
   .col {
     position: absolute;

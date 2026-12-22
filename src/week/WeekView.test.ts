@@ -2064,3 +2064,18 @@ test('a Calendar list given as a value is served as-is', async () => {
   render(WeekView, { zone: 'UTC' })
   expect(await screen.findByRole('button', { name: 'Work' })).toBeTruthy()
 })
+
+test('the grid draws the quarter-hour ruler the gestures snap to', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  // The app loads the theme tokens globally; a lone view render does not.
+  grid.style.setProperty('--line', 'rgb(0 0 0 / 0.06)')
+  grid.style.setProperty('--line2', 'rgb(0 0 0 / 0.1)')
+  // The computed background resolves the inline hour height and snap step:
+  // one repeating layer per tier, strongest first (#549).
+  const layers = getComputedStyle(grid).backgroundImage.split(/,\s*(?=repeating-linear-gradient\()/)
+  const periods = layers.map((layer) => Number(/([\d.]+)px\)$/.exec(layer)?.[1]))
+  expect(periods).toEqual([60, 30, 15])
+})
