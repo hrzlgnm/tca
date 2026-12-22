@@ -427,9 +427,9 @@
         <p>{warning}</p>
         <ul>
           {#each clashing as entry (entry.id)}
-            {@const from = wallAt(entry.start, zone).slice(11, 16)}
-            {@const to = wallAt(entry.end, zone).slice(11, 16)}
-            {@const day = absenceDateText(wallAt(entry.start, zone).slice(0, 10))}
+            {const from = $derived(wallAt(entry.start, zone).slice(11, 16))}
+            {const to = $derived(wallAt(entry.end, zone).slice(11, 16))}
+            {const day = $derived(absenceDateText(wallAt(entry.start, zone).slice(0, 10)))}
             <li>
               <span class="entry-text">
                 {day}, {from}–{to} · {[entry.project ?? entry.customer, entry.service]

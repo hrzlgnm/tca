@@ -93,8 +93,8 @@
 </script>
 
 {#snippet controls(calendar: CalendarView)}
-  {@const subscription = calendar.subscription}
-  {@const failure = pending.failure(calendar.id)}
+  {const subscription = $derived(calendar.subscription)}
+  {const failure = $derived(pending.failure(calendar.id))}
   {#if subscription?.lastError}
     <p class="error" role="alert">{subscription.lastError}</p>
   {/if}

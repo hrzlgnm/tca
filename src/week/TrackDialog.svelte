@@ -1297,7 +1297,7 @@
     {:else if pickers}
       <div class="chips">
         {#each steps as each, i (each)}
-          {@const name = names[each]}
+          {const name = $derived(names[each])}
           <button
             type="button"
             class="chip"
