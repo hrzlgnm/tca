@@ -37,6 +37,13 @@ pub const REPLY_NOT_STORED: &str = "reply-not-stored";
 /// The server refused this Reply (403, RFC 6638 §3.2.4.4): the Reply fails,
 /// but the Calendar's other changes are not reverted.
 pub const REPLY_REFUSED: &str = "reply-refused";
+/// The Event a Move takes along has become a Meeting on the server: moving
+/// it would cancel it for its attendees.
+pub const MEETING_CANNOT_MOVE: &str = "meeting-cannot-move";
+/// The server refused a change to a meeting the user organizes (403): the
+/// change is kept for the user to settle, and the Calendar's other changes
+/// are not reverted.
+pub const SCHEDULING_REFUSED: &str = "scheduling-refused";
 /// A Retry of an already stored answer reached no delivery attempt: the
 /// server reported a failure, ignored `SCHEDULE-FORCE-SEND` or wrote no
 /// status, so the Reply cannot be confirmed as resent.
@@ -208,12 +215,28 @@ pub fn queue_retitle(
     Ok(store.queue_change(target, kind, &payload)?)
 }
 
+/// Ties an attendee change to the Event `target` holds now, so a replay never
+/// invites anybody to a different one at the same href.
+fn tied_to_event(
+    store: &Store,
+    target: &Target,
+    mut changes: crate::ical::Changes,
+) -> Result<crate::ical::Changes, PendingError> {
+    if !changes.attendees.is_empty()
+        && let Some(row) = store.server_copy(target.calendar, &target.href)?
+    {
+        changes.event_uid = Some(EventResource::parse(&row.raw)?.uid().to_owned());
+    }
+    Ok(changes)
+}
+
 /// Queues the user's edit of an Event's own fields.
 pub fn queue_edit(
     store: &Store,
     target: &Target,
     changes: crate::ical::Changes,
 ) -> Result<ChangeId, PendingError> {
+    let changes = tied_to_event(store, target, changes)?;
     let intent = Intent::Edit(crate::ical::Edit::Update(changes));
     let (kind, payload) = intent.to_stored();
     Ok(store.queue_change(target, kind, &payload)?)
@@ -229,7 +252,7 @@ pub fn queue_override(
 ) -> Result<ChangeId, PendingError> {
     let intent = Intent::Edit(crate::ical::Edit::Occurrence {
         recurrence_id: recurrence_id.into(),
-        changes,
+        changes: tied_to_event(store, target, changes)?,
     });
     let (kind, payload) = intent.to_stored();
     Ok(store.queue_change(target, kind, &payload)?)
@@ -403,7 +426,9 @@ pub fn queue_split(
         uid: uid.into(),
         href: tail_href.into(),
         phase: crate::intent::SplitPhase::None,
-        changes,
+        changes: changes
+            .map(|changes| tied_to_event(store, target, changes))
+            .transpose()?,
     };
     let (kind, payload) = intent.to_stored();
     Ok(store.queue_local_row(target.calendar, tail_href, &tail, target, kind, &payload)?)

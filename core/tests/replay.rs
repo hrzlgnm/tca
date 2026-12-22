@@ -5329,3 +5329,526 @@ fn a_delete_of_a_meeting_whose_organizer_address_was_withdrawn_is_not_sent() {
         assert!(extra.try_recv().is_err(), "the DELETE went out");
     }
 }
+
+/// One scripted answer at `path`.
+fn answer(
+    method: &'static str,
+    path: &'static str,
+    status: &'static str,
+    body: &str,
+    etag: Option<&'static str>,
+) -> Exchange {
+    Exchange {
+        method,
+        path,
+        status,
+        body: Box::leak(body.into()),
+        headers: etag.map(|etag| ("ETag", etag)).into_iter().collect(),
+    }
+}
+
+/// A store holding `copy` at `/cal/a.ics` for a user known as
+/// me@example.com, in front of a server that answers `script` in order.
+struct Meeting {
+    _dir: tempfile::TempDir,
+    store: Mutex<Store>,
+    creds: Credentials,
+    cal: CalendarId,
+    requests: std::sync::mpsc::Receiver<Vec<String>>,
+    extra: std::sync::mpsc::Receiver<String>,
+    _guard: support::Handle,
+}
+
+impl Meeting {
+    fn new(copy: &str, script: Vec<Exchange>) -> Self {
+        let (base, requests, extra, _guard) = scripted(script);
+        let (_dir, store, creds, cal) = fake_store(&base);
+        lock(&store)
+            .set_account_user_addresses(creds.account, &["mailto:me@example.com".into()])
+            .unwrap();
+        lock(&store)
+            .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), copy.as_bytes())
+            .unwrap();
+        Self {
+            _dir,
+            store,
+            creds,
+            cal,
+            requests,
+            extra,
+            _guard,
+        }
+    }
+
+    fn target(&self) -> Target {
+        target(self.cal, "/cal/a.ics")
+    }
+
+    fn push(&self) -> tca_core::sync::PushReport {
+        Sync::new()
+            .push_pending(&self.store, &self.creds, now())
+            .unwrap()
+    }
+
+    /// The scripted requests, once all arrived and nothing beyond them did.
+    fn requests(&self) -> Vec<String> {
+        let seen = self
+            .requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(self.extra.try_recv().is_err(), "an unscripted request");
+        seen
+    }
+
+    fn only_state(&self) -> ChangeState {
+        let changes = lock(&self.store).pending_changes().unwrap();
+        assert_eq!(changes.len(), 1);
+        changes[0].state.clone()
+    }
+}
+
+fn guest(address: &str) -> tca_core::ical::AttendeeChange {
+    tca_core::ical::AttendeeChange::Add {
+        address: address.into(),
+        name: None,
+        role: tca_core::ical::AttendeeRole::Required,
+    }
+}
+
+#[test]
+fn an_organizers_attendee_change_stores_what_the_scheduling_server_made_of_it() {
+    // The server rewrites the body, reports a delivery failure and gives
+    // the PUT no ETag.
+    let rewritten = hosted().replace(
+        "END:VEVENT",
+        "ATTENDEE;PARTSTAT=NEEDS-ACTION;SCHEDULE-STATUS=5.1:mailto:new@example.org\r\nEND:VEVENT",
+    );
+    let meeting = Meeting::new(
+        &hosted(),
+        vec![
+            answer("GET", "/cal/a.ics", "200 OK", &hosted(), Some("\"1\"")),
+            answer("PUT", "/cal/a.ics", "204 No Content", "", None),
+            answer("GET", "/cal/a.ics", "200 OK", &rewritten, Some("\"2\"")),
+        ],
+    );
+    pending::queue_edit(
+        &lock(&meeting.store),
+        &meeting.target(),
+        Changes {
+            attendees: vec![guest("new@example.org")],
+            ..Changes::default()
+        },
+    )
+    .unwrap();
+    let report = meeting.push();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    let put = meeting.requests()[1].replace("\r\n ", "");
+    assert!(put.contains("mailto:new@example.org"), "{put}");
+    assert!(put.contains("SEQUENCE:1"), "{put}");
+
+    let detail = contract::get_occurrence(
+        &lock(&meeting.store),
+        &contract::OccurrenceId {
+            calendar_id: meeting.cal.raw(),
+            uid: "invite@tca".into(),
+            recurrence_id: None,
+        },
+        "UTC",
+    )
+    .unwrap();
+    let delivery: Vec<_> = detail.attendees.iter().map(|one| one.delivery).collect();
+    assert_eq!(
+        delivery,
+        [None, Some(tca_core::attendees::DeliveryState::Failed)]
+    );
+}
+
+/// What the server holds by the time an attendee change is sent decides
+/// whether it may still go out.
+#[test]
+fn an_attendee_change_never_reaches_another_event_or_organizer() {
+    let replaced = hosted().replace("UID:invite@tca", "UID:other@tca");
+    // Nobody is invited there yet, so it isn't a meeting of theirs.
+    let theirs: String = INVITATION
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("ATTENDEE"))
+        .collect();
+    let replaced_by_theirs = INVITATION.replace("UID:invite@tca", "UID:other@tca");
+    for (served, reason) in [
+        (replaced, pending::EVENT_GONE),
+        (replaced_by_theirs, pending::EVENT_GONE),
+        (theirs, pending::READ_ONLY),
+    ] {
+        let meeting = Meeting::new(
+            &hosted(),
+            vec![answer(
+                "GET",
+                "/cal/a.ics",
+                "200 OK",
+                &served,
+                Some("\"2\""),
+            )],
+        );
+        pending::queue_edit(
+            &lock(&meeting.store),
+            &meeting.target(),
+            Changes {
+                attendees: vec![guest("new@example.org")],
+                ..Changes::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(meeting.push().conflicts, 1, "{reason}");
+        meeting.requests();
+        assert_eq!(meeting.only_state(), ChangeState::Conflict(reason.into()));
+    }
+}
+
+#[test]
+fn a_split_that_invites_never_truncates_another_event_or_organizer() {
+    let series = hosted().replace("SUMMARY:", "RRULE:FREQ=DAILY;COUNT=5\r\nSUMMARY:");
+    let replaced = series.replace("UID:invite@tca", "UID:other@tca");
+    let theirs: String = series
+        .replace(
+            "ORGANIZER:mailto:me@example.com",
+            "ORGANIZER:mailto:boss@example.org",
+        )
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("ATTENDEE"))
+        .collect();
+    for (served, reason) in [
+        (replaced, pending::EVENT_GONE),
+        (theirs, pending::READ_ONLY),
+    ] {
+        let meeting = Meeting::new(
+            &series,
+            vec![answer(
+                "GET",
+                "/cal/a.ics",
+                "200 OK",
+                &served,
+                Some("\"2\""),
+            )],
+        );
+        pending::queue_split(
+            &mut lock(&meeting.store),
+            &meeting.target(),
+            "20261216T090000Z",
+            "tail@tca",
+            "/cal/tail.ics",
+            Some(Changes {
+                attendees: vec![guest("new@example.org")],
+                ..Changes::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(meeting.push().conflicts, 1, "{reason}");
+        meeting.requests();
+        assert_eq!(meeting.only_state(), ChangeState::Conflict(reason.into()));
+    }
+}
+
+#[test]
+fn an_invitation_names_its_organizer_even_if_the_server_lost_it() {
+    let bare: String = hosted()
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("ATTENDEE") && !line.starts_with("ORGANIZER"))
+        .collect();
+    let meeting = Meeting::new(
+        &hosted(),
+        vec![
+            answer("GET", "/cal/a.ics", "200 OK", &bare, Some("\"2\"")),
+            answer("PUT", "/cal/a.ics", "204 No Content", "", Some("\"3\"")),
+            answer("GET", "/cal/a.ics", "200 OK", &hosted(), Some("\"3\"")),
+        ],
+    );
+    let known = tca_core::attendees::AttendeeInput {
+        address: "guest@example.org".into(),
+        name: None,
+        role: tca_core::ical::AttendeeRole::Required,
+    };
+    let new = tca_core::attendees::AttendeeInput {
+        address: "new@example.org".into(),
+        ..known.clone()
+    };
+    contract::update_event(
+        &mut lock(&meeting.store),
+        &contract::OccurrenceId {
+            calendar_id: meeting.cal.raw(),
+            uid: "invite@tca".into(),
+            recurrence_id: None,
+        },
+        &contract::EventFields {
+            attendees: Some(tca_core::attendees::AttendeesEdit {
+                before: vec![known.clone()],
+                after: vec![known, new],
+            }),
+            ..contract::EventFields::default()
+        },
+        contract::Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    assert_eq!(meeting.push().conflicts, 0);
+    let put = meeting.requests()[1].replace("\r\n ", "");
+    assert!(put.contains("mailto:new@example.org"), "{put}");
+    assert!(put.contains("ORGANIZER:mailto:me@example.com"), "{put}");
+}
+
+#[test]
+fn a_reply_survives_the_organizers_update_and_writes_only_its_answer() {
+    let updated = INVITATION.replace("SUMMARY:", "SEQUENCE:7\r\nLOCATION:Moved here\r\nSUMMARY:");
+    let answered = updated.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED");
+    let meeting = Meeting::new(
+        INVITATION,
+        vec![
+            answer("GET", "/cal/a.ics", "200 OK", &updated, Some("\"2\"")),
+            answer("PUT", "/cal/a.ics", "204 No Content", "", None),
+            answer("GET", "/cal/a.ics", "200 OK", &answered, Some("\"3\"")),
+        ],
+    );
+    pending::queue_reply(
+        &lock(&meeting.store),
+        &meeting.target(),
+        "invite@tca",
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
+    let report = meeting.push();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    let put = &meeting.requests()[1];
+    let sent = put.split_once("\r\n\r\n").unwrap().1;
+    assert_eq!(sent.replace("\r\n ", ""), answered);
+}
+
+#[test]
+fn a_reply_to_a_cancelled_invitation_settles_silently() {
+    let cancelled = INVITATION.replace("SUMMARY:", "STATUS:CANCELLED\r\nSUMMARY:");
+    let meeting = Meeting::new(
+        INVITATION,
+        vec![answer(
+            "GET",
+            "/cal/a.ics",
+            "200 OK",
+            &cancelled,
+            Some("\"2\""),
+        )],
+    );
+    pending::queue_reply(
+        &lock(&meeting.store),
+        &meeting.target(),
+        "invite@tca",
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
+    let report = meeting.push();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    meeting.requests();
+    assert!(lock(&meeting.store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_delete_never_reaches_a_meeting_that_became_someone_elses() {
+    let theirs = hosted().replace(
+        "ORGANIZER:mailto:me@example.com",
+        "ORGANIZER:mailto:boss@example.org",
+    );
+    let meeting = Meeting::new(
+        &hosted(),
+        // The same ETag: only the ownership guard can stop this one.
+        vec![answer(
+            "GET",
+            "/cal/a.ics",
+            "200 OK",
+            &theirs,
+            Some("\"1\""),
+        )],
+    );
+    pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), false).unwrap();
+    assert_eq!(meeting.push().conflicts, 1);
+    meeting.requests();
+    assert_eq!(
+        meeting.only_state(),
+        ChangeState::Conflict(pending::READ_ONLY.into())
+    );
+}
+
+#[test]
+fn a_refused_meeting_change_is_kept_without_reverting_the_calendar() {
+    let meeting = Meeting::new(
+        FAKE_EVENT,
+        vec![
+            answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+            answer("PUT", "/cal/a.ics", "403 Forbidden", "", None),
+        ],
+    );
+    pending::queue_edit(
+        &lock(&meeting.store),
+        &meeting.target(),
+        Changes {
+            organizer: Some("mailto:me@example.com".into()),
+            attendees: vec![guest("new@example.org")],
+            ..Changes::default()
+        },
+    )
+    .unwrap();
+    let report = meeting.push();
+    assert_eq!((report.conflicts, report.reverted), (1, 0), "{report:?}");
+    meeting.requests();
+    assert_eq!(
+        meeting.only_state(),
+        ChangeState::Conflict(pending::SCHEDULING_REFUSED.into())
+    );
+    // The guest stays on the local copy.
+    let local = lock(&meeting.store)
+        .local_event(meeting.cal, "a@tca")
+        .unwrap()
+        .unwrap();
+    assert_eq!(local.event.people("").attendees.len(), 1);
+}
+
+#[test]
+fn a_refused_new_meeting_stays_and_can_be_discarded() {
+    let meeting = Meeting::new(
+        FAKE_EVENT,
+        vec![answer("PUT", "/cal/new.ics", "403 Forbidden", "", None)],
+    );
+    let raw = hosted().replace("invite@tca", "new@tca");
+    let change = pending::queue_create(
+        &mut lock(&meeting.store),
+        meeting.cal,
+        "/cal/new.ics",
+        raw.as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(meeting.push().conflicts, 1);
+    meeting.requests();
+    assert!(
+        lock(&meeting.store)
+            .local_event(meeting.cal, "new@tca")
+            .unwrap()
+            .is_some()
+    );
+    pending::discard_change(&mut lock(&meeting.store), change).unwrap();
+    assert!(
+        lock(&meeting.store)
+            .local_event(meeting.cal, "new@tca")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_refused_cancel_or_last_uninvite_reverts_nothing_else() {
+    for cancels in [true, false] {
+        let mut script = vec![answer(
+            "GET",
+            "/cal/a.ics",
+            "200 OK",
+            &hosted(),
+            Some("\"1\""),
+        )];
+        let method = if cancels { "DELETE" } else { "PUT" };
+        script.push(answer(method, "/cal/a.ics", "403 Forbidden", "", None));
+        let meeting = Meeting::new(&hosted(), script);
+        if cancels {
+            pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), false).unwrap();
+        } else {
+            pending::queue_edit(
+                &lock(&meeting.store),
+                &meeting.target(),
+                Changes {
+                    attendees: vec![tca_core::ical::AttendeeChange::Remove {
+                        address: "guest@example.org".into(),
+                    }],
+                    ..Changes::default()
+                },
+            )
+            .unwrap();
+        }
+        let report = meeting.push();
+        assert_eq!((report.conflicts, report.reverted), (1, 0), "{report:?}");
+        meeting.requests();
+        assert_eq!(
+            meeting.only_state(),
+            ChangeState::Conflict(pending::SCHEDULING_REFUSED.into())
+        );
+    }
+}
+
+#[test]
+fn a_move_of_an_event_that_became_a_meeting_is_a_discardable_conflict() {
+    let theirs = INVITATION.replace("invite@tca", "a@tca");
+    let mine = hosted().replace("invite@tca", "a@tca");
+    for (fresh, reason) in [
+        (mine, pending::MEETING_CANNOT_MOVE),
+        (theirs, pending::READ_ONLY),
+    ] {
+        // Nothing may be written: the script ends with the read.
+        let meeting = Meeting::new(
+            FAKE_EVENT,
+            vec![answer("GET", "/cal/a.ics", "200 OK", &fresh, Some("\"2\""))],
+        );
+        let other = lock(&meeting.store)
+            .add_calendar(meeting.creds.account, "/other/", "Other")
+            .unwrap();
+        pending::queue_move(
+            &mut lock(&meeting.store),
+            &meeting.target(),
+            other,
+            "/other/a.ics",
+            FAKE_EVENT.as_bytes(),
+            FAKE_EVENT.as_bytes(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(meeting.push().conflicts, 1);
+        meeting.requests();
+        assert_eq!(meeting.only_state(), ChangeState::Conflict(reason.into()));
+        let change = lock(&meeting.store).pending_changes().unwrap()[0].id;
+        pending::discard_change(&mut lock(&meeting.store), change).unwrap();
+        assert!(
+            lock(&meeting.store)
+                .local_event(meeting.cal, "a@tca")
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn an_answer_amended_while_the_cancellation_arrives_is_not_counted_as_sent() {
+    use std::{sync::Arc, thread};
+
+    let cancelled = INVITATION.replace("SUMMARY:", "STATUS:CANCELLED\r\nSUMMARY:");
+    let server = Http::serve([Route::new("GET", "/cal/a.ics", 200, cancelled)
+        .header("ETag", "\"2\"")
+        .held()]);
+    let (_dir, store, creds, cal) = fake_store(&server.url());
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), INVITATION.as_bytes())
+        .unwrap();
+    let reply = |store: &Mutex<Store>, answer: &str| {
+        pending::queue_reply(
+            &lock(store),
+            &target(cal, "/cal/a.ics"),
+            "invite@tca",
+            "mailto:me@example.com",
+            answer,
+        )
+        .unwrap()
+    };
+    reply(&store, "ACCEPTED");
+    let store = Arc::new(store);
+    let pushing = Arc::clone(&store);
+    let pusher = thread::spawn(move || Sync::new().push_pending(&pushing, &creds, now()));
+    server
+        .arrival_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let amended = reply(&store, "TENTATIVE");
+    server.release();
+    assert_eq!(pusher.join().unwrap().unwrap().pushed, 0);
+    assert_eq!(lock(&store).pending_changes().unwrap()[0].id, amended);
+}

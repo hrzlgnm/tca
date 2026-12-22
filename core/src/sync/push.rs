@@ -119,7 +119,10 @@ impl Sync {
         // Whether this push sent a write for the change: a 401 after one
         // (on its read-back, say) proves nothing about whether it landed.
         let wrote = Cell::new(false);
-        let outcome = match self.replay(store, creds, calendar, change, &wrote) {
+        let replayed = self
+            .replay(store, creds, calendar, change, &wrote)
+            .and_then(|outcome| keep_refused_meeting(store, calendar, change, outcome));
+        let outcome = match replayed {
             Ok(outcome) => self.settle(store, change, outcome, now, &wrote)?,
             Err(SyncError::Unauthorized) => {
                 let _ = lock(store).set_needs_login(creds.account, true);
@@ -435,14 +438,30 @@ impl Sync {
                 &fresh.raw,
                 None,
             )?;
+            let me = me_in(store, calendar)?;
+            // Another Event at this href is the replay's to refuse: whose it is
+            // says nothing about the one the user changed.
             if !intent.is_reply()
                 && !intent.only_reminders()
-                && event.organized_by_another(&me_in(store, calendar)?)
+                && !event.replaced_for(intent.changes())
+                && (event.organized_by_another(&me)
+                    || event.invites_for_another(intent.changes(), &me))
             {
                 return Ok(Outcome::at(
                     OutcomeKind::Conflict(pending::READ_ONLY.into()),
                     change.revision,
                 ));
+            }
+            // A cancelled Invitation needs no answer: the Reply drops
+            // silently, as a deleted one's does.
+            if intent.is_reply() && event.occurrence_cancelled(&change.target.recurrence_id) {
+                // Amended meanwhile: the newer answer gets its own push.
+                let kind = if lock(store).remove_change_at_revision(change.id, change.revision)? {
+                    OutcomeKind::Pushed
+                } else {
+                    OutcomeKind::Discarded
+                };
+                return Ok(Outcome::at(kind, change.revision));
             }
             // An edit that can't apply over the fresh copy must not PUT
             // that copy unchanged: it is the user's Conflict to settle.
@@ -846,19 +865,22 @@ impl Sync {
                                 revision,
                             ));
                         }
-                        Ok(fresh_event) if fresh_event.organized_by_another(&me) => {
-                            // The Event became another organizer's on
-                            // the server after queueing: like an ordinary
-                            // edit replay, leave it untouched.
+                        Ok(fresh_event) if fresh_event.organizer_with_attendees() => {
+                            // The Event became a Meeting on the server
+                            // after queueing. Another organizer's is not
+                            // the user's to change, and one of their own
+                            // can't move (ADR 0024): leave it untouched.
+                            let reason = if fresh_event.organized_by_another(&me) {
+                                pending::READ_ONLY
+                            } else {
+                                pending::MEETING_CANNOT_MOVE
+                            };
                             if phase == SplitPhase::Attempted
                                 && let Some(rev) = release(store, revision)?
                             {
                                 revision = rev;
                             }
-                            return Ok(Outcome::at(
-                                OutcomeKind::Conflict(pending::READ_ONLY.into()),
-                                revision,
-                            ));
+                            return Ok(Outcome::at(OutcomeKind::Conflict(reason.into()), revision));
                         }
                         Ok(mut fresh_event) => {
                             if let Some(changes) = move_changes
@@ -1585,13 +1607,21 @@ impl Sync {
             // A head that became another organizer's is not the user's to
             // truncate. One already truncated and confirmed is left alone:
             // only the saved tail, the user's own Series, is still to land.
-            let theirs = event.organized_by_another(&me_in(store, calendar)?);
+            let me = me_in(store, calendar)?;
+            let refusal = if event.replaced_for(split_changes.as_ref()) {
+                Some(pending::EVENT_GONE)
+            } else if event.organized_by_another(&me)
+                || event.invites_for_another(split_changes.as_ref(), &me)
+            {
+                Some(pending::READ_ONLY)
+            } else {
+                None
+            };
             let tail = event.split_tail(at, uid);
-            if theirs && (phase != SplitPhase::Confirmed || tail.is_ok()) {
-                return Ok(Outcome::at(
-                    OutcomeKind::Conflict(pending::READ_ONLY.into()),
-                    revision,
-                ));
+            if let Some(reason) = refusal
+                && (phase != SplitPhase::Confirmed || tail.is_ok())
+            {
+                return Ok(Outcome::at(OutcomeKind::Conflict(reason.into()), revision));
             }
             // Compose the tail from this fresh copy before truncating: once
             // the truncate lands, the cut Occurrence is gone to compose from.
@@ -2001,6 +2031,53 @@ fn classify(err: SyncError) -> Result<OutcomeKind, SyncError> {
 /// [`classify`], settled at the revision the failed push was working at.
 fn settle_failure(err: SyncError, revision: u32) -> Result<Outcome, SyncError> {
     Ok(Outcome::at(classify(err)?, revision))
+}
+
+/// A 403 on a write of a meeting the user organizes is the server's
+/// scheduling saying no (RFC 6638 §3.2.4), not the Calendar losing write
+/// access: the change stays as the user's Conflict instead of reverting
+/// everything queued there.
+fn keep_refused_meeting(
+    store: &Mutex<Store>,
+    calendar: &StoredCalendar,
+    change: &PendingChange,
+    outcome: Outcome,
+) -> Result<Outcome, SyncError> {
+    if !matches!(outcome.kind, OutcomeKind::ReadOnlyCalendar) {
+        return Ok(outcome);
+    }
+    let me = me_in(store, calendar)?;
+    let intent = Intent::from_stored(&change.kind, &change.intent);
+    // The server's copies as well as the local view: a delete hides the
+    // Event there, and an edit may have taken its last attendee away.
+    let hosted = {
+        let store = lock(store);
+        let mut copies = vec![store.server_copy(calendar.id, &change.target.href)?];
+        if let Some(Intent::Split { href, .. }) = &intent {
+            copies.push(store.server_copy(calendar.id, href)?);
+        }
+        store
+            .local_event_at(calendar.id, &change.target.href)?
+            .is_some_and(|local| local.event.organized_by_me(&me))
+            || copies.into_iter().flatten().any(|copy| {
+                EventResource::parse(&copy.raw).is_ok_and(|event| event.organized_by_me(&me))
+            })
+    };
+    if !hosted {
+        return Ok(outcome);
+    }
+    // The refusal proves nothing landed, so a Create can be discarded again.
+    if let Some(Intent::Create { uid, .. }) = intent {
+        let unclaimed = Intent::Create {
+            uid,
+            claimed: false,
+        };
+        lock(store).set_intent_checked(change.id, &unclaimed.to_stored().1)?;
+    }
+    Ok(Outcome::at(
+        OutcomeKind::Conflict(pending::SCHEDULING_REFUSED.into()),
+        outcome.revision,
+    ))
 }
 
 /// The addresses the user is known by in `calendar`'s Account; empty when
