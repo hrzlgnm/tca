@@ -5300,3 +5300,32 @@ fn a_confirmed_split_finishes_beside_a_head_that_changed_hands() {
         assert!(extra.try_recv().is_err(), "an unscripted request");
     }
 }
+
+#[test]
+fn a_delete_of_a_meeting_whose_organizer_address_was_withdrawn_is_not_sent() {
+    // The copy and its ETag never changed: only the Account's addresses did.
+    for addresses in [vec!["mailto:other@example.com".to_owned()], vec![]] {
+        let (base, _requests, extra, _guard) = scripted(vec![Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: Box::leak(hosted().into()),
+            headers: vec![("ETag", "\"1\"")],
+        }]);
+        let (_dir, store, creds, cal) = fake_store(&base);
+        lock(&store)
+            .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), hosted().as_bytes())
+            .unwrap();
+        pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"), false).unwrap();
+        lock(&store)
+            .set_account_user_addresses(creds.account, &addresses)
+            .unwrap();
+        let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+        assert_eq!((report.pushed, report.conflicts), (0, 1));
+        assert!(matches!(
+            &lock(&store).pending_changes().unwrap()[0].state,
+            ChangeState::Conflict(reason) if reason == pending::READ_ONLY
+        ));
+        assert!(extra.try_recv().is_err(), "the DELETE went out");
+    }
+}

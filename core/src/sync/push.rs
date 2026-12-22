@@ -1337,6 +1337,18 @@ impl Sync {
                     }
                 }
             }
+            // Any other delete must not reach a meeting that is by now
+            // another organizer's, unless it is an Invitation: deleting one
+            // whole is the user's choice.
+            if !invitation && let Ok(event) = EventResource::parse(&fresh.raw) {
+                let me = me_in(store, calendar)?;
+                if event.organized_by_another(&me) && (me.is_empty() || !event.is_invitation(&me)) {
+                    return Ok(Outcome::at(
+                        OutcomeKind::Conflict(pending::READ_ONLY.into()),
+                        change.revision,
+                    ));
+                }
+            }
             // Deletes never win silently: the ETag is re-checked here
             // because SOGo ignores If-Match on DELETE. An unchanged
             // delete is verified only when both validators are present
