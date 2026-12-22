@@ -523,10 +523,15 @@ fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
                 .iter()
                 .filter(|(who, _)| who.as_deref().is_some_and(|who| same_address(who, address)))
                 .collect();
-            let entries: Vec<&(Option<String>, Answer)> = if explicit.is_empty() {
+            let entries: Vec<&(Option<String>, Answer)> = if !explicit.is_empty() {
+                explicit
+            } else if asked.len() == 1 {
+                // One unnamed reply can only be about the one address asked.
                 found.iter().filter(|(who, _)| who.is_none()).collect()
             } else {
-                explicit
+                // Several were asked and the reply named none of them:
+                // guessing would put one attendee's busy time on another.
+                vec![]
             };
             let answered = !entries.is_empty();
             let mut busy = vec![];
@@ -804,6 +809,30 @@ mod tests {
         let answers = read_answer(body, &asked(&["one@example.org"]));
         assert!(answers[0].busy.is_empty());
         assert_eq!(answers[0].unknown, None);
+    }
+
+    #[test]
+    fn an_unnamed_reply_is_not_copied_to_every_attendee() {
+        let body = "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VFREEBUSY\r\n\
+                    FREEBUSY:20261214T100000Z/20261214T110000Z\r\n\
+                    END:VFREEBUSY\r\nEND:VCALENDAR\r\n";
+        let answers = read_answer(body, &asked(&["one@example.org", "two@example.org"]));
+        for answer in &answers {
+            assert!(answer.busy.is_empty(), "{answer:?}");
+            assert_eq!(
+                answer.unknown.as_deref(),
+                Some("the server gave no answer for this attendee")
+            );
+        }
+        // With one address asked, the unnamed reply is plainly its own.
+        let answers = read_answer(body, &asked(&["one@example.org"]));
+        assert_eq!(
+            answers[0].busy,
+            vec![(
+                ical_utc("20261214T100000Z").unwrap(),
+                ical_utc("20261214T110000Z").unwrap()
+            )]
+        );
     }
 
     #[test]

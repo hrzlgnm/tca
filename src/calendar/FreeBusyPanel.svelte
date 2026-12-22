@@ -69,21 +69,28 @@
     exclude ? `${exclude.calendarId}/${exclude.uid}/${exclude.recurrenceId}` : '',
   )
 
+  // Only the newest request may land: a slow earlier one must not
+  // overwrite a newer range or attendee list.
+  let request = 0
   async function load() {
+    const mine = ++request
     loading = true
     failure = ''
     try {
-      view = await commands.getFreeBusy(calendarId, attendees, from, to, zone, exclude)
+      const answer = await commands.getFreeBusy(calendarId, attendees, from, to, zone, exclude)
+      if (mine !== request) return
+      view = answer
     } catch (err) {
+      if (mine !== request) return
       view = null
       failure = apiError(err).message
     } finally {
-      loading = false
+      if (mine === request) loading = false
     }
   }
 
   $effect(() => {
-    const key = `${calendarId}|${from}|${attendeesKey}|${excludeKey}`
+    const key = `${calendarId}|${from}|${zone}|${attendeesKey}|${excludeKey}`
     if (key === searchedFor) return
     searchedFor = key
     void load()
@@ -171,18 +178,18 @@
   const isFree = (at: number) =>
     !blocking.some(([busyFrom, busyTo]) => at < busyTo && busyFrom < at + duration)
 
-  let searched = $state('')
+  let announced = $state('')
   function search(direction: 1 | -1) {
     const step = 15
     const last = rangeEnd - duration
     for (let at = slot + direction * step; at >= rangeStart && at <= last; at += direction * step) {
       if (isFree(at)) {
         slot = at
-        searched = ''
+        announced = `Free time: ${clockOf(at)}–${clockOf(at + duration)}`
         return
       }
     }
-    searched = `No free time ${direction > 0 ? 'after' : 'before'} this in the next week`
+    announced = `No free time ${direction > 0 ? 'after' : 'before'} this in the loaded week`
   }
 
   const resize = (by: number) => {
@@ -193,18 +200,23 @@
   const unknown = $derived(rows.filter((row) => row.unknown))
   const days = $derived(Array.from({ length: 7 }, (_, i) => addDays(day, i)))
 
-  /** The slot as the button names it: the time alone on the planned day,
-   * the date too when the search moved it. */
-  const slotLabel = $derived.by(() => {
-    const clock = (at: number) => {
-      const text = wallOf(at)
-      return text.slice(0, 10) === day ? text.slice(11) : text.slice(5).replace('T', ' ')
-    }
-    return `${clock(slot)}–${clock(slot + duration)}`
+  /** A moment as the timeline words it: the time alone on the planned day,
+   * the date too when it is another. */
+  const clockOf = (at: number) => {
+    const text = wallOf(at)
+    return text.slice(0, 10) === day ? text.slice(11) : text.slice(5).replace('T', ' ')
+  }
+  const slotLabel = $derived(`${clockOf(slot)}–${clockOf(slot + duration)}`)
+
+  // Opened from the palette, the finder is the starting field: take the
+  // keyboard into it.
+  let section = $state<HTMLElement>()
+  $effect(() => {
+    section?.focus()
   })
 </script>
 
-<section class="finder" aria-label="Find a time">
+<section class="finder" aria-label="Find a time" bind:this={section} tabindex="-1">
   <div class="head">
     <h3>Find a time</h3>
     <button type="button" class="pill" aria-label="Close find a time" onclick={onclose}>×</button>
@@ -229,7 +241,9 @@
           role="group"
           aria-label={rowText(row)}
         >
-          <span class="who">{row.label}{row.required ? '' : ' (optional)'}</span>
+          <span class="who" title={`${row.label} (${row.detail})`}>
+            {row.label}{row.required ? '' : ' (optional)'}
+          </span>
           <span class="track">
             {#if row.unknown}
               <span class="question" aria-hidden="true">?</span>
@@ -260,8 +274,8 @@
         Use {slotLabel}
       </button>
     </div>
-    {#if searched}
-      <p class="note">{searched}</p>
+    {#if announced}
+      <p class="note" role="status">{announced}</p>
     {/if}
     {#if unknown.length}
       <p class="note">
@@ -280,6 +294,11 @@
     border-top: 1px solid var(--line);
     margin-top: 0.5rem;
     padding-top: 0.5rem;
+  }
+  .finder:focus-visible {
+    border-radius: 4px;
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .head {
     align-items: center;
@@ -319,7 +338,7 @@
     white-space: nowrap;
   }
   .track {
-    background: var(--bg-soft, transparent);
+    background: var(--surface);
     border: 1px solid var(--line);
     border-radius: 3px;
     flex: 1;

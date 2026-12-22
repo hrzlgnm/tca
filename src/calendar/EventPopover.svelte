@@ -228,6 +228,12 @@
     attendeeInput = ''
     return true
   }
+  /** Closes the finder and puts the keyboard back where it opened from. */
+  function closeFinder() {
+    finding = false
+    attendeeInputElement?.focus()
+  }
+
   /** Switches an attendee between required and optional, keeping their
    * name and the rest of the list as it is. */
   function toggleAttendeeRole(address: string) {
@@ -1800,13 +1806,13 @@
               start="{day}T{from}"
               end={endWall}
               {zone}
-              onclose={() => (finding = false)}
+              onclose={closeFinder}
               ontake={(nextStart, nextEnd) => {
                 day = nextStart.slice(0, 10)
                 from = nextStart.slice(11)
                 toDay = nextEnd.slice(0, 10)
                 to = nextEnd.slice(11)
-                finding = false
+                closeFinder()
               }}
             />
           {/if}
@@ -2026,10 +2032,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
-  }
-  .pill:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
   }
   .catlist {
     display: flex;
