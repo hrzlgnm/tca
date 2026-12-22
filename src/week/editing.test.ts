@@ -4669,7 +4669,10 @@ test('the organizer sees every answer and delivery, and can retry a failed one',
     'listitem',
   )
   expect(ann.textContent).toContain('Ann <ann@example.com>')
-  expect(ann.textContent).toContain('optional, accepted, delivered')
+  // The role is shown once, by the control that edits it, not also in the
+  // server summary.
+  expect(ann.textContent).toContain('accepted, delivered')
+  expect(ann.textContent?.match(/optional/g)).toHaveLength(1)
   expect(within(ann).queryByRole('button', { name: /Retry the Invitation/ })).toBeNull()
   expect(bob.textContent).toContain('no answer yet, not delivered')
   await fireEvent.click(

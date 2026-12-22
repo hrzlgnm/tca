@@ -81,6 +81,7 @@
   import { spellcheck } from '../spell/spellcheck'
   import type { ApiError, AttendeeInput, ErrorField } from '../contract'
   import {
+    attendeeStateSummary,
     attendeeSummary,
     inputsOf,
     parseAttendee,
@@ -232,7 +233,6 @@
         : one,
     )
     attendeesTouched = true
-    attendeeInputElement?.focus()
   }
 
   function removeAttendee(address: string) {
@@ -1732,7 +1732,7 @@
                     <span class="answer">{ROLE_LABEL[attendee.role]}</span>
                   {/if}
                   {#if state}
-                    <span class="answer">{attendeeSummary(state)}</span>
+                    <span class="answer">{attendeeStateSummary(state)}</span>
                   {/if}
                   {#if state?.delivery === 'failed' && onresend && !occurrence?.cancelled}
                     <button
