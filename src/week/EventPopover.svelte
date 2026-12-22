@@ -1240,7 +1240,7 @@
           {/if}
         </div>
       {/if}
-      <p class="muted">
+      <p>
         {occurrence?.calendarDisabled
           ? 'Its Calendar is disabled.'
           : occurrence?.calendarReadOnly
