@@ -75,7 +75,7 @@
       role="option"
       tabindex="-1"
       aria-selected={i === chosen}
-      class:chosen={i === chosen}
+      class={{ chosen: i === chosen }}
       onmouseenter={() => (chosen = i)}
       onclick={() => pick(i)}
       onkeydown={() => {}}

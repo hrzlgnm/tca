@@ -183,8 +183,7 @@
         role="option"
         aria-selected={i === chosen}
         aria-disabled={command.disabled || undefined}
-        class:chosen={i === chosen}
-        class:disabled={command.disabled}
+        class={{ chosen: i === chosen, disabled: command.disabled }}
         onmouseenter={() => (chosen = i)}
         onclick={(event) => {
           event.stopPropagation()
