@@ -59,6 +59,7 @@ export function anOccurrence(overrides: Partial<OccurrenceView> = {}): Occurrenc
     description: null,
     categories: [],
     class: 'public',
+    transparency: 'busy',
     allDay: false,
     start: zoned('2026-12-14T09:00:00Z'),
     end: zoned('2026-12-14T10:00:00Z'),

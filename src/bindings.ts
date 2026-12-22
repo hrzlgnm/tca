@@ -621,6 +621,8 @@ export type EventFields = {
 	categories?: string[] | null,
 	/**  The Event's CLASS; `null` leaves it as it is. */
 	class?: EventClass | null,
+	/**  Whether the Event blocks the user's time; `null` leaves it as it is. */
+	transparency?: EventTransparency | null,
 	start?: TimeEdit | null,
 	end?: TimeEdit | null,
 	reminders?: number[] | null,
@@ -635,6 +637,14 @@ export type EventFields = {
 	/**  Who to invite and who no longer; absent leaves the list as it is. */
 	attendees?: AttendeesEdit | null,
 };
+
+/**
+ *  Whether an Event blocks the user's time, as the iCalendar `TRANSP`
+ *  property states it. An absent property is [`Busy`](Self::Busy); a value
+ *  tca does not know is Busy too, the standard's default (RFC 5545
+ *  §3.8.2.7).
+ */
+export type EventTransparency = "busy" | "free";
 
 export type Form = {
 	address: string,
@@ -736,6 +746,11 @@ export type NewEvent = {
 	categories?: string[] | null,
 	/**  The Event's CLASS; absent writes none (it reads as Public). */
 	class?: EventClass | null,
+	/**
+	 *  Whether the Event blocks the user's time; absent is busy, and
+	 *  written without a TRANSP line.
+	 */
+	transparency?: EventTransparency | null,
 	allDay?: boolean,
 	/**  Wall clock `YYYY-MM-DDTHH:MM`, or DATE `YYYY-MM-DD` when all_day. */
 	start: TimeEdit,
@@ -817,6 +832,11 @@ export type OccurrenceView = {
 	categories: string[],
 	/**  Its effective CLASS: its own, else the Series', else Public. */
 	class: EventClass,
+	/**
+	 *  Whether it blocks the user's time: its own TRANSP, else the
+	 *  Series', else Busy.
+	 */
+	transparency: EventTransparency,
 	allDay: boolean,
 	start: Moment,
 	end: Moment,

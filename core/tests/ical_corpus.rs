@@ -14,8 +14,8 @@ use std::{fs, path::PathBuf};
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use tca_core::ical::{
     AttendeeChange, AttendeeRole, Changes, Edit, EditError, EffectiveWeekdays, EventResource,
-    Occurrence, Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceFrequency, RecurrenceKind,
-    Reminder, When,
+    EventTransparency, Occurrence, Recurrence, RecurrenceChange, RecurrenceEnd,
+    RecurrenceFrequency, RecurrenceKind, Reminder, When,
 };
 
 /// Asserts `event` serializes canonically: parsing its bytes yields them
@@ -3005,6 +3005,51 @@ fn an_attendee_edit_that_already_stands_changes_nothing() {
 }
 
 #[test]
+fn a_busy_free_edit_writes_transp_and_reaches_only_mirroring_overrides() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//inline//EN\r\n\
+BEGIN:VEVENT\r\nUID:lunch@tca.test\r\nDTSTAMP:20270101T000000Z\r\n\
+DTSTART:20270104T120000Z\r\nDTEND:20270104T130000Z\r\n\
+RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Lunch\r\nTRANSP:TRANSPARENT\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:lunch@tca.test\r\nDTSTAMP:20270101T000000Z\r\n\
+RECURRENCE-ID:20270105T120000Z\r\nDTSTART:20270105T120000Z\r\n\
+DTEND:20270105T130000Z\r\nSUMMARY:Lunch\r\nTRANSP:TRANSPARENT\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:lunch@tca.test\r\nDTSTAMP:20270101T000000Z\r\n\
+RECURRENCE-ID:20270106T120000Z\r\nDTSTART:20270106T120000Z\r\n\
+DTEND:20270106T130000Z\r\nSUMMARY:Lunch\r\nTRANSP:OPAQUE\r\nEND:VEVENT\r\n\
+END:VCALENDAR\r\n";
+    let (removed, added) = edited(
+        raw,
+        &Edit::Update(Changes {
+            transparency: Some(EventTransparency::Busy),
+            ..Changes::default()
+        }),
+    );
+    // The Primary and the Override that mirrored it turn busy; the
+    // Override that had its own busy value is left byte for byte.
+    assert_eq!(removed, ["TRANSP:TRANSPARENT", "TRANSP:TRANSPARENT"]);
+    assert_eq!(added, ["TRANSP:OPAQUE", "TRANSP:OPAQUE"]);
+
+    let mut event = EventResource::parse(raw).unwrap();
+    event
+        .try_apply(&Edit::Update(Changes {
+            transparency: Some(EventTransparency::Free),
+            ..Changes::default()
+        }))
+        .unwrap();
+    assert_eq!(event.transparency(""), EventTransparency::Free);
+    assert_eq!(
+        event.transparency("20270105T120000Z"),
+        EventTransparency::Free
+    );
+    // OPAQUE reads busy now that the Series is free: the Override's own
+    // choice stands.
+    assert_eq!(
+        event.transparency("20270106T120000Z"),
+        EventTransparency::Busy
+    );
+}
+
+#[test]
 fn only_an_organizer_update_moves_the_sequence() {
     let update = |changes| Edit::Update(changes);
     let sequence = |edit: &Edit| {
@@ -3026,6 +3071,11 @@ fn only_an_organizer_update_moves_the_sequence() {
         location: Some("Here".into()),
         reminders: Some(vec![10]),
         categories: Some(vec!["Work".into()]),
+        ..Changes::default()
+    })));
+    // The user's own busy/free mark is no update of the meeting either.
+    assert!(!sequence(&update(Changes {
+        transparency: Some(EventTransparency::Free),
         ..Changes::default()
     })));
     // The user's own marks, and an answer.
