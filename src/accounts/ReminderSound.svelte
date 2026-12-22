@@ -1,0 +1,82 @@
+<script lang="ts">
+  // Reminder sounds (#554): whether Reminder notifications ask the desktop
+  // for a sound. A local preference of this installation, never Calendar
+  // data; the notification server owns playback and theming.
+  import { onMount } from 'svelte'
+  import { commands } from '../contract'
+  import { createPending } from './pending.svelte'
+
+  let { working = $bindable(false) }: { working?: boolean } = $props()
+
+  // What the store last confirmed, and what the switch shows: the two
+  // differ only while an optimistic flip is in flight.
+  let stored = $state(true)
+  let enabled = $state(true)
+  // Whether the stored value has been read: before that, a flip has nothing
+  // to save against.
+  let ready = $state(false)
+  const pending = createPending()
+  $effect(() => {
+    working = pending.working
+  })
+
+  onMount(() => {
+    void pending
+      .run(async () => {
+        stored = await commands.getReminderSound()
+      })
+      .then(() => {
+        // After the read settles, so it never overwrites a flip made while
+        // it ran. A failed read keeps the switch locked (with the error
+        // shown): saving would act on a value nobody knows.
+        if (pending.error) return
+        enabled = stored
+        ready = true
+      })
+  })
+
+  function toggle(): void {
+    // A read or save still in flight owns the switch: show what will be
+    // stored instead of queueing a flip it would not settle.
+    if (!ready || pending.busy) {
+      enabled = stored
+      return
+    }
+    const wanted = enabled
+    void pending.run(async () => {
+      try {
+        await commands.setReminderSound(wanted)
+        stored = wanted
+      } catch (err) {
+        // The switch never lies about what will happen: a refused save
+        // shows the stored value again, and the error below says why.
+        enabled = stored
+        throw err
+      }
+      pending.notice = wanted ? 'Reminder sounds are on.' : 'Reminder sounds are off.'
+    })
+  }
+</script>
+
+<section class="reminder-sound" aria-labelledby="reminder-sound-title">
+  <h2 id="reminder-sound-title">Reminders</h2>
+  <label class="row">
+    <input
+      type="checkbox"
+      bind:checked={enabled}
+      aria-disabled={!ready || pending.busy}
+      onchange={toggle}
+    />
+    Play a sound for Reminders
+  </label>
+  <p class="meta">
+    Reminders ask the desktop for its alarm sound; the desktop's notification settings decide
+    whether and how it plays.
+  </p>
+  {#if pending.error}
+    <p class="error" role="alert">{pending.error.message}</p>
+  {/if}
+  {#if pending.notice}
+    <p role="status">{pending.notice}</p>
+  {/if}
+</section>

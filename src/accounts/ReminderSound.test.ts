@@ -1,0 +1,60 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+import { fireEvent, render, screen } from '@testing-library/svelte'
+import { expect, test, vi } from 'vitest'
+import ReminderSound from './ReminderSound.svelte'
+import { useFakeCore } from './testing'
+
+const { serve } = useFakeCore()
+
+const toggle = () =>
+  screen.getByRole('checkbox', { name: /play a sound for reminders/i }) as HTMLInputElement
+
+test('the switch reflects the stored value', async () => {
+  serve({ get_reminder_sound: false })
+  render(ReminderSound)
+  await vi.waitFor(() => expect(toggle().checked).toBe(false))
+})
+
+test('a click saves the new value and announces it', async () => {
+  // Start muted, so the wait below can only pass once the stored value was
+  // read: the default switch is already on.
+  const calls = serve({ get_reminder_sound: false, set_reminder_sound: null })
+  render(ReminderSound)
+  await vi.waitFor(() => expect(toggle().checked).toBe(false))
+
+  await fireEvent.click(toggle())
+  await vi.waitFor(() => expect(calls).toContainEqual(['set_reminder_sound', { enabled: true }]))
+  expect(toggle().checked).toBe(true)
+  expect(await screen.findByRole('status')).toHaveProperty('textContent', 'Reminder sounds are on.')
+})
+
+test('a failed read shows the error and keeps the switch from saving blindly', async () => {
+  const calls = serve({
+    get_reminder_sound: () => {
+      throw { kind: 'store', message: 'the store is busy', tried: [] }
+    },
+  })
+  render(ReminderSound)
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'the store is busy')
+  expect(toggle().getAttribute('aria-disabled')).toBe('true')
+
+  await fireEvent.click(toggle())
+  expect(calls.some(([cmd]) => cmd === 'set_reminder_sound')).toBe(false)
+})
+
+test('a rejected save puts the stored value back and shows the error', async () => {
+  serve({
+    get_reminder_sound: false,
+    set_reminder_sound: () => {
+      throw { kind: 'store', message: 'the store is busy', tried: [] }
+    },
+  })
+  render(ReminderSound)
+  await vi.waitFor(() => expect(toggle().checked).toBe(false))
+
+  await fireEvent.click(toggle())
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'the store is busy')
+  expect(toggle().checked).toBe(false)
+})

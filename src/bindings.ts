@@ -137,6 +137,13 @@ export const commands = {
 	 */
 	bookAbsence: (booking: AbsenceBooking, options?: InvokeOptions) => __TAURI_INVOKE<AbsenceView>("book_absence", { booking }, options),
 	getDueReminders: (fromInstant: string, toInstant: string, zoneName: string, options?: InvokeOptions) => __TAURI_INVOKE<ReminderView[]>("get_due_reminders", { fromInstant, toInstant, zoneName }, options),
+	/** Whether Reminder notifications ask the desktop for a sound. */
+	getReminderSound: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("get_reminder_sound", undefined, options),
+	/**
+	 * Turns Reminder sounds on or off: a local preference of this installation,
+	 * never written to a Calendar server.
+	 */
+	setReminderSound: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_reminder_sound", { enabled }, options),
 	startupRemindersReady: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("startup_reminders_ready", undefined, options),
 	snoozeReminder: (calendarId: number, uid: string, recurrenceId: string | null, triggerAt: string, startAt: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("snooze_reminder", { calendarId, uid, recurrenceId, triggerAt, startAt }, options),
 	/**

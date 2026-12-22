@@ -159,6 +159,25 @@ fn format_instant(timestamp: Timestamp) -> String {
     timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+/// The freedesktop sound a Reminder notification asks for, or nothing when
+/// the user muted it. The notification server owns playback and theming.
+fn sound_name(enabled: bool) -> Option<&'static str> {
+    enabled.then_some("alarm-clock-elapsed")
+}
+
+/// Whether this tick's notifications should sound, read once: a failed read
+/// is logged and sounds, the default, rather than silently muting every
+/// Reminder.
+fn sound_enabled(store: &Mutex<Store>) -> bool {
+    match contract::get_reminder_sound(&lock(store)) {
+        Ok(enabled) => enabled,
+        Err(err) => {
+            eprintln!("tca: could not read the Reminder sound preference: {err}");
+            true
+        }
+    }
+}
+
 /// Shows one planned notification and reports its outcome back: on success
 /// its settled Reminders stay and can act; on failure the core undoes them so
 /// they are retried once.
@@ -168,6 +187,7 @@ fn show(
     planner: &mut Planner,
     store: &Mutex<Store>,
     notification: &Notification,
+    sound: Option<&'static str>,
 ) {
     let id = notification.id;
     if notification.summary {
@@ -183,6 +203,9 @@ fn show(
         .title(notification.title.clone());
     if !notification.body.is_empty() {
         builder = builder.body(notification.body.clone());
+    }
+    if let Some(name) = sound {
+        builder = builder.sound(name);
     }
     // A summary's own tap opens the list; only a single Reminder has the
     // Snooze, Dismiss and meeting actions.
@@ -220,9 +243,10 @@ fn tick(
     let zone = display_zone();
     let plan = match accounts.store.as_ref() {
         Ok(store) => {
+            let sound = sound_name(sound_enabled(store));
             let plan = planner.plan(Some(store), now, &zone);
             for notification in &plan.notifications {
-                show(app, runtime, planner, store, notification);
+                show(app, runtime, planner, store, notification, sound);
             }
             plan
         }
@@ -430,6 +454,24 @@ pub fn get_due_reminders(
     contract::get_due_reminders(&store, &from_instant, &to_instant, &zone_name)
 }
 
+/// Whether Reminder notifications ask the desktop for a sound.
+#[tauri::command]
+pub fn get_reminder_sound(accounts: State<'_, Arc<Accounts>>) -> Result<bool, ApiError> {
+    let store = accounts.store()?;
+    contract::get_reminder_sound(&lock(store))
+}
+
+/// Turns Reminder sounds on or off: a local preference of this installation,
+/// never written to a Calendar server.
+#[tauri::command]
+pub fn set_reminder_sound(
+    accounts: State<'_, Arc<Accounts>>,
+    enabled: bool,
+) -> Result<(), ApiError> {
+    let store = accounts.store()?;
+    contract::set_reminder_sound(&lock(store), enabled)
+}
+
 /// The Reminders a tapped summary notification covered, to list; none
 /// once it is no longer kept.
 #[tauri::command]
@@ -580,6 +622,12 @@ mod tests {
         // One-way: later ticks never reset it, so the event fires only once.
         runtime.mark_ready();
         assert!(runtime.is_ready());
+    }
+
+    #[test]
+    fn a_reminder_asks_for_the_xdg_alarm_sound_unless_muted() {
+        assert_eq!(sound_name(true), Some("alarm-clock-elapsed"));
+        assert_eq!(sound_name(false), None);
     }
 
     #[test]

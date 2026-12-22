@@ -132,6 +132,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::time_tracker::delete_time_entry,
             crate::time_tracker::book_absence,
             crate::reminders::get_due_reminders,
+            crate::reminders::get_reminder_sound,
+            crate::reminders::set_reminder_sound,
             crate::reminders::startup_reminders_ready,
             crate::reminders::snooze_reminder,
             crate::reminders::summary_reminders,

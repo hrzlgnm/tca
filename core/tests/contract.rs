@@ -2151,6 +2151,19 @@ fn removing_the_default_calendar_clears_it() {
 }
 
 #[test]
+fn reminder_sound_is_a_local_preference_on_by_default() {
+    let f = fixture();
+    assert!(contract::get_reminder_sound(&f.store).unwrap());
+    contract::set_reminder_sound(&f.store, false).unwrap();
+    assert!(!contract::get_reminder_sound(&f.store).unwrap());
+    // Setting the same value twice is harmless.
+    contract::set_reminder_sound(&f.store, false).unwrap();
+    assert!(!contract::get_reminder_sound(&f.store).unwrap());
+    contract::set_reminder_sound(&f.store, true).unwrap();
+    assert!(contract::get_reminder_sound(&f.store).unwrap());
+}
+
+#[test]
 fn a_disabled_calendar_refuses_edits_and_reports_its_events_read_only() {
     let mut f = fixture();
     let occ = id(f.cal, "standup@tca", None);

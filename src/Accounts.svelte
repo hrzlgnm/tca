@@ -10,6 +10,7 @@
   import AccountRow from './accounts/AccountRow.svelte'
   import AccountSetup from './accounts/AccountSetup.svelte'
   import Categories from './accounts/Categories.svelte'
+  import ReminderSound from './accounts/ReminderSound.svelte'
   import Subscriptions from './accounts/Subscriptions.svelte'
   import { createAccountAccess } from './accounts/access.svelte'
   import { createCalendars } from './accounts/calendars.svelte'
@@ -45,13 +46,15 @@
   let categoriesWorking = $state(false)
   // Subscriptions run their own work, which counts like an account operation.
   let subscriptionsWorking = $state(false)
+  let reminderSoundWorking = $state(false)
   $effect(() => {
     working =
       access.pending.working ||
       calendars.pending.working ||
       subscriptionsWorking ||
       categoriesWorking ||
-      knownWordsWorking
+      knownWordsWorking ||
+      reminderSoundWorking
   })
   const calendars = createCalendars(() => refresh())
   const access = createAccountAccess(() => refresh())
@@ -150,6 +153,8 @@
   />
 
   <KnownWords bind:working={knownWordsWorking} />
+
+  <ReminderSound bind:working={reminderSoundWorking} />
 
   <AccountSetup {access} />
 </section>

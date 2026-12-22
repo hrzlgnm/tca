@@ -170,6 +170,7 @@ const defaults = (): FakeOverrides => ({
   get_range: { occurrences: [], timeEntries: [], absences: [] },
   sync_activity: { ...idleSyncActivity, calendarIds: [] },
   get_autostart: false,
+  get_reminder_sound: true,
   get_category_colors: [],
   list_known_categories: [],
   sync_outcomes: [],

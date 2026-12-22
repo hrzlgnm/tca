@@ -187,6 +187,19 @@ pub fn set_calendar_default(store: &Store, calendar_id: i64) -> Result<(), ApiEr
     Ok(())
 }
 
+/// Whether Reminder notifications should ask the desktop for a sound
+/// (#554): on unless the user turned it off.
+pub fn get_reminder_sound(store: &Store) -> Result<bool, ApiError> {
+    Ok(store.reminder_sound()?)
+}
+
+/// Turns the sound Reminder notifications ask for on or off (#554): a local
+/// preference of this installation, never written to a server.
+pub fn set_reminder_sound(store: &Store, enabled: bool) -> Result<(), ApiError> {
+    store.set_reminder_sound(enabled)?;
+    Ok(())
+}
+
 /// Refuses a preference that only matters for new Events on a
 /// Subscription's Calendar, where no Event can ever be created.
 fn no_subscription(calendar: &StoredCalendar, what: &str) -> Result<(), ApiError> {
