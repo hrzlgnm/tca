@@ -1861,19 +1861,20 @@ test('a failed Time entry deletion brings it back from Clockodo (#221)', async (
   expect(await screen.findByRole('button', { name: /Mockups/ })).toBeTruthy()
 })
 
-test('a Time entry being deleted still covers its span for new work (#241 review)', async () => {
-  let releaseDelete!: () => void
+test('an entry being deleted still counts as overlapping until Clockodo confirms (#241 review)', async () => {
   serve({
     tracker: ada,
     occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
-    entries: [
-      // Covers the Event; a sibling keeps Monday's lane drawn while it
-      // is deleted.
-      { ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' },
-      { ...mockups, id: 2, start: '2026-12-14T12:00:00Z', end: '2026-12-14T13:00:00Z' },
-    ],
+    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
     pickers: entryPickers,
-    deleteGate: new Promise<void>((resolve) => (releaseDelete = resolve)),
+    suggestion: {
+      choice: { customerId: 1, projectId: null, subprojectId: null, serviceId: 5, billable: true },
+      customer: 'Acme',
+      project: null,
+      subproject: null,
+      service: 'Meetings',
+    },
+    deleteGate: new Promise<void>(() => {}),
   })
   render(WeekView, { zone: 'UTC' })
 
@@ -1881,17 +1882,15 @@ test('a Time entry being deleted still covers its span for new work (#241 review
     await screen.findByRole('button', { name: /Acme · Website, Design, 10:00/ }),
   )
   await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
-
-  // The entry is hidden from the lane, but a pending deletion is no
-  // confirmed absence: no "not tracked" span is offered over the Event
-  // while Clockodo still has the entry.
+  // Hidden from the lane, but a pending deletion is no confirmed absence.
   await waitFor(() =>
     expect(screen.queryByRole('button', { name: /Acme · Website, Design, 10:00/ })).toBeNull(),
   )
-  expect(screen.queryByRole('button', { name: 'not tracked' })).toBeNull()
-
-  releaseDelete()
-  await waitFor(() => expect(screen.getByRole('button', { name: 'not tracked' })).toBeTruthy())
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(await screen.findByText(/^Overlaps 1h of tracked time/)).toBeTruthy()
 })
 
 test('an entry before the edit lock opens read-only, with the reason (#126)', async () => {

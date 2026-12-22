@@ -2,13 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 // The Time-entry lane (decision #16, variant L3): Time entries beside each
-// day's Events, at their exact times, and the planned time they leave
-// untracked. Pure, so the view only draws.
+// day's Events, at their exact times, and each day's tracked total. Pure,
+// so the view only draws.
 
-import type { AbsenceView, OccurrenceView, TimeEntryView } from '../contract'
-import { absenceBlocksWork, absenceCovers } from './absence'
+import type { TimeEntryView } from '../contract'
 import { addDays, wallClock, zonedInstant, type Column, type IsoDate } from './layout'
-import { calendarEntry } from './trackable'
 
 /** The lane's share of a day that has Time entries, on its right. */
 export const LANE_SHARE = 0.36
@@ -62,13 +60,6 @@ export interface LaneRun {
   }[]
 }
 
-/** A span of planned time no Time entry covers, in hours of its day. */
-export interface Untracked {
-  day: number
-  start: number
-  end: number
-}
-
 type Span = [number, number]
 
 /** Each day's instants, from its midnight to the next, in `zone`. */
@@ -108,17 +99,6 @@ const clip = ([start, end]: Span, [dayStart, dayEnd]: Span): Span | null => {
 const length = (spans: Span[]) => spans.reduce((sum, [start, end]) => sum + end - start, 0)
 
 const entrySpan = (entry: TimeEntryView): Span => [Date.parse(entry.start), Date.parse(entry.end)]
-
-/** A timed, not declined, Trackable Occurrence's instants: planned
- * time. An untrackable one plans nothing, so its time reads as bookable
- * (ADR 0020). */
-function planned(occurrence: OccurrenceView): Span | null {
-  const { start, end } = occurrence
-  if (occurrence.allDay || occurrence.declined || !calendarEntry(occurrence).trackable())
-    return null
-  if (typeof start === 'string' || typeof end === 'string') return null
-  return [Date.parse(start.instantUtc), Date.parse(end.instantUtc)]
-}
 
 /** The lane's runs: each entry cut at midnight, back-to-back pieces of
  * one kind on one day merged. */
@@ -203,121 +183,17 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
   return runs
 }
 
-/** The parts of `spans` no `cover` span touches. */
-function subtract(spans: Span[], cover: Span[]): Span[] {
-  let left = spans
-  for (const [from, to] of cover) {
-    left = left.flatMap(([start, end]) => {
-      if (to <= start || from >= end) return [[start, end] as Span]
-      const pieces: Span[] = []
-      if (from > start) pieces.push([start, from])
-      if (to < end) pieces.push([to, end])
-      return pieces
-    })
-  }
-  return left
-}
-
-/** Each day's planned and tracked spans. Planned time an Absence
- * covers (#128) is taken out first: absence days are neither untracked
- * nor part of the planned-work totals. A half day covers the day's
- * first half. */
-function perDay(
-  occurrences: OccurrenceView[],
-  entries: TimeEntryView[],
-  days: IsoDate[],
-  zone: string,
-  absences: AbsenceView[] = [],
-) {
-  const plannedSpans = occurrences.map(planned).filter((span): span is Span => span !== null)
-  const trackedSpans = entries.map(entrySpan)
-  return bounds(days, zone).map((dayBounds, day) => {
-    const inDay = (spans: Span[]) =>
-      union(spans.map((span) => clip(span, dayBounds)).filter((span): span is Span => !!span))
-    // Only a non-working Absence covers planned time: home office and
-    // work out of office are working days, so their plan still counts.
-    const covering = absences.filter(
-      (absence) =>
-        absenceCovers(absence) &&
-        absenceBlocksWork(absence) &&
-        absence.startDate <= days[day] &&
-        days[day] <= absence.endDate,
-    )
-    const cover: Span[] = covering.map((absence) =>
-      // A half day ends at wall noon, as the Absence block does: half
-      // the elapsed day would move by an hour across a DST change.
-      absence.halfDay
-        ? ([dayBounds[0], Date.parse(zonedInstant(`${days[day]}T12:00`, zone))] as Span)
-        : dayBounds,
-    )
-    return {
-      dayBounds,
-      planned: subtract(inDay(plannedSpans), cover),
-      tracked: inDay(trackedSpans),
-    }
-  })
-}
-
-/** Planned time with no Time entry under it, per day. */
-export function untracked(
-  occurrences: OccurrenceView[],
-  entries: TimeEntryView[],
-  days: IsoDate[],
-  zone: string,
-  absences: AbsenceView[] = [],
-): Untracked[] {
-  const spans: Untracked[] = []
-  perDay(occurrences, entries, days, zone, absences).forEach(
-    ({ dayBounds, planned, tracked }, day) => {
-      for (const [start, end] of planned) {
-        let cursor = start
-        for (const [trackedStart, trackedEnd] of tracked) {
-          if (trackedEnd <= cursor || trackedStart >= end) continue
-          if (trackedStart > cursor) spans.push(piece(day, cursor, trackedStart))
-          cursor = Math.max(cursor, trackedEnd)
-        }
-        if (cursor < end) spans.push(piece(day, cursor, end))
-      }
-      function piece(day: number, from: number, to: number): Untracked {
-        const start = wallClock(from, zone).hours
-        return { day, start, end: drawnEnd(start, from, to, dayBounds, zone) }
-      }
-    },
+/** Each day's tracked milliseconds, overlaps counted once. */
+export const dayTotals = (entries: TimeEntryView[], days: IsoDate[], zone: string): number[] =>
+  bounds(days, zone).map((dayBounds) =>
+    length(
+      union(
+        entries
+          .map((entry) => clip(entrySpan(entry), dayBounds))
+          .filter((span): span is Span => span !== null),
+      ),
+    ),
   )
-  return spans
-}
-
-/** The parts of `spans` no run is drawn over. A short run is drawn at
- * least `minHours` tall, past its real end, and the hatch must not show
- * through it. */
-export function clearOfRuns(spans: Untracked[], runs: LaneRun[], minHours: number): Untracked[] {
-  let left = spans
-  for (const run of runs) {
-    const drawnEnd = Math.max(run.end, run.start + minHours)
-    left = left.flatMap((span) => {
-      if (span.day !== run.day || drawnEnd <= span.start || run.start >= span.end) return [span]
-      const pieces: Untracked[] = []
-      if (run.start > span.start) pieces.push({ ...span, end: run.start })
-      if (drawnEnd < span.end) pieces.push({ ...span, start: drawnEnd })
-      return pieces
-    })
-  }
-  return left
-}
-
-/** Each day's tracked and planned milliseconds, overlaps counted once. */
-export function dayTotals(
-  occurrences: OccurrenceView[],
-  entries: TimeEntryView[],
-  days: IsoDate[],
-  zone: string,
-  absences: AbsenceView[] = [],
-): { tracked: number; planned: number }[] {
-  return perDay(occurrences, entries, days, zone, absences).map(({ planned, tracked }) => ({
-    tracked: length(tracked),
-    planned: length(planned),
-  }))
-}
 
 /** A length of time as `2h 30m`, `45m` or `3h`. */
 export function duration(ms: number): string {

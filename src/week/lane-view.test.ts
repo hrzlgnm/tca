@@ -206,14 +206,10 @@ test('Time entries run beside the day, merged back to back, with times, duration
     'Review, Acme · Website, Design, 09:00–09:45, Alt+arrows move, Alt+Shift+↑/↓ resize',
   )
   expect(parts[1].textContent).toContain('09:00 · 45m')
-  // Planned 09:00–11:00, tracked until 09:45: the rest is not tracked,
-  // and this bookable span is a Tab stop in the combined view too (#134).
-  expect(screen.getAllByText('not tracked')).toHaveLength(1)
-  expect(screen.getByTitle('Track “Workshop” in Clockodo').tabIndex).toBe(0)
+  // The header counts tracked time only; nothing is planned (#569).
   const monday = screen.getAllByRole('columnheader')[0]
-  expect(within(monday).getByTitle('Tracked 1h 45m, planned 2h').textContent).toContain(
-    '1h 45m / 2h',
-  )
+  expect(within(monday).getByTitle('Tracked 1h 45m').textContent?.trim()).toBe('Tracked 1h 45m')
+  expectNoPlannedTime()
   await waitFor(() =>
     expect(refreshes(calls)).toContainEqual([
       'refresh_time_entries',
@@ -415,19 +411,6 @@ test('a day before the edit lock locks the lane against new Time entries', async
   // The Time entry drawn above it still opens its read-only details.
   await fireEvent.click(screen.getByRole('button', { name: /Acme · Website/ }))
   expect(await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })).toBeTruthy()
-})
-
-test('a locked day offers no booking from its not-tracked span', async () => {
-  serve({
-    tracker: { ...ada, editLock: '2026-12-15' },
-    entries: [mockups],
-    occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
-  })
-  render(WeekView, { zone: 'UTC' })
-
-  const button = (await screen.findByText('not tracked')).closest('button')!
-  expect(button.disabled).toBe(true)
-  expect(button.title).toContain('2026-12-15')
 })
 
 test('a locked colored entry keeps its dashed border in the Time entries view', async () => {
@@ -810,50 +793,17 @@ test('the Time tracking view draws the lane full width on every day, with tracke
   expect(within(tuesdayHead).getByTitle('Tracked 0m').textContent?.trim()).toBe('Tracked 0m')
 })
 
-test('planned time leaves with the combined view and comes back with it (#568)', async () => {
+test('the combined view draws Events beside runs with no planned time (#569)', async () => {
   serve({ tracker: ada, entries: [mockups], occurrences: plannedWeek })
   render(WeekView, { zone: 'UTC' })
-  const combined = async () => {
-    expect(await screen.findByTitle('Track “Workshop” in Clockodo')).toBeTruthy()
-    expect(screen.getAllByText('not tracked')).toHaveLength(1)
-    expect(screen.getByTitle('Tracked 1h, planned 2h').textContent).toContain('1h / 2h')
-  }
-  await combined()
 
-  await fireEvent.click(screen.getByRole('button', { name: 'Time tracking' }))
-  await waitFor(() => expect(screen.getByTitle('Tracked 1h')).toBeTruthy())
+  expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
+  expect(screen.getByRole('article', { name: /Workshop/ })).toBeTruthy()
+  const [monday, tuesday] = screen.getAllByRole('columnheader')
+  expect(within(monday).getByTitle('Tracked 1h').textContent?.trim()).toBe('Tracked 1h')
+  // Tuesday has an Event but no lane, so no total either.
+  expect(within(tuesday).queryByTitle(/Tracked/)).toBeNull()
   expectNoPlannedTime()
-
-  await fireEvent.click(screen.getByRole('button', { name: 'Calendar + Time tracking' }))
-  await combined()
-})
-
-test('a non-public Event plans no time: no hatch and no planned total (ADR 0019)', async () => {
-  serve({
-    tracker: ada,
-    // The combined view's lane is only on days with Time entries.
-    entries: [
-      mockups,
-      { ...mockups, id: 3, start: '2026-12-15T08:00:00Z', end: '2026-12-15T09:00:00Z' },
-      { ...mockups, id: 4, start: '2026-12-16T08:00:00Z', end: '2026-12-16T09:00:00Z' },
-    ],
-    occurrences: [
-      { ...timed('Private', '2026-12-15T10:00:00Z', '2026-12-15T11:00:00Z'), class: 'private' },
-      {
-        ...timed('Planning', '2026-12-16T10:00:00Z', '2026-12-16T11:00:00Z'),
-        categories: [],
-      },
-    ],
-  })
-  render(WeekView, { zone: 'UTC' })
-
-  expect(await screen.findAllByRole('button', { name: /Acme · Website/ })).toHaveLength(3)
-  // Only Wednesday's public Planning hatches and plans time, with or
-  // without a Category.
-  expect(screen.getAllByText('not tracked')).toHaveLength(1)
-  const [, tuesday, wednesday] = screen.getAllByRole('columnheader')
-  expect(within(tuesday).getByTitle('Tracked 1h, planned 0m')).toBeTruthy()
-  expect(within(wednesday).getByTitle('Tracked 1h, planned 1h')).toBeTruthy()
 })
 
 test('a press in the Time entries view books a Time entry, never an Event (#134, #126)', async () => {
@@ -877,25 +827,7 @@ test('a press in the Time entries view books a Time entry, never an Event (#134,
   expect(calls.map(([cmd]) => cmd)).not.toContain('create_event')
 })
 
-test('clicking or pressing c on a bookable span in the combined view books its Event (#134)', async () => {
-  serve({ tracker: ada, entries: [mockups], occurrences: plannedWeek })
-  render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('button', { name: /Acme · Website/ })
-
-  const span = await screen.findByTitle('Track “Workshop” in Clockodo')
-  expect(span.tabIndex).toBe(0)
-  span.focus()
-  expect(document.activeElement).toBe(span)
-  span.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true }))
-  expect(await screen.findByRole('dialog', { name: /Track “Workshop”/ })).toBeTruthy()
-  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-
-  await fireEvent.click(span)
-  expect(await screen.findByRole('dialog', { name: /Track “Workshop”/ })).toBeTruthy()
-})
-
-test('the Time tracking view offers no Event to track: no span, key or command (#568)', async () => {
+test('the Time tracking view offers no Event to track: no key or command (#568)', async () => {
   // Selected in the combined view first, where the command is offered.
   serve({ tracker: ada, entries: [mockups], occurrences: plannedWeek })
   render(WeekView, { zone: 'UTC' })
@@ -926,7 +858,9 @@ test('the Time tracking view offers no Event to track: no span, key or command (
 test('switching to Time tracking closes an open Event Track dialog (#568)', async () => {
   serve({ tracker: ada, entries: [mockups], occurrences: plannedWeek })
   render(WeekView, { zone: 'UTC' })
-  await fireEvent.click(await screen.findByTitle('Track “Workshop” in Clockodo'))
+  await screen.findByRole('article', { name: /Workshop/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
   expect(await screen.findByRole('dialog', { name: /Track “Workshop”/ })).toBeTruthy()
 
   await fireEvent.click(screen.getByRole('button', { name: 'Time tracking' }))
@@ -1062,33 +996,6 @@ test('the view switch buttons keep Tab, Enter and Space (#134 review)', async ()
   }
   // Tab moved no Event selection.
   expect(document.querySelector('.ev.selected')).toBeNull()
-})
-
-test('pressing a bookable span tracks its Event, never an empty-lane booking (#134 review)', async () => {
-  serve({
-    tracker: ada,
-    entries: [mockups],
-    occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
-  })
-  render(WeekView, { zone: 'UTC' })
-  const span = await screen.findByTitle('Track “Workshop” in Clockodo')
-
-  const grid = document.querySelector<HTMLElement>('.grid')!
-  grid.getBoundingClientRect = () => new DOMRect(0, 0, 700, 24 * 60)
-  const monday = columns(weekDays('2026-12-16'), '2026-12-16')[0]
-  const at = {
-    clientX: ((monday.left + 2) / 100) * 700,
-    clientY: 10 * 60,
-    button: 0,
-    pointerId: 1,
-  }
-  await fireEvent.pointerDown(span, at)
-  await fireEvent.pointerUp(span, at)
-  await new Promise((resolve) => setTimeout(resolve))
-  expect(screen.queryByRole('dialog')).toBeNull()
-
-  await fireEvent.click(span)
-  expect(await screen.findByRole('dialog', { name: /Track “Workshop”/ })).toBeTruthy()
 })
 
 test('a view change cancels a pending lane press (#134 review)', async () => {

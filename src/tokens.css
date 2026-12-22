@@ -13,7 +13,7 @@
   --surface: #ffffff;
   --accent: #6e56cf;
   --danger: #c42b2b;
-  /* Warnings (overlaps, not tracked): amber readable on --surface. */
+  /* Warnings (overlaps): amber readable on --surface. */
   --warn: #b45309;
   --todaybg: rgb(110 86 207 / 0.04);
   --glow: none;

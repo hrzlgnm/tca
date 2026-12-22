@@ -169,7 +169,7 @@ test('with no shown writable Calendar, a grid click creates nothing', async () =
   expect(fake.calls().map(([cmd]) => cmd)).not.toContain('create_event')
 })
 
-test('a hidden Calendar counts in neither the lane’s untracked spans nor the day totals', async () => {
+test('a hidden Calendar leaves the day’s tracked total alone (#569)', async () => {
   const entry: TimeEntryView = {
     id: 1,
     start: '2026-12-14T09:00:00Z',
@@ -195,8 +195,7 @@ test('a hidden Calendar counts in neither the lane’s untracked spans nor the d
 
   await screen.findByRole('button', { name: /Acme · Website, Design, 09:00–09:30/ })
   const monday = screen.getAllByRole('columnheader')[0]
-  expect(within(monday).getByTitle('Tracked 30m, planned 30m')).toBeTruthy()
-  expect(screen.queryByText('not tracked')).toBeNull()
+  expect(within(monday).getByTitle('Tracked 30m')).toBeTruthy()
 })
 
 test('the hidden-weekend hint does not count a hidden Calendar’s Events', async () => {

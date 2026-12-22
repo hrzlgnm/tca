@@ -76,10 +76,10 @@ export function bookedAbsenceText(absence: AbsenceView): string {
 export const absenceIsHourBased = (absence: AbsenceView): boolean =>
   absenceTypeInfo(absence.absenceType).hourBased || absence.countHours != null
 
-/** Whether this Absence takes its days out of the untracked/planned
- * story (#128): an enquired or approved day Absence does; a declined
- * or cancelled request is no longer an Absence. */
-export const absenceCovers = (absence: AbsenceView): boolean =>
+/** Whether this Absence stands for its days (#128): an enquired or
+ * approved day Absence does; a declined or cancelled request is no longer
+ * an Absence. */
+const absenceStands = (absence: AbsenceView): boolean =>
   (absence.status === 'enquired' || absence.status === 'approved') && !absenceIsHourBased(absence)
 
 /** The sick-day family (sick day, of a child, unpaid variants, sickness
@@ -94,15 +94,14 @@ export const absenceIsSick = (type: number): boolean => [4, 5, 11, 12, 15].inclu
  * hours cover no part of the day at a known time. A declined or
  * cancelled request blocks nothing. */
 export const absenceBlocksWork = (absence: AbsenceView): boolean =>
-  absenceCovers(absence) && absence.absenceType !== 8 && absence.absenceType !== 9
+  absenceStands(absence) && absence.absenceType !== 8 && absence.absenceType !== 9
 
 /** The Absences that stand in the way of working (#268). */
 const workBlocking = (absences: AbsenceView[]): AbsenceView[] => absences.filter(absenceBlocksWork)
 
 /** The Absence blocking a work booking `start..end` (RFC 3339 instants),
  * if any: an enquired or approved non-working Absence overlapping it.
- * A half day covers its day's first half, as it already does for
- * untracked time; a declined or cancelled request blocks nothing. */
+ * A half day covers its day's first half; a declined or cancelled request blocks nothing. */
 export function blockingAbsence(
   absences: AbsenceView[],
   start: string,
