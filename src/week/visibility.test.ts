@@ -194,6 +194,8 @@ test('a hidden Calendar leaves the day’s tracked total alone (#569)', async ()
   render(WeekView, { zone: 'UTC' })
 
   await screen.findByRole('button', { name: /Acme · Website, Design, 09:00–09:30/ })
+  expect(screen.getByRole('article', { name: /Standup/ })).toBeTruthy()
+  expect(screen.queryByRole('article', { name: /Dentist/ })).toBeNull()
   const monday = screen.getAllByRole('columnheader')[0]
   expect(within(monday).getByTitle('Tracked 30m')).toBeTruthy()
 })
