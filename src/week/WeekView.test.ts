@@ -2064,3 +2064,37 @@ test('a Calendar list given as a value is served as-is', async () => {
   render(WeekView, { zone: 'UTC' })
   expect(await screen.findByRole('button', { name: 'Work' })).toBeTruthy()
 })
+
+/** The alpha of a serialized colour, in either of jsdom's forms. */
+function alphaOf(color: string): number {
+  const rgba = /rgba\(([^)]*)\)/.exec(color)?.[1].split(',').map(Number)
+  if (rgba) return rgba[3] ?? 1
+  return Number(/color\(srgb [^)]*\/ ([\d.]+)\)/.exec(color)?.[1])
+}
+
+/** A layer's drawn line: where it starts and how opaque it is. */
+function lineOf(layer: string): { at: number; alpha: number } {
+  const stops = [...layer.matchAll(/(rgba?\([^)]*\)|color\([^)]*\))\s+([\d.]+)px/g)]
+  const drawn = stops.find(([, color]) => alphaOf(color) > 0)!
+  return { at: Number(drawn[2]), alpha: alphaOf(drawn[1]) }
+}
+
+test('the grid draws the quarter-hour ruler the gestures snap to', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  // The app loads the theme tokens globally; a lone view render does not.
+  grid.style.setProperty('--line', 'rgb(0 0 0 / 0.06)')
+  grid.style.setProperty('--line2', 'rgb(0 0 0 / 0.1)')
+  // The computed background resolves the inline hour height and snap step.
+  const layers = getComputedStyle(grid).backgroundImage.split(/,\s*(?=repeating-linear-gradient\()/)
+  const lines = layers.map(lineOf)
+  // Each tier draws only where the stronger ones don't, so no boundary stacks.
+  expect(lines.map((line) => line.at)).toEqual([0, 30, 15])
+  const periods = layers.map((layer) => Number(/([\d.]+)px\)$/.exec(layer)?.[1]))
+  expect(periods).toEqual([60, 60, 30])
+  // Relative opacity, not pinned theme colours: a swap of two tiers fails.
+  expect(lines[0].alpha).toBeGreaterThan(lines[1].alpha)
+  expect(lines[1].alpha).toBeGreaterThan(lines[2].alpha)
+})
