@@ -356,11 +356,24 @@ export const MIN_ENTRY_MINUTES = 15
  * strip an Event card uses (#508). */
 export const RESIZE_STRIP = 6
 
-/** Whether a press at `y` on an entry's drawn box grabs its resize strip
- * instead of moving it (#508). Inside the box only: a press below it is no
- * part of the entry. */
-export const onResizeStrip = (box: { bottom: number }, y: number): boolean =>
-  y > box.bottom - RESIZE_STRIP && y <= box.bottom
+/** An end of a drawn box: the one a resize grabs (#550). */
+export type ResizeEdge = 'start' | 'end'
+
+/** Which end of a drawn box a press at `y` grabs, if any (#508, #550).
+ * Both ends have a strip; when the box is too short for two, the nearer
+ * edge wins and an exact tie stays the end, as the bottom-only strip did.
+ * Outside the box is no part of it. */
+export const resizeEdge = (box: { top: number; bottom: number }, y: number): ResizeEdge | null => {
+  if (y < box.top || y > box.bottom) return null
+  const fromTop = y - box.top
+  const fromBottom = box.bottom - y
+  const nearStart = fromTop < RESIZE_STRIP
+  const nearEnd = fromBottom < RESIZE_STRIP
+  if (nearStart && nearEnd) return fromTop < fromBottom ? 'start' : 'end'
+  if (nearStart) return 'start'
+  if (nearEnd) return 'end'
+  return null
+}
 
 /** A Time entry moved by `minutes`, keeping its elapsed length. Null when
  * the move would cross midnight: tca treats a multi-day entry as read-only,
@@ -378,18 +391,30 @@ export function moveEntry(
   return { start: instant(start), end: instant(end) }
 }
 
-/** A Time entry resized at its end by `minutes`, its start fixed. The end
- * stops at the day's closing midnight, which is allowed, and the entry keeps
- * at least `minimum` minutes; null when nothing changes (#508). */
+/** A Time entry resized at one end by `minutes`, the other fixed: the end
+ * by default (#508), or the start (#550). An end stops at the day's closing
+ * midnight, which is allowed; a start stops at its day's opening midnight.
+ * Either way the entry keeps at least `minimum` minutes; null when nothing
+ * changes. */
 export function resizeEntry(
   entry: TimeEntryView,
   minutes: number,
   zone: string,
+  edge: ResizeEdge = 'end',
   minimum = MIN_ENTRY_MINUTES,
 ): { start: string; end: string } | null {
   const start = Date.parse(entry.start)
   const was = Date.parse(entry.end)
   const day = wallClock(start, zone).day
+  if (edge === 'start') {
+    const dayStart = Date.parse(zonedInstant(`${day}T00:00`, zone))
+    // The ceiling is never below the current start: a shrink of an entry
+    // already shorter than the minimum must not lengthen it.
+    const ceiling = Math.max(start, was - minimum * 60_000)
+    const moved = Math.min(ceiling, Math.max(dayStart, start + minutes * 60_000))
+    if (moved === start) return null
+    return { start: instant(moved), end: entry.end }
+  }
   const dayEnd = Date.parse(zonedInstant(`${addDays(day, 1)}T00:00`, zone))
   // The floor is never above the current end: a shrink of an entry already
   // shorter than the minimum must not lengthen it.

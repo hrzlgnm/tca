@@ -505,9 +505,10 @@ test('a drag started after a nudge begins from the drawn position', async () => 
   expect(card.getAttribute('aria-label')).toBe('Standup, 09:15–09:30')
 
   sizeGrid()
-  // The card is drawn at 09:15: pressing its top and dropping at 10:00
-  // moves it there, not 15 minutes further from the core's 09:00.
-  card.getBoundingClientRect = () => new DOMRect(0, 9.25 * HOUR, 50, 15)
+  // The card is drawn at 09:15: pressing it and dropping at 10:00
+  // moves it there, not 15 minutes further from the core's 09:00. The press
+  // is inside the box but outside both edge strips (#550).
+  card.getBoundingClientRect = () => new DOMRect(0, 9.25 * HOUR - 10, 50, 25)
   await drag(card, point(2, 9.25), point(2, 10))
   await waitFor(() => expect(answers).toHaveLength(1))
   answers[0]()
@@ -544,7 +545,8 @@ test('cancelling a drag leaves a queued nudge preview in place', async () => {
 
   sizeGrid()
   const card = screen.getByRole('article', { current: true })
-  card.getBoundingClientRect = () => new DOMRect(0, 9.25 * HOUR, 50, 15)
+  // Pressed inside the box but outside both edge strips (#550).
+  card.getBoundingClientRect = () => new DOMRect(0, 9.25 * HOUR - 10, 50, 25)
   const grid = document.querySelector('.grid')!
   await fireEvent.pointerDown(card, { ...point(2, 9.25), button: 0, pointerId: 1 })
   await fireEvent.pointerMove(grid, { ...point(2, 10), pointerId: 1 })
@@ -583,7 +585,8 @@ test('a drag after a fall-back nudge keeps the length the card kept', async () =
   expect(card.getAttribute('aria-label')).toBe('Shift, 02:45–03:30')
 
   sizeGrid()
-  card.getBoundingClientRect = () => new DOMRect(0, 2.75 * HOUR, 50, 15)
+  // Pressed inside the box but outside both edge strips (#550).
+  card.getBoundingClientRect = () => new DOMRect(0, 2.75 * HOUR - 10, 50, 25)
   // Sunday 25th is the last shown day: drop the card at 04:00.
   await drag(card, point(6, 2.75), point(6, 4))
   answers[0]()
@@ -673,12 +676,14 @@ test('dragging a Series asks the scope at the card, and Esc takes it back', asyn
   render(WeekView, { zone: 'UTC' })
   sizeGrid()
   const card = await screen.findByRole('article', { name: /Weekly/ })
-  await drag(card, point(2, 9.1), point(2, 10.6))
+  // A press in the middle moves the card; the edge strips resize it (#550).
+  card.getBoundingClientRect = () => new DOMRect(0, 9 * HOUR, 50, HOUR)
+  await drag(card, point(2, 9.5), point(2, 10.5))
   const scope = await screen.findByRole('listbox', { name: /Move: which/ })
   expect(within(scope).getByRole('option', { selected: true }).textContent).toContain('This one')
   // The card shows its staged times while the question is open.
   await waitFor(() =>
-    expect(screen.getByRole('article', { name: /Weekly, 09:00–10:30/ })).toBeTruthy(),
+    expect(screen.getByRole('article', { name: /Weekly, 10:00–11:00/ })).toBeTruthy(),
   )
   await fireEvent.keyDown(scope, { key: 'Escape' })
   expect(screen.queryByRole('listbox')).toBeNull()
@@ -1856,6 +1861,30 @@ test('dragging a card moves it, and dragging its bottom edge resizes it', async 
   await drag(moved, point(2, 9.24), point(2, 10))
   await waitFor(() => expect(sent).toHaveLength(2))
   expect(sent[1][1].fields).toEqual({ start: '2026-12-16T09:00', end: '2026-12-16T10:00' })
+})
+
+test("dragging a card's top edge resizes its start, keeping the end (#550)", async () => {
+  const sent = serve([timed('Workshop', '2026-12-16T09:00:00Z', '2026-12-16T11:00:00Z')])
+  render(WeekView, { zone: 'UTC' })
+  const card = await screen.findByRole('article', { name: /Workshop/ })
+  sizeGrid()
+  card.getBoundingClientRect = () => new DOMRect(0, 9 * HOUR, 50, 2 * HOUR)
+  // Grab the top strip and drop at 10:00: only the start moves.
+  await drag(card, point(2, 9), point(2, 10))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual({ start: '2026-12-16T10:00', end: '2026-12-16T11:00' })
+})
+
+test('a start drag on an Event shorter than a snap step never lengthens it (#550)', async () => {
+  const sent = serve([timed('Standup', '2026-12-16T09:00:00Z', '2026-12-16T09:05:00Z')])
+  render(WeekView, { zone: 'UTC' })
+  const card = await screen.findByRole('article', { name: /Standup/ })
+  sizeGrid()
+  card.getBoundingClientRect = () => new DOMRect(0, 9 * HOUR, 50, 15)
+  // Dragging the top strip down cannot push the start past the end.
+  await drag(card, point(2, 9), point(2, 9.5))
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(sent).toEqual([])
 })
 
 test('a drag leaves no text selection behind', async () => {

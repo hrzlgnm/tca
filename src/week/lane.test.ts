@@ -10,8 +10,8 @@ import {
   duration,
   laneBox,
   moveEntry,
-  onResizeStrip,
   placeRuns,
+  resizeEdge,
   resizeEntry,
   squeezed,
   untracked,
@@ -397,15 +397,79 @@ test('a resize moves only the end, keeps a minimum and stops at midnight (#508)'
   expect(resizeEntry(late, 120, 'UTC')).toEqual(resizeEntry(late, 60, 'UTC'))
 })
 
-test('the bottom strip of an entry resizes it, the rest moves it (#508)', () => {
+test('both strips of an entry resize, the nearer edge wins when they overlap (#508, #550)', () => {
   const box = { top: 0, bottom: 100 }
-  expect(onResizeStrip(box, 99)).toBe(true)
-  expect(onResizeStrip(box, 100)).toBe(true)
-  expect(onResizeStrip(box, 95)).toBe(true)
-  expect(onResizeStrip(box, 94)).toBe(false)
-  expect(onResizeStrip(box, 10)).toBe(false)
-  // Below the entry is not part of it (an unstyled box is all zero).
-  expect(onResizeStrip(box, 101)).toBe(false)
+  expect(resizeEdge(box, 0)).toBe('start')
+  expect(resizeEdge(box, 5)).toBe('start')
+  expect(resizeEdge(box, 6)).toBeNull()
+  expect(resizeEdge(box, 50)).toBeNull()
+  expect(resizeEdge(box, 94)).toBeNull()
+  expect(resizeEdge(box, 95)).toBe('end')
+  expect(resizeEdge(box, 100)).toBe('end')
+  // Outside the entry is not part of it (an unstyled box is all zero).
+  expect(resizeEdge(box, -1)).toBeNull()
+  expect(resizeEdge(box, 101)).toBeNull()
+})
+
+test('overlapping strips pick the nearer edge, an exact tie the end (#550)', () => {
+  const short = { top: 0, bottom: 8 }
+  expect(resizeEdge(short, 0)).toBe('start')
+  expect(resizeEdge(short, 3)).toBe('start')
+  expect(resizeEdge(short, 4)).toBe('end')
+  expect(resizeEdge(short, 8)).toBe('end')
+})
+
+test('a start resize moves only the start, keeps a minimum and stops at the day opening (#550)', () => {
+  const one = entry('2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  expect(resizeEntry(one, 15, 'UTC', 'start')).toEqual({
+    start: '2026-12-14T10:15:00Z',
+    end: '2026-12-14T11:00:00Z',
+  })
+  // The start stops one snap step before the end.
+  expect(resizeEntry(one, 120, 'UTC', 'start')).toEqual({
+    start: '2026-12-14T10:45:00Z',
+    end: '2026-12-14T11:00:00Z',
+  })
+  // Nothing to do at the minimum, or with a zero delta.
+  expect(
+    resizeEntry(entry('2026-12-14T10:00:00Z', '2026-12-14T10:15:00Z'), 15, 'UTC', 'start'),
+  ).toBeNull()
+  expect(resizeEntry(one, 0, 'UTC', 'start')).toBeNull()
+  // The start never crosses back to the previous day: the day's opening
+  // midnight is the floor, which is already there.
+  const opens = entry('2026-12-14T00:00:00Z', '2026-12-14T01:00:00Z')
+  expect(resizeEntry(opens, -60, 'UTC', 'start')).toBeNull()
+  // A mid-day start dragged back stops at that midnight too.
+  const midday = entry('2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  expect(resizeEntry(midday, -600, 'UTC', 'start')).toEqual({
+    start: '2026-12-14T00:00:00Z',
+    end: '2026-12-14T11:00:00Z',
+  })
+})
+
+test('a start resize of an entry below the minimum never lengthens it (#550)', () => {
+  const tiny = entry('2026-12-14T10:00:00Z', '2026-12-14T10:10:00Z')
+  expect(resizeEntry(tiny, 15, 'UTC', 'start')).toBeNull()
+  // Extending it still works, from its own length.
+  expect(resizeEntry(tiny, -15, 'UTC', 'start')).toEqual({
+    start: '2026-12-14T09:45:00Z',
+    end: '2026-12-14T10:10:00Z',
+  })
+})
+
+test('a start resize follows elapsed time and the real day opening across a clock change (#550)', () => {
+  // Berlin springs forward on Sunday March 29th, 2026: that day opens at
+  // 23:00Z the evening before, not at a naive midnight.
+  const one = entry('2026-03-29T01:00:00Z', '2026-03-29T03:00:00Z')
+  expect(resizeEntry(one, -120, 'Europe/Berlin', 'start')).toEqual({
+    start: '2026-03-28T23:00:00Z',
+    end: '2026-03-29T03:00:00Z',
+  })
+  // An hour later, the elapsed span moves by exactly an hour.
+  expect(resizeEntry(one, 60, 'Europe/Berlin', 'start')).toEqual({
+    start: '2026-03-29T02:00:00Z',
+    end: '2026-03-29T03:00:00Z',
+  })
 })
 
 test('shrinking an entry already below the minimum never lengthens it (#513 review)', () => {

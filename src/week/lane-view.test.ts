@@ -1411,6 +1411,31 @@ test('a drag cannot start between the queued keyboard writes of one entry (#518 
   expect(calls.filter(([cmd]) => cmd === 'update_time_entry')).toHaveLength(2)
 })
 
+test('a top-edge drag resizes a Time entry start, keeping its end, even with Ctrl (#550)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, 700, 24 * 60)
+  const monday = columns(weekDays('2026-12-16'), '2026-12-16')[0]
+  const x = ((monday.left + monday.width / 2) / 100) * 700
+  // The drawn entry is 08:00–09:00; its top strip is the start.
+  run.getBoundingClientRect = () => new DOMRect(0, 8 * 60, 50, 60)
+  await fireEvent.pointerDown(run, { clientX: x, clientY: 8 * 60, button: 0, pointerId: 1 })
+  // Ctrl on an edge stays a resize, never a copy.
+  await fireEvent.pointerMove(grid, { clientX: x, clientY: 8.5 * 60, pointerId: 1, ctrlKey: true })
+  await fireEvent.pointerUp(grid, { clientX: x, clientY: 8.5 * 60, pointerId: 1, ctrlKey: true })
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, args] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(args.edit).toMatchObject({
+    start: '2026-12-14T08:30:00Z',
+    end: '2026-12-14T09:00:00Z',
+  })
+  expect(calls.map(([cmd]) => cmd)).not.toContain('create_time_entry')
+})
+
 test('a keyboard move may end at the closing midnight (#508, #513 review)', async () => {
   const late = aTimeEntry({
     id: 7,
