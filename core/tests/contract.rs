@@ -6,8 +6,11 @@
 
 use serde_json::{Value, json};
 use tca_core::{
+    attendees::{AttendeeInput, AttendeesEdit},
     contract::{self, ApiError, ErrorKind, EventFields, NewEvent, OccurrenceId, RangeQuery, Scope},
-    ical::{EventClass, Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceFrequency},
+    ical::{
+        AttendeeRole, EventClass, Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceFrequency,
+    },
     pending,
     store::{CalendarId, NewAccount, Store, SubscriptionKind, Target},
 };
@@ -1015,13 +1018,15 @@ fn get_occurrence_details_an_invitation_with_its_attendees_and_reply_state() {
     assert_eq!(detail["originalZone"], "America/New_York");
     assert_eq!(
         detail["organizer"],
-        json!({"email": "chair@example.org", "name": "Chair"})
+        json!({"email": "chair@example.org", "name": "Chair", "isMe": false})
     );
     assert_eq!(
         detail["attendees"],
         json!([
-            {"email": "me@example.org", "name": "Me", "partstat": "needsAction", "isMe": true},
-            {"email": "other@example.org", "name": null, "partstat": "accepted", "isMe": false},
+            {"email": "me@example.org", "name": "Me", "role": "required",
+             "partstat": "needsAction", "delivery": null, "isMe": true},
+            {"email": "other@example.org", "name": null, "role": "required",
+             "partstat": "accepted", "delivery": "delivered", "isMe": false},
         ])
     );
     // Not answered yet: no Reply, so no Reply state.
@@ -1965,6 +1970,7 @@ fn create_event_refuses_a_gone_calendar() {
             end: "2026-12-14T10:00".into(),
             reminders: None,
             recurrence: None,
+            attendees: vec![],
         },
         "Europe/Berlin",
     )
@@ -2250,6 +2256,7 @@ fn a_disabled_calendar_refuses_edits_and_reports_its_events_read_only() {
             end: "2026-12-14T10:00".into(),
             reminders: None,
             recurrence: None,
+            attendees: vec![],
         },
         "Europe/Berlin",
     )
@@ -2283,6 +2290,7 @@ fn held_changes_on_a_disabled_calendar_leave_status_but_not_the_removal_count() 
             end: "2026-12-14T10:00".into(),
             reminders: None,
             recurrence: None,
+            attendees: vec![],
         },
         "Europe/Berlin",
     )
@@ -2697,6 +2705,7 @@ fn fields(title: Option<&str>, location: Option<&str>, times: Option<(&str, &str
         reminders: None,
         recurrence: None,
         all_day: None,
+        attendees: None,
     }
 }
 
@@ -3203,6 +3212,7 @@ fn create_event_queues_a_new_event_that_shows_at_once() {
         end: "2026-12-18T14:00".into(),
         reminders: None,
         recurrence: None,
+        attendees: vec![],
     };
     let result = json_of(contract::create_event(&mut f.store, &new, "Europe/Berlin").unwrap());
     assert!(result.get("changeId").is_none());
@@ -3234,6 +3244,7 @@ fn create_event_validates_before_queueing_anything() {
         end: end.into(),
         reminders: None,
         recurrence: None,
+        attendees: vec![],
     };
     let cal = f.cal.raw();
     for (bad, kind) in [
@@ -3345,6 +3356,7 @@ fn create_event_writes_a_description_and_skips_an_empty_one() {
         end: "2026-12-18T14:00".into(),
         reminders: None,
         recurrence: None,
+        attendees: vec![],
     };
     let created = contract::create_event(&mut f.store, &new, "UTC").unwrap();
     let id = created.upserted[0].id.clone();
@@ -3376,6 +3388,7 @@ fn create_event_writes_a_description_and_skips_an_empty_one() {
         end: "2026-12-19".into(),
         reminders: None,
         recurrence: None,
+        attendees: vec![],
     };
     let created = contract::create_event(&mut f.store, &all_day, "UTC").unwrap();
     let id = created.upserted[0].id.clone();
@@ -3977,6 +3990,7 @@ fn create_event_writes_a_given_class_and_none_by_default() {
         end: "2026-12-18T14:00".into(),
         reminders: None,
         recurrence: None,
+        attendees: vec![],
     };
     fn class_of(f: &Fixture, id: &OccurrenceId) -> Value {
         json_of(contract::get_occurrence(&f.store, id, "UTC").unwrap())["occurrence"]["class"]
@@ -4322,6 +4336,7 @@ fn writes_to_a_read_only_calendar_are_refused_and_queue_nothing() {
             end: "2026-12-14T10:00".into(),
             reminders: None,
             recurrence: None,
+            attendees: vec![],
         },
         "UTC",
     );
@@ -4713,6 +4728,7 @@ fn moving_a_not_yet_synced_event_can_be_discarded() {
             end: "2026-12-17T14:00".into(),
             reminders: None,
             recurrence: None,
+            attendees: vec![],
         },
         "UTC",
     )
@@ -7308,4 +7324,335 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         )
         .unwrap()
     );
+}
+
+fn invited(address: &str) -> AttendeeInput {
+    AttendeeInput {
+        address: address.into(),
+        name: None,
+        role: AttendeeRole::Required,
+    }
+}
+
+fn inviting(attendees: Vec<AttendeeInput>) -> EventFields {
+    EventFields {
+        attendees: Some(AttendeesEdit {
+            before: vec![],
+            after: attendees,
+        }),
+        ..EventFields::default()
+    }
+}
+
+fn emails(detail: &Value) -> Vec<String> {
+    detail["attendees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one["email"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn detail_of(f: &Fixture, id: &OccurrenceId) -> Value {
+    json_of(contract::get_occurrence(&f.store, id, "UTC").unwrap())
+}
+
+#[test]
+fn a_new_event_with_attendees_is_organized_by_the_primary_address() {
+    let mut f = fixture();
+    f.store
+        .set_account_user_addresses(
+            f.account,
+            &[
+                "mailto:first@example.org".into(),
+                "mailto:me@example.org".into(),
+            ],
+        )
+        .unwrap();
+    let new: NewEvent = serde_json::from_value(json!({
+        "calendarId": f.cal.raw(), "title": "Kick-off",
+        "start": "2026-12-16T09:00", "end": "2026-12-16T10:00",
+        "attendees": [
+            {"address": " mailto:one@example.org ", "name": "One", "role": "optional"},
+            {"address": "ONE@example.org", "role": "required"},
+            {"address": "two@example.org", "role": "chair"},
+        ],
+    }))
+    .unwrap();
+    let made = json_of(contract::create_event(&mut f.store, &new, "UTC").unwrap());
+    let uid = made["upserted"][0]["id"]["uid"].as_str().unwrap();
+    assert_eq!(made["upserted"][0]["readOnly"], false);
+    let detail = detail_of(&f, &id(f.cal, uid, None));
+    assert_eq!(
+        detail["organizer"],
+        json!({"email": "first@example.org", "name": null, "isMe": true})
+    );
+    assert_eq!(
+        detail["attendees"],
+        json!([
+            {"email": "one@example.org", "name": "One", "role": "optional",
+             "partstat": "needsAction", "delivery": null, "isMe": false},
+            {"email": "two@example.org", "name": null, "role": "chair",
+             "partstat": "needsAction", "delivery": null, "isMe": false},
+        ])
+    );
+}
+
+#[test]
+fn an_attendee_list_queues_only_what_the_user_changed() {
+    let mut f = fixture();
+    let hosted = add_meeting(&mut f, "me@example.org", "one@example.org");
+    let mut edit = |after: Vec<AttendeeInput>| {
+        let mut fields = inviting(after);
+        fields.attendees.as_mut().unwrap().before = vec![invited("one@example.org")];
+        contract::update_event(&mut f.store, &hosted, &fields, Scope::All, "UTC")
+    };
+    // The list as it stands is no edit.
+    assert_eq!(
+        edit(vec![invited("One@example.org")]).unwrap_err().kind,
+        ErrorKind::Validation
+    );
+    edit(vec![invited("two@example.org")]).unwrap();
+    assert_eq!(emails(&detail_of(&f, &hosted)), ["two@example.org"]);
+    let queued = f.store.pending_changes().unwrap();
+    assert_eq!(
+        queued[0].intent["attendees"],
+        json!([
+            {"change": "remove", "address": "one@example.org"},
+            {"change": "add", "address": "two@example.org", "name": null, "role": "required"},
+        ])
+    );
+    // The Event has its organizer already.
+    assert_eq!(queued[0].intent.get("organizer"), None);
+}
+
+#[test]
+fn attendees_follow_the_edit_scope() {
+    let occurrence =
+        |f: &Fixture, day: &str| id(f.cal, "weekly@tca", Some(&format!("202612{day}T100000Z")));
+    for (scope, others) in [(Scope::ThisOne, 0), (Scope::All, 1)] {
+        let mut f = fixture();
+        let one = occurrence(&f, "22");
+        contract::update_event(
+            &mut f.store,
+            &one,
+            &inviting(vec![invited("one@example.org")]),
+            scope,
+            "UTC",
+        )
+        .unwrap();
+        assert_eq!(emails(&detail_of(&f, &one)), ["one@example.org"]);
+        let other = detail_of(&f, &occurrence(&f, "15"));
+        assert_eq!(emails(&other).len(), others, "{scope:?}");
+        // A server refuses components that differ in their organizer.
+        assert_eq!(other["organizer"]["isMe"], true);
+    }
+}
+
+#[test]
+fn inviting_needs_an_address_of_ones_own_and_a_plausible_guest() {
+    let mut nameless = fixture_for_address("");
+    let standup = id(nameless.cal, "standup@tca", None);
+    let err = contract::update_event(
+        &mut nameless.store,
+        &standup,
+        &inviting(vec![invited("one@example.org")]),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+    assert!(err.message.contains("email address"), "{}", err.message);
+
+    let mut f = fixture();
+    for address in [
+        "",
+        "one",
+        "@example.org",
+        "one@",
+        "a b@example.org",
+        "a@b@c",
+    ] {
+        let err = contract::update_event(
+            &mut f.store,
+            &standup,
+            &inviting(vec![invited(address)]),
+            Scope::All,
+            "UTC",
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation, "{address:?}");
+    }
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}
+
+#[test]
+fn each_attendees_delivery_reads_from_the_resource() {
+    let mut f = fixture();
+    let hosted = add_meeting(&mut f, "me@example.org", "one@example.org");
+    for (status, delivery) in [
+        ("1.0", json!("pending")),
+        ("1.1", json!("sent")),
+        ("\"1.1,5.1\"", json!("sent")),
+        ("1.2", json!("delivered")),
+        ("\"1.2\"", json!("delivered")),
+        ("2.0", json!("delivered")),
+        // An ignored parameter, and no code at all: no word on delivery.
+        ("2.3", Value::Null),
+        ("1.20", Value::Null),
+        ("3.7", json!("failed")),
+        ("5.1", json!("failed")),
+    ] {
+        let raw = f
+            .store
+            .server_copy(f.cal, "/dav/calendars/me/work/hosted.ics")
+            .unwrap()
+            .unwrap()
+            .raw;
+        let raw = String::from_utf8(raw).unwrap();
+        let (head, tail) = raw.split_once("PARTSTAT=ACCEPTED").unwrap();
+        let tail = tail.split_once(":mailto").unwrap().1;
+        let raw = format!("{head}PARTSTAT=ACCEPTED;SCHEDULE-STATUS={status}:mailto{tail}");
+        f.store
+            .record_server_copy(
+                f.cal,
+                "/dav/calendars/me/work/hosted.ics",
+                Some("\"2\""),
+                raw.as_bytes(),
+            )
+            .unwrap();
+        assert_eq!(
+            detail_of(&f, &hosted)["attendees"][0]["delivery"],
+            delivery,
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn an_attendee_edit_leaves_alone_who_the_user_did_not_see() {
+    let mut f = fixture();
+    // A room without an email address, and someone a sync brought in while
+    // the popover still showed only the first two.
+    let hosted = add_meeting(
+        &mut f,
+        "me@example.org",
+        "ann@example.org\r\nATTENDEE;CUTYPE=ROOM:urn:uuid:room-1\r\n\
+         ATTENDEE:mailto:carol@example.org",
+    );
+    let mut fields = inviting(vec![
+        invited("ann@example.org"),
+        invited("urn:uuid:room-1"),
+        invited("bob@example.org"),
+    ]);
+    fields.attendees.as_mut().unwrap().before =
+        vec![invited("ann@example.org"), invited("urn:uuid:room-1")];
+    contract::update_event(&mut f.store, &hosted, &fields, Scope::All, "UTC").unwrap();
+    assert_eq!(
+        emails(&detail_of(&f, &hosted)),
+        [
+            "ann@example.org",
+            "urn:uuid:room-1",
+            "carol@example.org",
+            "bob@example.org"
+        ]
+    );
+}
+
+#[test]
+fn an_attendees_name_cannot_carry_control_characters() {
+    let mut f = fixture();
+    let hosted = add_meeting(&mut f, "me@example.org", "one@example.org");
+    let named = |address: &str| AttendeeInput {
+        name: Some("One\u{7}Two".into()),
+        ..invited(address)
+    };
+    // Neither for someone added nor for someone renamed.
+    for (before, after) in [
+        (vec![], vec![named("two@example.org")]),
+        (
+            vec![invited("one@example.org")],
+            vec![named("one@example.org")],
+        ),
+    ] {
+        let fields = EventFields {
+            attendees: Some(AttendeesEdit { before, after }),
+            ..EventFields::default()
+        };
+        let err =
+            contract::update_event(&mut f.store, &hosted, &fields, Scope::All, "UTC").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation);
+        assert!(
+            err.message.contains("control characters"),
+            "{}",
+            err.message
+        );
+    }
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}
+
+#[test]
+fn inviting_to_one_occurrence_keeps_one_organizer_for_the_series() {
+    let mut f = fixture();
+    let event = |start: &str, more: &str| {
+        format!(
+            "BEGIN:VEVENT\r\nUID:mixed@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:{start}\r\nDURATION:PT30M\r\n{more}\r\nSUMMARY:Mixed\r\nEND:VEVENT\r\n"
+        )
+    };
+    let one = id(f.cal, "mixed@tca", Some("20261215T100000Z"));
+    f.store
+        .set_account_user_addresses(
+            f.account,
+            &[
+                "mailto:me@example.org".into(),
+                "mailto:alias@example.org".into(),
+            ],
+        )
+        .unwrap();
+    for (organizer, allowed) in [("alias@example.org", true), ("boss@example.org", false)] {
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n{}{}END:VCALENDAR\r\n",
+            event(
+                "20261214T100000Z",
+                &format!("RRULE:FREQ=DAILY;COUNT=3\r\nORGANIZER:mailto:{organizer}"),
+            ),
+            event("20261215T110000Z", "RECURRENCE-ID:20261215T100000Z"),
+        );
+        f.store
+            .record_server_copy(
+                f.cal,
+                "/dav/calendars/me/work/mixed.ics",
+                Some("\"1\""),
+                raw.as_bytes(),
+            )
+            .unwrap();
+        let done = contract::update_event(
+            &mut f.store,
+            &one,
+            &inviting(vec![invited("one@example.org")]),
+            Scope::ThisOne,
+            "UTC",
+        );
+        if !allowed {
+            assert_eq!(done.unwrap_err().kind, ErrorKind::ReadOnly);
+            assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+            continue;
+        }
+        done.unwrap();
+        let local = f.store.local_event(f.cal, "mixed@tca").unwrap().unwrap();
+        let organizers = local
+            .event
+            .people("20261215T100000Z")
+            .organizer
+            .into_iter()
+            .chain(local.event.people("").organizer);
+        assert!(
+            organizers
+                .map(|one| one.email().to_owned())
+                .eq(["alias@example.org"; 2])
+        );
+        let change = f.store.pending_changes().unwrap().remove(0);
+        pending::discard_change(&mut f.store, change.id).unwrap();
+    }
 }

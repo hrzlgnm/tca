@@ -2042,12 +2042,7 @@ fn reply_persisted(raw: &[u8], intent: &Intent, recurrence_id: &str) -> bool {
 fn resend_delivered(after: Option<&str>) -> bool {
     after.is_some_and(|after| {
         matches!(
-            after
-                .split(',')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .trim_matches('"'),
+            crate::attendees::schedule_code(after),
             "1.0" | "1.1" | "1.2"
         )
     })
