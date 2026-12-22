@@ -117,7 +117,7 @@ pub fn query(
 
     let people = asked(attendees);
     let mut view = FreeBusyView {
-        own: periods_view(&own, from_at.as_second()..to_at.as_second(), &display),
+        own: periods_view(&own, from_at.as_second()..to_at.as_second(), &display).0,
         attendees: vec![],
         from: from.to_owned(),
         to: to.to_owned(),
@@ -188,16 +188,21 @@ pub fn query(
     view.attendees = people
         .into_iter()
         .zip(answers)
-        .map(|(one, answer)| AttendeeAvailability {
-            address: one.address,
-            name: one.name,
-            busy: periods_view(
+        .map(|(one, answer)| {
+            let (busy, too_many) = periods_view(
                 &answer.busy,
                 from_at.as_second()..to_at.as_second(),
                 &display,
-            ),
-            unknown: answer.unknown,
-            required: one.required,
+            );
+            AttendeeAvailability {
+                address: one.address,
+                name: one.name,
+                busy,
+                unknown: answer.unknown.or_else(|| {
+                    too_many.then(|| "too many busy times to show them all".to_owned())
+                }),
+                required: one.required,
+            }
         })
         .collect();
     Ok(view)
@@ -338,25 +343,36 @@ fn merge(mut periods: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
     merged
 }
 
-fn periods_view(periods: &[(i64, i64)], window: Range<i64>, display: &TimeZone) -> Vec<BusyPeriod> {
+/// The periods as the UI shows them, clipped to `window`, merged and capped;
+/// the flag says the cap cut some. Capping here, not on the raw answer, keeps
+/// out-of-range noise from hiding a real period.
+fn periods_view(
+    periods: &[(i64, i64)],
+    window: Range<i64>,
+    display: &TimeZone,
+) -> (Vec<BusyPeriod>, bool) {
     let window = Timestamp::from_second(window.start)
         .ok()
         .zip(Timestamp::from_second(window.end).ok())
         .map(|(start, end)| start..end);
     let Some(window) = window else {
-        return vec![];
+        return (vec![], false);
     };
     let clipped: Vec<(i64, i64)> = periods
         .iter()
         .filter_map(|(start, end)| clip(*start, *end, &window))
         .collect();
-    merge(clipped)
+    let merged = merge(clipped);
+    let too_many = merged.len() > MAX_PERIODS;
+    let shown = merged
         .into_iter()
+        .take(MAX_PERIODS)
         .map(|(start, end)| BusyPeriod {
             start: wall(start, display),
             end: wall(end, display),
         })
-        .collect()
+        .collect();
+    (shown, too_many)
 }
 
 /// `at` as wall clock in `display`: `YYYY-MM-DDTHH:MM`.
@@ -541,10 +557,6 @@ fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
                 if unknown.is_none() {
                     unknown.clone_from(&answer.unknown);
                 }
-            }
-            if busy.len() > MAX_PERIODS {
-                busy.truncate(MAX_PERIODS);
-                unknown = Some("too many busy times to show them all".to_owned());
             }
             if !answered && busy.is_empty() && unknown.is_none() {
                 unknown = Some("the server gave no answer for this attendee".to_owned());
@@ -809,6 +821,34 @@ mod tests {
         let answers = read_answer(body, &asked(&["one@example.org"]));
         assert!(answers[0].busy.is_empty());
         assert_eq!(answers[0].unknown, None);
+    }
+
+    #[test]
+    fn the_cap_counts_only_periods_inside_the_window() {
+        let display = TimeZone::UTC;
+        let window = ical_utc("20261216T000000Z").unwrap()..ical_utc("20261217T000000Z").unwrap();
+        // More periods than the cap, all outside the window: nothing shown,
+        // nothing cut.
+        let outside: Vec<(i64, i64)> = (0..300)
+            .map(|i| {
+                let start = ical_utc("20261220T000000Z").unwrap() + i;
+                (start, start + 1)
+            })
+            .collect();
+        assert_eq!(
+            periods_view(&outside, window.clone(), &display),
+            (vec![], false)
+        );
+        // More inside: capped, and said to be.
+        let inside: Vec<(i64, i64)> = (0..300)
+            .map(|i| {
+                let start = window.start + i * 60;
+                (start, start + 30)
+            })
+            .collect();
+        let (shown, too_many) = periods_view(&inside, window, &display);
+        assert_eq!(shown.len(), MAX_PERIODS);
+        assert!(too_many);
     }
 
     #[test]

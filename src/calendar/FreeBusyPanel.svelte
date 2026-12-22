@@ -218,7 +218,7 @@
 
 <section class="finder" aria-label="Find a time" bind:this={section} tabindex="-1">
   <div class="head">
-    <h3>Find a time</h3>
+    <h2>Find a time</h2>
     <button type="button" class="pill" aria-label="Close find a time" onclick={onclose}>×</button>
   </div>
   {#if loading}
@@ -264,8 +264,17 @@
     <div class="actions">
       <button type="button" class="pill" onclick={() => search(-1)}>Previous free</button>
       <button type="button" class="pill" onclick={() => search(1)}>Next free</button>
-      <button type="button" class="pill" onclick={() => resize(-15)}>Shorter</button>
-      <button type="button" class="pill" onclick={() => resize(15)}>Longer</button>
+      <button type="button" class="pill" disabled={duration <= 15} onclick={() => resize(-15)}>
+        Shorter
+      </button>
+      <button
+        type="button"
+        class="pill"
+        disabled={slot + duration >= rangeEnd}
+        onclick={() => resize(15)}
+      >
+        Longer
+      </button>
       <button
         type="button"
         class="pill chosen"
@@ -305,7 +314,7 @@
     display: flex;
     justify-content: space-between;
   }
-  h3 {
+  h2 {
     font-size: 0.9rem;
     margin: 0;
   }
@@ -368,8 +377,8 @@
       45deg,
       transparent,
       transparent 4px,
-      var(--line) 4px,
-      var(--line) 6px
+      var(--muted) 4px,
+      var(--muted) 6px
     );
   }
   .question {
