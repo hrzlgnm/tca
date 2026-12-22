@@ -131,7 +131,7 @@
       </form>
     </div>
     {#if calendar.readOnly && calendars.reminderDrafts[calendar.id]}
-      {@const reminder = calendars.reminderDrafts[calendar.id]}
+      {const reminder = $derived(calendars.reminderDrafts[calendar.id])}
       <form
         class="row reminder-calendar"
         onsubmit={(e) => (e.preventDefault(), calendars.saveCalendarReminder(calendar))}

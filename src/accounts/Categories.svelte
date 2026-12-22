@@ -80,8 +80,8 @@
   {#if names.length}
     <ul>
       {#each names as category (category.toLowerCase())}
-        {@const key = category.toLowerCase()}
-        {@const failure = pending.failure(key)}
+        {const key = $derived(category.toLowerCase())}
+        {const failure = $derived(pending.failure(key))}
         <li class="category">
           <span class="cname">{category}</span>
           <div class="swatches" role="group" aria-label={`Colour of ${category}`}>

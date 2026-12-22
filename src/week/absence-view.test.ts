@@ -5,7 +5,7 @@
 
 import { mdiAirplaneTakeoff, mdiLock } from '@mdi/js'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import type { AbsenceView, OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../contract'
 import {
   aCalendar,
@@ -1025,6 +1025,50 @@ test('an outside press while booking keeps the form open', async () => {
 
   release()
   await waitFor(() => expect(form()).toBeNull())
+})
+
+test('a booking answered after a view switch closed its form is still announced', async () => {
+  let release!: () => void
+  await openAbsenceForm({
+    tracker: ada,
+    bookGate: new Promise<void>((resolve) => (release = resolve)),
+  })
+  await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
+  const modes = screen.getByRole('group', { name: 'Week view' })
+  await fireEvent.click(within(modes).getByRole('button', { name: 'Calendar' }))
+  const form = () => screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  await waitFor(() => expect(form()).toBeNull())
+
+  release()
+  expect(await screen.findByText(/enquired — awaiting approval/)).toBeTruthy()
+})
+
+test('a form reopened during its outro starts fresh, and a late booking answer leaves it alone', async () => {
+  // The closing form's outro never ends, so the reopen lands during it.
+  const animate = vi
+    .spyOn(Element.prototype, 'animate')
+    .mockImplementation(
+      () =>
+        ({ cancel() {}, finished: new Promise(() => {}), currentTime: 0 }) as unknown as Animation,
+    )
+  onTestFinished(() => animate.mockRestore())
+  let release!: () => void
+  await openAbsenceForm({
+    tracker: ada,
+    bookGate: new Promise<void>((resolve) => (release = resolve)),
+  })
+  await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
+  const modes = screen.getByRole('group', { name: 'Week view' })
+  await fireEvent.click(within(modes).getByRole('button', { name: 'Calendar' }))
+  await fireEvent.click(within(modes).getByRole('button', { name: 'Calendar + Time tracking' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Tuesday' }))
+  const start = () => screen.getAllByLabelText<HTMLInputElement>(/Start date/).at(-1)!
+  await waitFor(() => expect(start().value).toBe('2026-12-15'))
+
+  release()
+  expect(await screen.findByText(/enquired — awaiting approval/)).toBeTruthy()
+  expect(start().value).toBe('2026-12-15')
+  expect(screen.getByRole('button', { name: 'Book Absence' })).toBeTruthy()
 })
 
 test('an overtime reduction does not block work booking', async () => {

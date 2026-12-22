@@ -4034,7 +4034,7 @@
             {date(column.day, { weekday: column.day === today ? 'long' : 'short' })}
           </span>
           {#if laneDays.has(i)}
-            {@const total = totals[i]}
+            {const total = $derived(totals[i])}
             <span
               class="tracked"
               title="Tracked {duration(total.tracked)}, planned {duration(total.planned)}"
@@ -4043,7 +4043,7 @@
             </span>
           {/if}
           {#if absenceBookable}
-            {@const lock = lockFor(column.day)}
+            {const lock = $derived(lockFor(column.day))}
             <button
               type="button"
               class="book-absence"
@@ -4074,13 +4074,14 @@
       style="height:{view === 'entries' && absenceBars.length === 0 ? 0 : allDayRows * 24 + 8}px"
     >
       {#each absenceBars as bar (bar.absence.id + '/' + bar.first)}
-        {@const first = cols[bar.first]}
-        {@const last = cols[bar.first + bar.span - 1]}
-        {@const absence = bar.absence}
-        {@const ruledOut =
+        {const first = $derived(cols[bar.first])}
+        {const last = $derived(cols[bar.first + bar.span - 1])}
+        {const absence = $derived(bar.absence)}
+        {const ruledOut = $derived(
           absence.status === 'declined' ||
-          absence.status === 'cancelled' ||
-          absence.status === 'approvalCancelled'}
+            absence.status === 'cancelled' ||
+            absence.status === 'approvalCancelled',
+        )}
         <button
           type="button"
           class={[
@@ -4105,10 +4106,10 @@
         </button>
       {/each}
       {#each bars as bar (key(bar.occurrence) + '/all-day')}
-        {@const first = cols[bar.first]}
-        {@const last = cols[bar.first + bar.span - 1]}
-        {@const ghostBar = isGhost(bar.occurrence)}
-        {@const classOf = classMark(bar.occurrence.class)}
+        {const first = $derived(cols[bar.first])}
+        {const last = $derived(cols[bar.first + bar.span - 1])}
+        {const ghostBar = $derived(isGhost(bar.occurrence))}
+        {const classOf = $derived(classMark(bar.occurrence.class))}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
         <article
           class={[
@@ -4178,7 +4179,7 @@
         <!-- A non-working Absence's days (#128): the lane's not-allowed
              surface, above the hatching but below the Time entries. -->
         {#each blocked as span (span.absence.id + '/block/' + span.day)}
-          {@const box = laneBox(cols[span.day], laneShare)}
+          {const box = $derived(laneBox(cols[span.day], laneShare))}
           <div
             class="absence-block"
             title="Cannot book work: {absenceTypeLabel(span.absence.absenceType)}"
@@ -4190,21 +4191,22 @@
           {#if view !== 'entries'}
             <div class="cards" in:fade={{ duration: motion(120) }}>
               {#each cards as card, i (`${key(card.occurrence)}/${card.day}`)}
-                {@const box = cardBox(card, eventColumn(card.day))}
-                {@const from = clockText(card.start)}
-                {@const to = clockText(card.endLabel)}
-                {@const ghostly = isGhost(card.occurrence)}
-                {@const classOf = classMark(card.occurrence.class)}
-                {@const times = span(card.occurrence)}
-                {@const day = visibleDays[card.day]}
+                {const box = $derived(cardBox(card, eventColumn(card.day)))}
+                {const from = $derived(clockText(card.start))}
+                {const to = $derived(clockText(card.endLabel))}
+                {const ghostly = $derived(isGhost(card.occurrence))}
+                {const classOf = $derived(classMark(card.occurrence.class))}
+                {const times = $derived(span(card.occurrence))}
+                {const day = $derived(visibleDays[card.day])}
                 <!-- Only the piece holding an end may resize it: a
                      continuation piece starts at 0 or ends at 24. -->
-                {@const startHere = !!times && splitWall(times.start).day === day}
-                {@const endHere =
+                {const startHere = $derived(!!times && splitWall(times.start).day === day)}
+                {const endHere = $derived(
                   !!times &&
-                  (splitWall(times.end).day === day ||
-                    (splitWall(times.end).minutes === 0 &&
-                      addDays(day, 1) === splitWall(times.end).day))}
+                    (splitWall(times.end).day === day ||
+                      (splitWall(times.end).minutes === 0 &&
+                        addDays(day, 1) === splitWall(times.end).day)),
+                )}
                 <article
                   class={[
                     'ev',
@@ -4278,10 +4280,10 @@
         {/key}
         {#each laneItems as item (item.kind === 'run' ? `run/${item.run.day}/${item.run.ids[0]}` : `span/${item.i}`)}
           {#if item.kind === 'span'}
-            {@const span = item.span}
-            {@const box = laneBox(cols[span.day], laneShare)}
-            {@const under = spanOccurrence(span)}
-            {@const lock = lockFor(visibleDays[span.day])}
+            {const span = $derived(item.span)}
+            {const box = $derived(laneBox(cols[span.day], laneShare))}
+            {const under = $derived(spanOccurrence(span))}
+            {const lock = $derived(lockFor(visibleDays[span.day]))}
             <button
               type="button"
               class={['untracked', { bookable: !!under && !lock }]}
@@ -4299,11 +4301,11 @@
               {#if span.end - span.start >= 0.5}<span>not tracked</span>{/if}
             </button>
           {:else}
-            {@const run = item.run}
-            {@const box = laneBox(cols[run.day], laneShare)}
-            {@const label = [run.customer, run.project].filter(Boolean).join(' · ')}
-            {@const height = run.end - run.start}
-            {@const customerColor = timeCustomerColorHex(run.colorCode)}
+            {const run = $derived(item.run)}
+            {const box = $derived(laneBox(cols[run.day], laneShare))}
+            {const label = $derived([run.customer, run.project].filter(Boolean).join(' · '))}
+            {const height = $derived(run.end - run.start)}
+            {const customerColor = $derived(timeCustomerColorHex(run.colorCode))}
             <div
               class={['lane', { stale: tracker?.needsLogin, colored: !!customerColor }]}
               style:--customer-color={customerColor}
@@ -4311,18 +4313,20 @@
                 2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
             >
               {#each run.parts as part, pi (part.id)}
-                {@const partHeight = part.end - part.start}
-                {@const nextPart = run.parts[pi + 1]}
-                {@const targetHeight = nextPart
-                  ? Math.min(
-                      Math.max(partHeight, MIN_CARD_HOURS),
-                      Math.max(nextPart.start - part.start, partHeight),
-                    )
-                  : Math.max(partHeight, MIN_CARD_HOURS)}
-                {@const heading = part.text || label}
-                {@const projected = projectedIds.has(part.id)}
-                {@const entry = entryById(part.id)}
-                {@const lock = entry && !projected ? entryLock(entry) : null}
+                {const partHeight = $derived(part.end - part.start)}
+                {const nextPart = $derived(run.parts[pi + 1])}
+                {const targetHeight = $derived(
+                  nextPart
+                    ? Math.min(
+                        Math.max(partHeight, MIN_CARD_HOURS),
+                        Math.max(nextPart.start - part.start, partHeight),
+                      )
+                    : Math.max(partHeight, MIN_CARD_HOURS),
+                )}
+                {const heading = $derived(part.text || label)}
+                {const projected = $derived(projectedIds.has(part.id))}
+                {const entry = $derived(entryById(part.id))}
+                {const lock = $derived(entry && !projected ? entryLock(entry) : null)}
                 <button
                   class={[
                     'run part',
@@ -4394,7 +4398,7 @@
           {/if}
         {/each}
         {#each lockedLane as { day, lock } (day)}
-          {@const box = laneBox(cols[day], laneShare)}
+          {const box = $derived(laneBox(cols[day], laneShare))}
           <div
             class="edit-lock"
             title={`Locked by the edit lock (${lock}): Time tracking is read-only before this day`}
@@ -4402,7 +4406,7 @@
           ></div>
         {/each}
         {#if lanePreview}
-          {@const box = laneBox(cols[lanePreview.column], laneShare)}
+          {const box = $derived(laneBox(cols[lanePreview.column], laneShare))}
           <div
             class="lane booking"
             data-testid="lane-preview"
@@ -4417,8 +4421,8 @@
           </div>
         {/if}
         {#if entryPreview && entryDrag}
-          {@const box = laneBox(cols[entryPreview.column], laneShare)}
-          {@const moving = entryDrag.entry}
+          {const box = $derived(laneBox(cols[entryPreview.column], laneShare))}
+          {const moving = $derived(entryDrag.entry)}
           <div
             class="lane booking moving"
             data-testid="entry-preview"
@@ -4436,7 +4440,7 @@
           </div>
         {/if}
         {#if visibleDays.includes(nowAt.day)}
-          {@const column = cols[visibleDays.indexOf(nowAt.day)]}
+          {const column = $derived(cols[visibleDays.indexOf(nowAt.day)])}
           <div class="nowall" style="top:{nowAt.hours * HOUR}px"></div>
           <div
             class="now"
@@ -4450,7 +4454,7 @@
   </div>
 
   {#if focusedEntry}
-    {@const reason = entryReason(focusedEntry)}
+    {const reason = $derived(entryReason(focusedEntry))}
     <p class="status entry" aria-live="polite">
       <b>
         {focusedEntry.text ||
@@ -4464,7 +4468,7 @@
       {/if}
     </p>
   {:else if selected}
-    {@const when = whenText(selected)}
+    {const when = $derived(whenText(selected))}
     <p class="status" aria-live="polite">
       <b>{selected.title}</b>
       {#if when}<span class="when">{when}</span>{/if}
@@ -4502,7 +4506,7 @@
   {/if}
 
   {#if laneOpen}
-    {@const run = laneOpen.run}
+    {const run = $derived(laneOpen.run)}
     <Popover
       anchor={laneOpen.anchor}
       label="Time entry: {run.customer}"
@@ -4524,7 +4528,7 @@
   {/if}
 
   {#if absenceOpen && absenceShown}
-    {@const absence = absenceShown}
+    {const absence = $derived(absenceShown)}
     <Popover
       anchor={absenceOpen.anchor}
       label="Absence: {absenceTypeLabel(absence.absenceType)}"
@@ -4545,20 +4549,25 @@
   {/if}
 
   {#if bookingAbsence}
-    {@const opening = bookingAbsence}
-    <AbsenceDialog
-      anchor={opening.anchor}
-      start={opening.start}
-      login={tracker?.email ?? null}
-      {zone}
-      onbooked={(absence) => absenceBooked(absence, opening)}
-      onremoved={(entryId) => {
-        entryWrites.remove(entryId)
-        reload()
-      }}
-      onfailed={() => void resync()}
-      onclose={() => (bookingAbsence = null)}
-    />
+    {#key bookingAbsence}
+      <!-- Fixed for this form's life, so not a $derived: a late answer must
+           name the form that asked, not the one open by then, if any. -->
+      <!-- svelte-ignore state_referenced_locally -->
+      {const opening = bookingAbsence}
+      <AbsenceDialog
+        anchor={opening.anchor}
+        start={opening.start}
+        login={tracker?.email ?? null}
+        {zone}
+        onbooked={(absence) => absenceBooked(absence, opening)}
+        onremoved={(entryId) => {
+          entryWrites.remove(entryId)
+          reload()
+        }}
+        onfailed={() => void resync()}
+        onclose={() => (bookingAbsence = null)}
+      />
+    {/key}
   {/if}
 
   {#if editing}
@@ -4591,8 +4600,11 @@
   {/if}
 
   {#if tracking}
-    {@const opening = tracking.opening}
-    {#key tracking.target.kind === 'event' ? key(tracking.target.occurrence) : tracking.target.kind === 'manual' ? `${tracking.target.span.start}/${tracking.target.span.end}` : `entry:${tracking.target.entry.id}:${tracking.target.apply}:${tracking.target.entry.start}`}
+    {#key tracking.target.kind === 'event' ? key(tracking.target.occurrence) : tracking.target.kind === 'manual' ? `${tracking.target.span.start}/${tracking.target.span.end}` : `entry:${tracking.opening}`}
+      <!-- Fixed for this dialog's life, so not a $derived: a late save must
+           name the opening that asked, not the one open by then (#517). -->
+      <!-- svelte-ignore state_referenced_locally -->
+      {const opening = tracking.opening}
       <TrackDialog
         anchor={tracking.anchor}
         target={tracking.target}
@@ -4612,7 +4624,7 @@
   {/if}
 
   {#if asking}
-    {@const prompt = asking}
+    {const prompt = $derived(asking)}
     <Popover
       anchor={anchorOf}
       label="{prompt.title} “{prompt.occurrence.title}”"
