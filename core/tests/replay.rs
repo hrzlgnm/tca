@@ -710,6 +710,57 @@ fn a_moved_invitation_is_told_whether_the_push_or_the_pull_finds_it() {
     assert!(rig_get(&url).unwrap().contains("PARTSTAT=DECLINED"));
 }
 
+/// Issue #579: "this and following" leaves the old Series shortened and a new
+/// one linked to it. One sync brings both, and the new one is told as moved;
+/// a Calendar's first sync tells nothing.
+#[test]
+fn a_moved_split_off_series_is_told_by_the_sync_that_brings_both_halves() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "replay", "cutoff");
+    let url = |name: &str| format!("{}{}{name}.ics", rig_url(), scratch.href);
+    let sync = || Sync::new().sync_account(&store, &creds(id), now(), false);
+    let told = || take_invitation_notices(&lock(&store), "UTC", now()).unwrap();
+    let known_as = || {
+        lock(&store)
+            .set_account_user_addresses(id, &["me@example.com".into()])
+            .unwrap()
+    };
+    let series = |uid: &str, sibling: &str, rule: &str, day: &str, hour: &str| {
+        INVITATION
+            .replace(
+                "UID:invite@tca",
+                &format!("UID:{uid}{sibling}\r\nRRULE:{rule}"),
+            )
+            .replace("20261214T09", &format!("{day}T{hour}"))
+    };
+    let link = |uid: &str| format!("\r\nRELATED-TO;RELTYPE=SIBLING:{uid}");
+    let whole = series("old@tca", "", "FREQ=WEEKLY", "20261214", "09");
+    rig_put(&url("old"), whole.as_bytes());
+    sync().unwrap();
+    known_as();
+    assert_eq!(told(), []);
+
+    let head = series(
+        "old@tca",
+        &link("new@tca"),
+        "FREQ=WEEKLY;UNTIL=20270104T085959Z",
+        "20261214",
+        "09",
+    );
+    let tail = series("new@tca", &link("old@tca"), "FREQ=WEEKLY", "20270104", "11");
+    rig_edit(&url("old"), |_| head.clone());
+    rig_put(&url("new"), tail.as_bytes());
+    sync().unwrap();
+    let notices = told();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].id.uid, "new@tca");
+    assert_eq!(
+        notices[0].body,
+        "Series: New time: Mon 4 Jan 2027, 11:00–11:15 (was Mon 4 Jan 2027, 09:00–09:15)"
+    );
+}
+
 #[test]
 fn a_reply_to_an_invitation_replaced_at_its_href_is_dropped_without_a_put() {
     let (_dir, store) = rig();

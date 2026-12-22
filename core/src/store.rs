@@ -1118,11 +1118,11 @@ pub struct LocalEvent {
     /// A Conflict waits on this Event for the user to decide.
     pub conflict: bool,
     /// The copy the user last saw, when the organizer has since changed the
-    /// Invitation's time or place (issue #567).
+    /// Invitation's time, place or repeat (issue #567).
     pub last_seen: Option<EventResource>,
 }
 
-/// An organizer's change to an Invitation's time or place, as sync stored it.
+/// An organizer's change to an Invitation's time, place or repeat, as sync stored it.
 #[derive(Clone, Debug)]
 pub struct ArrivedChange {
     pub calendar: CalendarId,
@@ -1136,6 +1136,9 @@ pub struct Store {
     /// In memory only: the stored last-seen copy keeps the card marked, so a
     /// crash loses no more than the notification.
     arrived: RefCell<Vec<ArrivedChange>>,
+    /// The Events first stored since their Calendar's last finished sync, by
+    /// UID: a Series cut off from one of these is as new as it is.
+    first_copies: RefCell<HashSet<(CalendarId, String)>>,
     /// Pending changes a push has picked up and not yet recorded an
     /// outcome for (issue #80): discard refuses them, since the
     /// write may be on the wire. Kept in memory only, so a crash
@@ -1331,6 +1334,7 @@ impl Store {
         Ok(Self {
             conn,
             arrived: RefCell::default(),
+            first_copies: RefCell::default(),
             in_flight: RefCell::default(),
             calendar_sync: RefCell::default(),
         })
@@ -3343,6 +3347,9 @@ impl Store {
                 state.last_reconcile.map(|ts| ts.as_second())
             ],
         )?;
+        self.first_copies
+            .borrow_mut()
+            .retain(|(stored, _)| *stored != calendar);
         Ok(())
     }
 
@@ -3379,8 +3386,8 @@ impl Store {
     }
 
     /// Reads a fetched copy against the stored one: whether it is an
-    /// Invitation whose time or place its organizer changed. A copy new to
-    /// the store changes nothing, and neither does one the user can't be
+    /// Invitation whose time, place or repeat its organizer changed. A copy
+    /// new to the store changes nothing but as [`Self::read_first`] says, and neither does one the user can't be
     /// told to be only an attendee of.
     fn read_fetched(
         &self,
@@ -3405,7 +3412,7 @@ impl Store {
             )
             .optional()?;
         let Some((before_raw, last_seen)) = stored else {
-            return Ok(unchanged(None));
+            return self.read_first(calendar, event);
         };
         if before_raw == raw {
             return Ok(unchanged(last_seen));
@@ -3432,6 +3439,107 @@ impl Store {
                 now: event,
             }),
         })
+    }
+
+    /// Reads the first copy of an Event: new to the user, unless it is a
+    /// Series its organizer cut off from an Invitation stored by an earlier
+    /// sync (issue #579). That one's copy is then what the user last saw.
+    fn read_first(
+        &self,
+        calendar: CalendarId,
+        event: EventResource,
+    ) -> Result<FetchedCopy, StoreError> {
+        let uid = event.uid().to_owned();
+        let key = (calendar, uid.clone());
+        let cut_from = self.cut_from(calendar, &event)?;
+        self.first_copies.borrow_mut().insert(key);
+        let mut copy = FetchedCopy {
+            uid,
+            last_seen: None,
+            arrived: None,
+        };
+        let Some((before, last_seen)) = cut_from else {
+            return Ok(copy);
+        };
+        if EventResource::parse(&last_seen).is_ok_and(|seen| event.may_have_moved_since(&seen)) {
+            copy.last_seen = Some(last_seen);
+        }
+        copy.arrived = event
+            .may_have_moved_since(&before)
+            .then_some(ArrivedChange {
+                calendar,
+                before,
+                now: event,
+            });
+        Ok(copy)
+    }
+
+    /// The Series `event` was cut off from, and the copy of it the user last
+    /// saw. Of several it is linked to, the latest: one split again keeps
+    /// its older links.
+    fn cut_from(
+        &self,
+        calendar: CalendarId,
+        event: &EventResource,
+    ) -> Result<Option<(EventResource, Vec<u8>)>, StoreError> {
+        let siblings = event.siblings();
+        let Some((start, _)) = event.times() else {
+            return Ok(None);
+        };
+        if siblings.is_empty() || self.sync_state(calendar)? == SyncState::default() {
+            return Ok(None);
+        }
+        // Stored under another href already: renamed, not new.
+        let known: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM resources WHERE calendar_id = ?1 AND uid = ?2)",
+            params![calendar.0, event.uid()],
+            |row| row.get(0),
+        )?;
+        let me = self.user_addresses(calendar)?;
+        if known || me.is_empty() || !event.is_invitation(&me) {
+            return Ok(None);
+        }
+        let mut found: Option<(i64, EventResource, Vec<u8>)> = None;
+        for uid in siblings {
+            if self
+                .first_copies
+                .borrow()
+                .contains(&(calendar, uid.clone()))
+            {
+                continue;
+            }
+            let stored: Option<(Vec<u8>, Option<Vec<u8>>)> = self
+                .conn
+                .query_row(
+                    "SELECT raw, last_seen_raw FROM resources
+                      WHERE calendar_id = ?1 AND uid = ?2 AND deleted_at IS NULL",
+                    params![calendar.0, uid],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((raw, last_seen)) = stored else {
+                continue;
+            };
+            let Ok(old) = EventResource::parse(&raw) else {
+                continue;
+            };
+            let Some((old_start, _)) = old.times() else {
+                continue;
+            };
+            // The link goes both ways: only the later one was cut off, and
+            // nobody but its organizer cuts a Series.
+            if old_start < start
+                && old.is_series()
+                && old.is_invitation(&me)
+                && old.same_organizer(event)
+                && found
+                    .as_ref()
+                    .is_none_or(|(latest, ..)| old_start > *latest)
+            {
+                found = Some((old_start, old, last_seen.unwrap_or(raw)));
+            }
+        }
+        Ok(found.map(|(_, old, last_seen)| (old, last_seen)))
     }
 
     /// The addresses the user is known by in `calendar`'s Account; empty

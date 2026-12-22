@@ -1174,7 +1174,7 @@
       <div id="changes-text">
         <p>The organizer changed this Invitation.</p>
         {#each changes as change (change.recurrenceId)}
-          {const { time, location } = $derived(change)}
+          {const { time, location, repeat } = $derived(change)}
           {const of = $derived(partText(change, zone))}
           {#if time}<p>
               {of}Time: <s>{spanText(time.from, zone)}</s> → {spanText(time.to, zone)}
@@ -1182,6 +1182,7 @@
           {#if location}<p>
               {of}Place: <s>{placeText(location.from)}</s> → {placeText(location.to)}
             </p>{/if}
+          {#if repeat}<p>{of}Repeat: <s>{repeat.from}</s> → {repeat.to}</p>{/if}
         {/each}
       </div>
     {/if}

@@ -5236,6 +5236,24 @@ fn rule_parts(line: &IcalLine<'_>) -> Vec<String> {
     line.raw_value_str().split(';').map(str::to_owned).collect()
 }
 
+/// Lets every rule of a component go on forever.
+fn drop_rule_end(component: &mut IcalCst<'_>) {
+    for item in &mut component.items {
+        let IcalItem::Prop(line) = item else { continue };
+        if !line.name.get().eq_ignore_ascii_case("RRULE") {
+            continue;
+        }
+        let mut parts = rule_parts(line);
+        parts.retain(|part| {
+            let name = part.split('=').next().unwrap_or_default().trim();
+            !name.eq_ignore_ascii_case("UNTIL") && !name.eq_ignore_ascii_case("COUNT")
+        });
+        if !parts.is_empty() {
+            set_rule_value(line, &parts);
+        }
+    }
+}
+
 /// Writes a rule's value back as its `;`-separated parts, each part its own
 /// component of `,`-separated values, so no separator is escaped into the
 /// text. The first part replaces the whole value; the rest replace their

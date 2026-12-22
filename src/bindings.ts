@@ -668,15 +668,19 @@ export type ImportedEvent = {
 	href: string,
 };
 
-/**  A changed time or place of an Invitation. */
+/**  A changed time, place or repeat of an Invitation. */
 export type InvitationChange = {
 	part: ChangedPart,
 	/**  The changed Occurrence's identity; `null` for the whole Event. */
 	recurrenceId?: string | null,
-	/**  When it was before the change; a Series' first Occurrence. */
+	/**
+	 *  When it was before the change; a Series' first Occurrence, or the one
+	 *  a Series cut off from it begins next to.
+	 */
 	before: TimeSpan,
 	time?: TimeChange | null,
 	location?: PlaceChange | null,
+	repeat?: RepeatChange | null,
 };
 
 export type JoinMeetingEvent = string;
@@ -760,7 +764,7 @@ export type OccurrenceDetail = {
 	 */
 	conflict?: ConflictView | null,
 	/**
-	 *  Every undismissed change to the Invitation's time or place, when one
+	 *  Every undismissed change to the Invitation's time, place or repeat, when one
 	 *  concerns this Occurrence.
 	 */
 	invitationChanges: InvitationChange[],
@@ -830,7 +834,7 @@ export type OccurrenceView = {
 	 */
 	deliveryFailed: boolean,
 	/**
-	 *  The organizer changed the time or place of this Invitation, or of
+	 *  The organizer changed the time, place or repeat of this Invitation, or of
 	 *  its whole Series, and the user has not dismissed that yet.
 	 */
 	changed: boolean,
@@ -1039,6 +1043,15 @@ export type ReminderView = {
 	meetingUrl?: string | null,
 	startAt?: string | null,
 	endAt?: string | null,
+};
+
+/**
+ *  How the Event repeats, in words (as [`crate::ical::RecurrenceView`]'s
+ *  summary), without its end.
+ */
+export type RepeatChange = {
+	from: string,
+	to: string,
 };
 
 /**  Where the user's most recent Reply stands. */
