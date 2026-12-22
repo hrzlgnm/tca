@@ -31,7 +31,10 @@ export function parseAttendee(text: string): AttendeeInput | null {
   const named = /^(.*)<([^<>]*)>$/.exec(text.trim())
   const address = (named ? named[2] : text).trim().replace(/^mailto:/i, '')
   if (!/^[^\s@<>",;]+@[^\s@<>",;]+$/.test(address)) return null
-  const name = named?.[1].trim().replace(/^"(.*)"$/, '$1')
+  // Inside quotes a backslash escapes the character after it.
+  const name = named?.[1]
+    .trim()
+    .replace(/^"(.*)"$/, (_, quoted: string) => quoted.replace(/\\(.)/g, '$1'))
   return { address, name: name || null, role: 'required' }
 }
 
