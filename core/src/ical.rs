@@ -1785,7 +1785,11 @@ impl EventResource {
             Edit::SetPartstat { .. } => false,
         };
         if updates_meeting {
-            self.updating_meeting(|event| event.apply_edit(edit))
+            let occurrence = match edit {
+                Edit::Occurrence { recurrence_id, .. } => Some(recurrence_id.as_str()),
+                _ => None,
+            };
+            self.updating_meeting(occurrence, |event| event.apply_edit(edit))
         } else {
             self.apply_edit(edit)
         }
@@ -1798,13 +1802,34 @@ impl EventResource {
     /// landed, bumps nothing.
     fn updating_meeting<E>(
         &mut self,
+        occurrence: Option<&str>,
         edit: impl FnOnce(&mut Self) -> Result<(), E>,
     ) -> Result<(), E> {
-        if !self.organizer_with_attendees() {
+        // An emptied attendee list leaves the ORGANIZER behind: inviting
+        // somebody again is a later revision too.
+        if !self
+            .vevents()
+            .any(|event| prop_line(event, "ORGANIZER").is_some())
+        {
             return edit(self);
         }
-        let before: Vec<_> = self.vevents().map(shared_text).collect();
+        let was_meeting = self.organizer_with_attendees();
+        let mut before: Vec<_> = self.vevents().map(shared_text).collect();
+        // A new Override is measured against the Occurrence as the Series
+        // gave it. Where none can be made, the edit itself says why.
+        if let Some(recurrence_id) = occurrence {
+            let mut unedited = self.clone();
+            if unedited
+                .apply_override(recurrence_id, &Changes::default())
+                .is_ok()
+            {
+                before.extend(unedited.vevents().map(shared_text));
+            }
+        }
         edit(self)?;
+        if !was_meeting && !self.organizer_with_attendees() {
+            return Ok(());
+        }
         for component in &mut self.cst.items {
             let IcalItem::Component(component) = component else {
                 continue;
@@ -1918,7 +1943,7 @@ impl EventResource {
     /// Idempotent, so a replay may find the truncate already landed: a
     /// Series already generating nothing at or after the cut is left as is.
     pub fn truncate_at(&mut self, at: &str) -> Result<(), SplitError> {
-        self.updating_meeting(|event| event.truncate_inner(at))
+        self.updating_meeting(None, |event| event.truncate_inner(at))
     }
 
     fn truncate_inner(&mut self, at: &str) -> Result<(), SplitError> {
@@ -3456,7 +3481,7 @@ impl EventResource {
     /// only the Override component goes, leaving the former Primary, and
     /// repeating the delete changes nothing more.
     pub fn exclude_occurrence(&mut self, recurrence_id: &str) -> Result<(), EditError> {
-        self.updating_meeting(|event| event.exclude_component(recurrence_id))
+        self.updating_meeting(None, |event| event.exclude_component(recurrence_id))
     }
 
     fn exclude_component(&mut self, recurrence_id: &str) -> Result<(), EditError> {

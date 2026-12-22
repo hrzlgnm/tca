@@ -3057,6 +3057,59 @@ fn only_an_organizer_update_moves_the_sequence() {
 }
 
 #[test]
+fn a_new_override_moves_the_sequence_only_for_a_meeting_change() {
+    let sequence = |changes| {
+        let mut event = EventResource::parse(MEETING).unwrap();
+        event.apply_override("20270106T080000Z", &changes).unwrap();
+        let mut edited = EventResource::parse(MEETING).unwrap();
+        edited
+            .try_apply(&Edit::Occurrence {
+                recurrence_id: "20270106T080000Z".into(),
+                changes,
+            })
+            .unwrap();
+        // The Override is made either way; only its SEQUENCE differs.
+        assert_eq!(unfolded(&event).len(), unfolded(&edited).len());
+        unfolded(&edited)
+            .into_iter()
+            .filter(|line| line.starts_with("SEQUENCE:"))
+            .collect::<Vec<_>>()
+    };
+    // The location is already so: only the user's own Reminder is new.
+    let own = Changes {
+        location: Some("Here".into()),
+        reminders: Some(vec![10]),
+        ..Changes::default()
+    };
+    assert_eq!(sequence(own.clone()), ["SEQUENCE:3", "SEQUENCE:3"]);
+    assert_eq!(
+        sequence(Changes {
+            location: Some("There".into()),
+            ..own
+        }),
+        ["SEQUENCE:3", "SEQUENCE:4"]
+    );
+}
+
+#[test]
+fn inviting_again_after_everyone_left_is_a_new_revision() {
+    let emptied: String = MEETING
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("ATTENDEE"))
+        .collect();
+    let invite = Edit::Update(Changes {
+        attendees: vec![AttendeeChange::Add {
+            address: "mailto:new@example.org".into(),
+            name: None,
+            role: AttendeeRole::Required,
+        }],
+        ..Changes::default()
+    });
+    let (_, added) = edited(&emptied, &invite);
+    assert!(added.contains(&"SEQUENCE:4".to_owned()), "{added:?}");
+}
+
+#[test]
 fn the_first_attendee_makes_the_user_the_organizer() {
     let raw = MEETING
         .split_inclusive("\r\n")
