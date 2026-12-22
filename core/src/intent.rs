@@ -412,7 +412,7 @@ impl Intent {
 }
 
 /// Reads the [`Changes`] fields of a stored payload; absent ones stay `None`.
-/// Attendees that don't read make the whole payload unreadable: dropping them
+/// Attendees or an organizer that don't read make the whole payload unreadable: dropping them
 /// would push the rest as if nobody had been invited.
 fn changes_in(intent: &Value) -> Option<Changes> {
     let instant = |name: &str| intent.get(name).and_then(Value::as_i64);
@@ -461,10 +461,10 @@ fn changes_in(intent: &Value) -> Option<Changes> {
         recurrence: intent
             .get("recurrence")
             .and_then(|value| serde_json::from_value::<RecurrenceChange>(value.clone()).ok()),
-        organizer: intent
-            .get("organizer")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        organizer: match intent.get("organizer") {
+            Some(organizer) => Some(organizer.as_str()?.to_owned()),
+            None => None,
+        },
         attendees: match intent.get("attendees") {
             Some(attendees) => serde_json::from_value(attendees.clone()).ok()?,
             None => vec![],
