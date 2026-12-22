@@ -4549,20 +4549,25 @@
   {/if}
 
   {#if bookingAbsence}
-    {const opening = $derived(bookingAbsence)}
-    <AbsenceDialog
-      anchor={opening.anchor}
-      start={opening.start}
-      login={tracker?.email ?? null}
-      {zone}
-      onbooked={(absence) => absenceBooked(absence, opening)}
-      onremoved={(entryId) => {
-        entryWrites.remove(entryId)
-        reload()
-      }}
-      onfailed={() => void resync()}
-      onclose={() => (bookingAbsence = null)}
-    />
+    {#key bookingAbsence}
+      <!-- Fixed for this form's life, so not a $derived: a late answer must
+           name the form that asked, not the one open by then, if any. -->
+      <!-- svelte-ignore state_referenced_locally -->
+      {const opening = bookingAbsence}
+      <AbsenceDialog
+        anchor={opening.anchor}
+        start={opening.start}
+        login={tracker?.email ?? null}
+        {zone}
+        onbooked={(absence) => absenceBooked(absence, opening)}
+        onremoved={(entryId) => {
+          entryWrites.remove(entryId)
+          reload()
+        }}
+        onfailed={() => void resync()}
+        onclose={() => (bookingAbsence = null)}
+      />
+    {/key}
   {/if}
 
   {#if editing}
