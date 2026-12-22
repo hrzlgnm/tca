@@ -175,17 +175,26 @@
   // unknown; what is unknown can't be checked and so can't block.
   const blocking = $derived(rows.filter((row) => row.required).flatMap((row) => row.busy))
 
-  const isFree = (at: number) =>
-    !blocking.some(([busyFrom, busyTo]) => at < busyTo && busyFrom < at + duration)
+  /** Whether `span` minutes from `at` miss every blocking period. */
+  const fits = (at: number, span: number) =>
+    !blocking.some(([busyFrom, busyTo]) => at < busyTo && busyFrom < at + span)
 
   let announced = $state('')
   function search(direction: 1 | -1) {
     const step = 15
-    const last = rangeEnd - duration
-    for (let at = slot + direction * step; at >= rangeStart && at <= last; at += direction * step) {
-      if (isFree(at)) {
+    // The form refuses off-grid times, so a suggested slot and its length
+    // are on the quarter hour - even from an Event that is not.
+    const length = Math.ceil(duration / step) * step
+    const last = rangeEnd - length
+    const edge =
+      direction > 0
+        ? Math.ceil((slot + step) / step) * step
+        : Math.floor((slot - step) / step) * step
+    for (let at = edge; at >= rangeStart && at <= last; at += direction * step) {
+      if (fits(at, length)) {
         slot = at
-        announced = `Free time: ${clockOf(at)}–${clockOf(at + duration)}`
+        duration = length
+        announced = `Free time: ${clockOf(at)}–${clockOf(at + length)}`
         return
       }
     }
@@ -286,6 +295,14 @@
     {#if announced}
       <p class="note" role="status">{announced}</p>
     {/if}
+    <details class="as-text">
+      <summary>Times as text</summary>
+      <ul>
+        {#each rows as row (row.key)}
+          <li>{rowText(row)}</li>
+        {/each}
+      </ul>
+    </details>
     {#if unknown.length}
       <p class="note">
         {unknown.map((row) => `${row.label}: ${row.unknown}`).join('; ')}. What is unknown does not
@@ -409,6 +426,14 @@
     flex-wrap: wrap;
     gap: 0.4rem;
     margin-top: 0.4rem;
+  }
+  .as-text {
+    font-size: 12.5px;
+    margin: 0.4rem 0;
+  }
+  .as-text ul {
+    margin: 0.2rem 0;
+    padding-left: 1.1rem;
   }
   /* Readable text, not secondary decoration: --muted misses AA on the dark
    * surface (ADR 0014). */

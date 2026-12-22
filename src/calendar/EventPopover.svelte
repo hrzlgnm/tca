@@ -1794,7 +1794,14 @@
               This Calendar's server can't send Invitations, so nobody can be invited here.
             </p>
           {:else if attendees.length && !allDay}
-            <button type="button" class="pill" onclick={() => (finding = true)}>
+            <button
+              type="button"
+              class="pill"
+              onclick={() => {
+                // An address still in the field is one of the attendees.
+                if (commitAttendee()) finding = true
+              }}
+            >
               Find a time…
             </button>
           {/if}
