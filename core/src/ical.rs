@@ -1035,7 +1035,7 @@ impl EventResource {
         let no_repeat = |effective_weekdays| RecurrenceView {
             kind: RecurrenceKind::None,
             rule: None,
-            summary: "Does not repeat".into(),
+            summary: NO_REPEAT.into(),
             effective_weekdays,
         };
         let Some(primary) = self.primary() else {
@@ -1090,13 +1090,13 @@ impl EventResource {
             .iter()
             .map(|(raw, rule)| match rule {
                 Some(rule) => describe_rule(rule, start, clock.as_ref(), until_is_utc(raw)),
-                None => format!("Custom repeat ({raw})"),
+                None => custom_repeat(raw),
             })
             .collect::<Vec<_>>()
             .join("; ");
         if summary.is_empty() {
             // RDATE/EXDATE alone: still a sentence, not a fragment.
-            summary = "No repeat rule".into();
+            summary = NO_RULE.into();
         }
         let mut add = |text: String| {
             if !summary.is_empty() {
@@ -5048,6 +5048,30 @@ fn weekday_name(weekday: IcalRecurWeekday) -> &'static str {
     NAMES[usize::from(iso_of(weekday)).saturating_sub(1) % 7]
 }
 
+/// How an Event without a rule repeats, in words.
+const NO_REPEAT: &str = "Does not repeat";
+
+/// How a Series of single dates repeats, in words.
+const NO_RULE: &str = "No repeat rule";
+
+/// A rule nothing here can word.
+fn custom_repeat(raw: &str) -> String {
+    format!("Custom repeat ({raw})")
+}
+
+/// The crate weekday of an ISO number, the inverse of [`iso_of`].
+fn weekday_of_iso(iso: u8) -> IcalRecurWeekday {
+    match iso {
+        1 => IcalRecurWeekday::Monday,
+        2 => IcalRecurWeekday::Tuesday,
+        3 => IcalRecurWeekday::Wednesday,
+        4 => IcalRecurWeekday::Thursday,
+        5 => IcalRecurWeekday::Friday,
+        6 => IcalRecurWeekday::Saturday,
+        _ => IcalRecurWeekday::Sunday,
+    }
+}
+
 /// The ISO number of a crate weekday, 1 = Monday to 7 = Sunday.
 fn iso_of(weekday: IcalRecurWeekday) -> u8 {
     match weekday {
@@ -5184,14 +5208,8 @@ fn bound_rule(component: &mut IcalCst<'_>, until: &str) {
     };
     let bound = format!("UNTIL={until}");
     let mut parts = rule_parts(line);
-    parts.retain(|part| {
-        part.split_once('=')
-            .is_none_or(|(name, _)| !name.trim().eq_ignore_ascii_case("COUNT"))
-    });
-    match parts.iter_mut().find(|part| {
-        part.split_once('=')
-            .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("UNTIL"))
-    }) {
+    parts.retain(|part| !part_is(part, "COUNT"));
+    match parts.iter_mut().find(|part| part_is(part, "UNTIL")) {
         Some(found) => *found = bound,
         None => parts.push(bound),
     }
@@ -5206,10 +5224,7 @@ fn recount_rule(component: &mut IcalCst<'_>, before: u32) {
         return;
     };
     let mut parts = rule_parts(line);
-    let Some(count) = parts.iter().position(|part| {
-        part.split_once('=')
-            .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("COUNT"))
-    }) else {
+    let Some(count) = parts.iter().position(|part| part_is(part, "COUNT")) else {
         return;
     };
     let kept = parts[count]
@@ -5234,6 +5249,27 @@ fn rrule_line_mut<'c, 'i>(component: &'c mut IcalCst<'i>) -> Option<&'c mut Ical
 /// A rule value's `;`-separated parts, as owned text.
 fn rule_parts(line: &IcalLine<'_>) -> Vec<String> {
     line.raw_value_str().split(';').map(str::to_owned).collect()
+}
+
+/// Whether a rule's part is the one called `name`.
+fn part_is(part: &str, name: &str) -> bool {
+    part.split_once('=')
+        .is_some_and(|(found, _)| found.trim().eq_ignore_ascii_case(name))
+}
+
+/// Lets every rule of a component go on forever.
+fn drop_rule_end(component: &mut IcalCst<'_>) {
+    for item in &mut component.items {
+        let IcalItem::Prop(line) = item else { continue };
+        if !line.name.get().eq_ignore_ascii_case("RRULE") {
+            continue;
+        }
+        let mut parts = rule_parts(line);
+        parts.retain(|part| !part_is(part, "UNTIL") && !part_is(part, "COUNT"));
+        if !parts.is_empty() {
+            set_rule_value(line, &parts);
+        }
+    }
 }
 
 /// Writes a rule's value back as its `;`-separated parts, each part its own

@@ -51,7 +51,7 @@ pub(crate) struct Facts {
     /// The user's addresses in the Event's Calendar, for what differs per
     /// Occurrence.
     me: Vec<String>,
-    /// Changes to its time or place the user has not dismissed.
+    /// Changes to its time, place or repeat the user has not dismissed.
     moved: Vec<Moved>,
 }
 

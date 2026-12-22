@@ -283,7 +283,7 @@ pub struct OccurrenceView {
     /// The server could not deliver the user's Reply, or an Invitation to
     /// an Event they organize.
     pub delivery_failed: bool,
-    /// The organizer changed the time or place of this Invitation, or of
+    /// The organizer changed the time, place or repeat of this Invitation, or of
     /// its whole Series, and the user has not dismissed that yet.
     pub changed: bool,
     pub pending: bool,
@@ -619,7 +619,7 @@ pub struct OccurrenceDetail {
     /// The change the server did not take, other than a Reply, which has
     /// its own state.
     pub conflict: Option<ConflictView>,
-    /// Every undismissed change to the Invitation's time or place, when one
+    /// Every undismissed change to the Invitation's time, place or repeat, when one
     /// concerns this Occurrence.
     pub invitation_changes: Vec<InvitationChange>,
 }

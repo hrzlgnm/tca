@@ -1205,13 +1205,13 @@
           : undefined
   /** What a card's mark stands for, as its tooltip. */
   const markTitle = (occurrence: OccurrenceView) =>
-    [unsettled(occurrence), occurrence.changed && 'The organizer changed its time or place']
+    [unsettled(occurrence), occurrence.changed && 'The organizer changed its time, place or repeat']
       .filter(Boolean)
       .join('. ') || undefined
   /** The same for the end of the card's accessible name, unless the change
    * is merely on its way. */
   const unsettledLabel = (occurrence: OccurrenceView) => {
-    const changed = occurrence.changed ? ', time or place changed' : ''
+    const changed = occurrence.changed ? ', time, place or repeat changed' : ''
     if (occurrence.pending && !occurrence.conflict) return changed
     if (!occurrence.conflict && !occurrence.deliveryFailed) return changed
     return `, ${lowerFirst(unsettled(occurrence) ?? '')}${changed}`

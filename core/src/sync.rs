@@ -777,7 +777,11 @@ impl Sync {
         now: Timestamp,
         force_reconcile: bool,
     ) -> Result<SyncReport, SyncError> {
-        let state = lock(store).sync_state(calendar.id)?;
+        let state = {
+            let guard = lock(store);
+            guard.begin_pull(calendar.id);
+            guard.sync_state(calendar.id)?
+        };
         let full_due = state.last_reconcile.is_none_or(|last| {
             // A checkpoint in the future means the clock moved backward:
             // reconcile rather than postponing a day past the interval.

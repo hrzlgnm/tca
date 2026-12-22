@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-//! An organizer's change to an Invitation's time or place (issue #567), told
+//! An organizer's change to an Invitation's time, place or repeat, told
 //! in the popover until the user dismisses it, and in words, once, as a
 //! desktop notification when sync brings it in.
 
@@ -53,17 +53,28 @@ pub struct PlaceChange {
     pub to: Option<String>,
 }
 
-/// A changed time or place of an Invitation.
+/// How the Event repeats, in words (as [`crate::ical::RecurrenceView`]'s
+/// summary), without its end.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepeatChange {
+    pub from: String,
+    pub to: String,
+}
+
+/// A changed time, place or repeat of an Invitation.
 #[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InvitationChange {
     pub part: ChangedPart,
     /// The changed Occurrence's identity; `null` for the whole Event.
     pub recurrence_id: Option<String>,
-    /// When it was before the change; a Series' first Occurrence.
+    /// When it was before the change; a Series' first Occurrence, or the one
+    /// at which another was Split off it.
     pub before: TimeSpan,
     pub time: Option<TimeChange>,
     pub location: Option<PlaceChange>,
+    pub repeat: Option<RepeatChange>,
 }
 
 /// A desktop notification about a change that just arrived.
@@ -116,6 +127,10 @@ pub(crate) fn describe(
                 .location
                 .clone()
                 .map(|(from, to)| PlaceChange { from, to }),
+            repeat: one
+                .repeat
+                .clone()
+                .map(|(from, to)| RepeatChange { from, to }),
         })
         .collect()
 }
@@ -196,6 +211,9 @@ fn notice(
                 place(to),
                 place(from)
             ));
+        }
+        if let Some((from, to)) = &one.repeat {
+            lines.push(format!("{subject}New repeat: {to} (was {from})"));
         }
     }
     let written = event.written_or_whole(id.recurrence_id.as_deref());
