@@ -5562,6 +5562,9 @@ fn an_invitation_names_its_organizer_even_if_the_server_lost_it() {
             answer("GET", "/cal/a.ics", "200 OK", &hosted(), Some("\"3\"")),
         ],
     );
+    lock(&meeting.store)
+        .set_account_scheduling(meeting.creds.account, true)
+        .unwrap();
     let known = tca_core::attendees::AttendeeInput {
         address: "guest@example.org".into(),
         name: None,
