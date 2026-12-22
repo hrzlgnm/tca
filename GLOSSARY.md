@@ -181,12 +181,8 @@ One of the active services in the Time tracker's picker lists the connected logi
 _Avoid_: Category, activity
 
 **Trackable**:
-An entry tca may book into a Time entry; each kind of entry answers for itself. A calendar entry (an Occurrence) is Trackable when its Event is public. Only a Trackable Occurrence counts as planned time in the lane; an untrackable one is ignored for tracking.
+An entry tca may book into a Time entry; each kind of entry answers for itself. A calendar entry (an Occurrence) is Trackable when its Event is public: the privacy gate on the Track action, not a claim about Time entries or planned time.
 _Avoid_: Tracked, bookable
-
-**Tracked**:
-An Occurrence covered by cached Time entries, so the week view shows its check mark and offers no booking from it. Derived from time, never stored as a relation.
-_Avoid_: Trackable, booked
 
 **Tracking mapping**:
 The customer, project, service and billable choice remembered for a Leading Category under one Time tracker login, so tracking any Event in that Category books the same way.
