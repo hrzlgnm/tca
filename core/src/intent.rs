@@ -137,10 +137,12 @@ impl Intent {
     /// never apply, so it becomes the user's to discard.
     pub fn from_stored(kind: &str, intent: &Value) -> Option<Self> {
         let version = intent.get("v").and_then(Value::as_i64);
-        // v2 to v6 only ever mark Changes (see `with_changes`).
+        // v2 to v7 only ever mark Changes (see `with_changes`).
         if version != Some(1)
-            && !(matches!(version, Some(2) | Some(3) | Some(4) | Some(5) | Some(6))
-                && matches!(kind, "edit" | "override" | "move" | "split"))
+            && !(matches!(
+                version,
+                Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7)
+            ) && matches!(kind, "edit" | "override" | "move" | "split"))
         {
             return None;
         }
@@ -457,6 +459,14 @@ fn changes_in(intent: &Value) -> Changes {
         recurrence: intent
             .get("recurrence")
             .and_then(|value| serde_json::from_value::<RecurrenceChange>(value.clone()).ok()),
+        organizer: intent
+            .get("organizer")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        attendees: intent
+            .get("attendees")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default(),
     }
 }
 
@@ -466,7 +476,8 @@ fn changes_in(intent: &Value) -> Changes {
 /// v2 reader accepts but silently drops. Version 4 adds Categories, which
 /// a v3 reader would silently drop too. Version 5 adds the Event class,
 /// which a v4 reader would drop the same way. Version 6 adds the repeat
-/// rule, which a v5 reader would drop too.
+/// rule, which a v5 reader would drop too, and version 7 the organizer and
+/// attendee edits.
 fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
     let mut version = 1;
     if let Some(changes) = changes {
@@ -509,6 +520,14 @@ fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
         if let Some(recurrence) = &changes.recurrence {
             payload["recurrence"] = json!(recurrence);
             version = version.max(6);
+        }
+        if let Some(organizer) = &changes.organizer {
+            payload["organizer"] = json!(organizer);
+            version = 7;
+        }
+        if !changes.attendees.is_empty() {
+            payload["attendees"] = json!(changes.attendees);
+            version = 7;
         }
     }
     payload["v"] = json!(version);
