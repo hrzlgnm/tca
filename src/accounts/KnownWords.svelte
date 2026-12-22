@@ -140,17 +140,9 @@
     display: grid;
     gap: 0.25rem;
   }
-  /* Native text and file fields, dressed (ADR 0013): an identifying border
-     on --muted, which meets the non-text contrast ADR 0014 asks for. */
-  input {
-    font: inherit;
-    color: var(--fg);
-    background: var(--surface);
-    border: 1px solid var(--muted);
-    border-radius: 8px;
-    padding: 6px 8px;
-  }
-  input:focus-visible,
+  /* Native text and file fields wear the shared field style (ADR 0013):
+     its identifying --muted border meets the non-text contrast ADR 0014
+     asks for. What is left here is the file selector's own detail. */
   .known-words button:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;

@@ -99,11 +99,15 @@ test('settings show current names, stale saved values and an accessible hide-fro
   const project = await screen.findByRole('combobox', { name: 'Default Project for Acme' })
   expect(project.closest('details')).toBe(choices)
   expect(choices?.querySelector('[aria-label="Magenta for Acme"]')).toBeTruthy()
-  expect((project as HTMLSelectElement).value).toBe('project:10')
+  await waitFor(() => expect(project.textContent).toContain('Website'))
+  await fireEvent.click(project)
   expect(screen.getByRole('option', { name: 'Website' })).toBeTruthy()
+  await fireEvent.keyDown(project, { key: 'Escape' })
   const service = screen.getByRole('combobox', { name: 'Default Service for Acme' })
-  expect((service as HTMLSelectElement).value).toBe('service:99')
+  await waitFor(() => expect(service.textContent).toContain('Unavailable: Archived service'))
+  await fireEvent.click(service)
   expect(screen.getByRole('option', { name: 'Unavailable: Archived service' })).toBeTruthy()
+  await fireEvent.keyDown(service, { key: 'Escape' })
 
   await waitFor(() => {
     expect(calls).toContainEqual([
@@ -139,7 +143,7 @@ test('stale defaults can be cleared when current Clockodo picker data is unavail
 
   render(TimeCustomerSettings, { ...colorProps, customerColors: [] })
   expect(await screen.findByText(/Clockodo is offline/)).toBeTruthy()
-  expect(screen.getByText('Unavailable: Archived project')).toBeTruthy()
+  expect(await screen.findByText('Unavailable: Archived project')).toBeTruthy()
   const clear = screen.getByRole('button', {
     name: 'Clear Project default for Former customer',
   }) as HTMLButtonElement
@@ -247,17 +251,21 @@ test('rejected preference changes restore their controls', async () => {
 
   const project = (await screen.findByRole('combobox', {
     name: 'Default Project for Acme',
-  })) as HTMLSelectElement
-  await fireEvent.change(project, { target: { value: 'project:11' } })
+  })) as HTMLButtonElement
+  await waitFor(() => expect(project.textContent).toContain('Website'))
+  await fireEvent.click(project)
+  await fireEvent.click(screen.getByRole('option', { name: 'Support' }))
   await screen.findByText('Preference rejected')
-  await waitFor(() => expect(project.value).toBe('project:10'))
+  await waitFor(() => expect(project.textContent).toContain('Website'))
 
   const service = screen.getByRole('combobox', {
     name: 'Default Service for Acme',
-  }) as HTMLSelectElement
-  await fireEvent.change(service, { target: { value: 'service:6' } })
+  }) as HTMLButtonElement
+  await waitFor(() => expect(service.textContent).toContain('Meetings'))
+  await fireEvent.click(service)
+  await fireEvent.click(screen.getByRole('option', { name: 'Development' }))
   await screen.findByText('Preference rejected')
-  await waitFor(() => expect(service.value).toBe('service:5'))
+  await waitFor(() => expect(service.textContent).toContain('Meetings'))
 
   const hide = screen.getByRole('checkbox', {
     name: 'Hide Acme from booking picker',
@@ -303,9 +311,21 @@ test('saved booking preferences show before the Clockodo pickers arrive', async 
   expect(await screen.findByText('Loading current Clockodo choices…')).toBeTruthy()
   const project = screen.getByRole('combobox', {
     name: 'Default Project for Acme',
-  }) as HTMLSelectElement
+  }) as HTMLButtonElement
   expect(project.disabled).toBe(true)
-  expect(screen.getByRole('option', { name: 'Saved: Website' })).toBeTruthy()
+  expect(project.getAttribute('aria-disabled')).toBe('true')
+  await waitFor(() => expect(project.textContent).toContain('Saved: Website'))
+  // A disabled listbox keeps showing its saved choice but never opens.
+  await fireEvent.click(project)
+  expect(screen.queryByRole('listbox')).toBeNull()
+  const service = screen.getByRole('combobox', {
+    name: 'Default Service for Acme',
+  }) as HTMLButtonElement
+  expect(service.disabled).toBe(true)
+  expect(service.getAttribute('aria-disabled')).toBe('true')
+  await waitFor(() => expect(service.textContent).toContain('Saved: Meetings'))
+  await fireEvent.click(service)
+  expect(screen.queryByRole('listbox')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Clear Project default for Acme' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Clear Service default for Acme' })).toBeNull()
   expect(
@@ -327,7 +347,9 @@ test('saved booking preferences show before the Clockodo pickers arrive', async 
 
   await waitFor(() => expect(project.disabled).toBe(false))
   expect(screen.queryByText('Loading current Clockodo choices…')).toBeNull()
+  await fireEvent.click(project)
   expect(screen.getByRole('option', { name: 'Website' })).toBeTruthy()
+  await waitFor(() => expect(service.disabled).toBe(false))
   await waitFor(() =>
     expect(
       (screen.getByRole('button', { name: 'Magenta for Acme' }) as HTMLButtonElement).disabled,
@@ -430,4 +452,80 @@ test('clockodoChanged discards the previous login before the new reads settle', 
   pickerResolvers[1](pickersFor(2, 'New customer'))
   expect(await screen.findByText('New customer')).toBeTruthy()
   expect(screen.queryByText('Old customer')).toBeNull()
+})
+
+test('booking default choices keep the exact values the selects used', async () => {
+  core = fakeCore({
+    get_customer_booking_preferences: () => [
+      {
+        customerId: 1,
+        customer: 'Acme',
+        projectDefaultSet: true,
+        projectId: 10,
+        project: 'Website',
+        serviceId: 5,
+        service: 'Meetings',
+        hiddenFromPicker: false,
+      },
+    ],
+    get_clockodo_pickers: {
+      customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+      projects: [
+        { id: 10, customerId: 1, name: 'Website', billableDefault: true, serviceAssignments: [] },
+      ],
+      subprojects: [],
+      services: [
+        { id: 5, name: 'Meetings' },
+        { id: 6, name: 'Development' },
+      ],
+    },
+    set_customer_booking_project_default: () => null,
+    clear_customer_booking_project_default: () => null,
+    set_customer_booking_service_default: () => null,
+    clear_customer_booking_service_default: () => null,
+  })
+  const calls = core.calls()
+  render(TimeCustomerSettings, { ...colorProps, customerColors: [] })
+
+  const project = (await screen.findByRole('combobox', {
+    name: 'Default Project for Acme',
+  })) as HTMLButtonElement
+  const service = screen.getByRole('combobox', {
+    name: 'Default Service for Acme',
+  }) as HTMLButtonElement
+
+  await waitFor(() => expect(project.disabled).toBe(false))
+  await fireEvent.click(project)
+  await fireEvent.click(screen.getByRole('option', { name: 'No project' }))
+  expect(screen.queryByRole('listbox')).toBeNull()
+  await waitFor(() =>
+    expect(calls).toContainEqual([
+      'set_customer_booking_project_default',
+      { customerId: 1, projectId: null },
+    ]),
+  )
+
+  await waitFor(() => expect(project.disabled).toBe(false))
+  await fireEvent.click(project)
+  await fireEvent.click(screen.getByRole('option', { name: 'No default' }))
+  await waitFor(() =>
+    expect(calls).toContainEqual(['clear_customer_booking_project_default', { customerId: 1 }]),
+  )
+
+  await waitFor(() => expect(service.disabled).toBe(false))
+  await fireEvent.click(service)
+  await fireEvent.click(screen.getByRole('option', { name: 'Development' }))
+  await waitFor(() =>
+    expect(calls).toContainEqual([
+      'set_customer_booking_service_default',
+      { customerId: 1, serviceId: 6 },
+    ]),
+  )
+
+  await waitFor(() => expect(service.disabled).toBe(false))
+  await fireEvent.click(service)
+  await fireEvent.click(screen.getByRole('option', { name: 'No default' }))
+  await waitFor(() =>
+    expect(calls).toContainEqual(['clear_customer_booking_service_default', { customerId: 1 }]),
+  )
 })

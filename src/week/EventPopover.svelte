@@ -1578,9 +1578,15 @@
     gap: 8px;
     outline: none;
   }
+  /* Native text fields wear the shared field style (ADR 0013); this form
+     adds its full width. The pass selects are out of that change's scope
+     and keep their own dressing. */
   input,
-  select,
   textarea {
+    width: 100%;
+    font-size: 13px;
+  }
+  select {
     box-sizing: border-box;
     width: 100%;
     padding: 6px 8px;

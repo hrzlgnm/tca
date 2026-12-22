@@ -18,6 +18,8 @@
     timeCustomerColorHex,
     timeCustomerColorName,
   } from './week/layout'
+  import ListPicker from './week/ListPicker.svelte'
+  import type { Choice } from './week/choice'
   import Spinner from './Spinner.svelte'
 
   interface CustomerRow extends CustomerBookingPreference {
@@ -196,44 +198,98 @@
   const serviceValue = (row: CustomerRow) =>
     row.serviceId === null ? 'unset' : `service:${row.serviceId}`
 
-  function changeProject(row: CustomerRow, value: string, select: HTMLSelectElement) {
+  // The listbox edits a draft: a save refreshes the saved row, and a rejected
+  // one puts the draft back. Seeded from the row whenever the saved values
+  // settle, never while a save is in flight (the draft is what is being sent).
+  let projectDrafts = $state<Record<number, string>>({})
+  let serviceDrafts = $state<Record<number, string>>({})
+  $effect(() => {
+    if (savingCustomer !== null) return
+    for (const row of rows) {
+      projectDrafts[row.customerId] = projectValue(row)
+      serviceDrafts[row.customerId] = serviceValue(row)
+    }
+  })
+
+  function projectChoices(row: CustomerRow): Choice<string>[] {
+    const choices: Choice<string>[] = [
+      { value: 'unset', label: 'No default' },
+      { value: 'no-project', label: 'No project' },
+    ]
+    if (row.projectDefaultSet && row.projectId !== null && !hasProject(row)) {
+      choices.push({
+        value: `project:${row.projectId}`,
+        label: row.awaitingPickers
+          ? `Saved: ${row.project ?? 'Project'}`
+          : `Unavailable: ${row.project ?? 'saved Project'}`,
+      })
+    }
+    for (const project of (pickers?.projects ?? []).filter(
+      (project) => project.customerId === row.customerId,
+    )) {
+      choices.push({ value: `project:${project.id}`, label: project.name })
+    }
+    return choices
+  }
+
+  function serviceChoices(row: CustomerRow): Choice<string>[] {
+    const choices: Choice<string>[] = [{ value: 'unset', label: 'No default' }]
+    if (row.serviceId !== null && !hasService(row)) {
+      choices.push({
+        value: `service:${row.serviceId}`,
+        label: row.awaitingPickers
+          ? `Saved: ${row.service ?? 'Service'}`
+          : `Unavailable: ${row.service ?? 'saved Service'}`,
+      })
+    }
+    for (const service of pickers?.services ?? []) {
+      choices.push({ value: `service:${service.id}`, label: service.name })
+    }
+    return choices
+  }
+
+  /** Whether the Project and Service listboxes are unavailable: while the
+   * preferences or pickers load, for a Customer not in the bookable list,
+   * and while a save runs. */
+  const bookingDisabled = (row: CustomerRow) =>
+    !preferencesLoaded || !row.available || !pickers || savingCustomer !== null || pickersLoading
+
+  function changeProject(row: CustomerRow, value: string) {
+    const rollback = () => {
+      projectDrafts[row.customerId] = projectValue(row)
+    }
     if (value === 'unset') {
       void save(
         row.customerId,
         () => commands.clearCustomerBookingProjectDefault(row.customerId),
-        () => {
-          select.value = projectValue(row)
-        },
+        rollback,
       )
     } else {
       const projectId = value === 'no-project' ? null : Number(value.slice('project:'.length))
       void save(
         row.customerId,
         () => commands.setCustomerBookingProjectDefault(row.customerId, projectId),
-        () => {
-          select.value = projectValue(row)
-        },
+        rollback,
       )
     }
   }
 
-  function changeService(row: CustomerRow, value: string, select: HTMLSelectElement) {
+  function changeService(row: CustomerRow, value: string) {
+    const rollback = () => {
+      serviceDrafts[row.customerId] = serviceValue(row)
+    }
     if (value === 'unset') {
       void save(
         row.customerId,
         () => commands.clearCustomerBookingServiceDefault(row.customerId),
-        () => {
-          select.value = serviceValue(row)
-        },
+        rollback,
       )
     } else {
       const serviceId = Number(value.slice('service:'.length))
       void save(
         row.customerId,
         () => commands.setCustomerBookingServiceDefault(row.customerId, serviceId),
-        () => {
-          select.value = serviceValue(row)
-        },
+        rollback,
       )
     }
   }
@@ -392,33 +448,16 @@
             {/if}
 
             <div class="booking-defaults">
-              <label>
-                Default Project
-                <select
-                  aria-label="Default Project for {row.customer}"
-                  value={projectValue(row)}
-                  disabled={!preferencesLoaded ||
-                    !row.available ||
-                    !pickers ||
-                    savingCustomer !== null ||
-                    pickersLoading}
-                  onchange={(event) =>
-                    changeProject(row, event.currentTarget.value, event.currentTarget)}
-                >
-                  <option value="unset">No default</option>
-                  <option value="no-project">No project</option>
-                  {#if row.projectDefaultSet && row.projectId !== null && !hasProject(row)}
-                    <option value="project:{row.projectId}">
-                      {row.awaitingPickers
-                        ? `Saved: ${row.project ?? 'Project'}`
-                        : `Unavailable: ${row.project ?? 'saved Project'}`}
-                    </option>
-                  {/if}
-                  {#each (pickers?.projects ?? []).filter((project) => project.customerId === row.customerId) as project (project.id)}
-                    <option value="project:{project.id}">{project.name}</option>
-                  {/each}
-                </select>
-              </label>
+              <div class="booking-field">
+                <span>Default Project</span>
+                <ListPicker
+                  label="Default Project for {row.customer}"
+                  choices={projectChoices(row)}
+                  bind:value={projectDrafts[row.customerId]}
+                  disabled={bookingDisabled(row)}
+                  onchange={(value) => changeProject(row, value)}
+                />
+              </div>
               {#if preferencesLoaded && row.projectDefaultSet && !row.awaitingPickers && (!row.available || !pickers)}
                 <button
                   type="button"
@@ -434,32 +473,16 @@
                 </button>
               {/if}
 
-              <label>
-                Default Service
-                <select
-                  aria-label="Default Service for {row.customer}"
-                  value={serviceValue(row)}
-                  disabled={!preferencesLoaded ||
-                    !row.available ||
-                    !pickers ||
-                    savingCustomer !== null ||
-                    pickersLoading}
-                  onchange={(event) =>
-                    changeService(row, event.currentTarget.value, event.currentTarget)}
-                >
-                  <option value="unset">No default</option>
-                  {#if row.serviceId !== null && !hasService(row)}
-                    <option value="service:{row.serviceId}">
-                      {row.awaitingPickers
-                        ? `Saved: ${row.service ?? 'Service'}`
-                        : `Unavailable: ${row.service ?? 'saved Service'}`}
-                    </option>
-                  {/if}
-                  {#each pickers?.services ?? [] as service (service.id)}
-                    <option value="service:{service.id}">{service.name}</option>
-                  {/each}
-                </select>
-              </label>
+              <div class="booking-field">
+                <span>Default Service</span>
+                <ListPicker
+                  label="Default Service for {row.customer}"
+                  choices={serviceChoices(row)}
+                  bind:value={serviceDrafts[row.customerId]}
+                  disabled={bookingDisabled(row)}
+                  onchange={(value) => changeService(row, value)}
+                />
+              </div>
               {#if preferencesLoaded && row.serviceId !== null && !row.awaitingPickers && (!row.available || !pickers)}
                 <button
                   type="button"
@@ -590,19 +613,11 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.5rem;
   }
-  label {
+  label,
+  .booking-field {
     display: grid;
     gap: 0.25rem;
     font-size: 0.9em;
-  }
-  select {
-    min-width: 0;
-    padding: 0.4rem;
-    border: 1px solid var(--muted);
-    border-radius: 0.4rem;
-    background: var(--bg);
-    color: var(--fg);
-    font: inherit;
   }
   .hidden-from-picker {
     display: flex;
