@@ -12,6 +12,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use tca_core::{
     contract::{self, ErrorKind},
     ical::{Changes, EventResource, When},
+    invitation_changes::take_invitation_notices,
     mutex::lock,
     pending,
     store::{AccountId, CalendarId, ChangeState, NewAccount, Store, Target},
@@ -660,6 +661,53 @@ fn a_reply_pushes_its_partstat_and_a_gone_invitation_drops_it_silently() {
     let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
     assert_eq!((report.pushed, report.conflicts), (1, 0));
     assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+/// Issue #567: a Reply's own push tells nothing, but an organizer's change
+/// it finds on the server is told, once, though the push stored it first.
+#[test]
+fn a_moved_invitation_is_told_whether_the_push_or_the_pull_finds_it() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "replay", "moved");
+    let url = format!("{}{}invite.ics", rig_url(), scratch.href);
+    let sync = || Sync::new().sync_account(&store, &creds(id), now(), false);
+    let told = || take_invitation_notices(&lock(&store), "UTC", now()).unwrap();
+    let reply = |partstat| {
+        pending::queue_reply(
+            &lock(&store),
+            &target(scratch.cal, &format!("{}invite.ics", scratch.href)),
+            "invite@tca",
+            "mailto:me@example.com",
+            partstat,
+        )
+        .unwrap()
+    };
+    rig_put(&url, INVITATION.as_bytes());
+    sync().unwrap();
+    assert_eq!(told(), [], "the first sync");
+    // The first sync asked the rig, which knows no address of the user's.
+    lock(&store)
+        .set_account_user_addresses(id, &["me@example.com".into()])
+        .unwrap();
+
+    reply("ACCEPTED");
+    sync().unwrap();
+    assert_eq!(told(), [], "the user's own Reply");
+
+    rig_edit(&url, |raw| {
+        raw.replace("SUMMARY:", "LOCATION:Room 1\r\nSUMMARY:")
+    });
+    sync().unwrap();
+    assert_eq!(told()[0].body, "New place: Room 1 (was no place)");
+
+    reply("DECLINED");
+    rig_edit(&url, |raw| raw.replace("Room 1", "Room 2"));
+    sync().unwrap();
+    let notices = told();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].body, "New place: Room 2 (was Room 1)");
+    assert!(rig_get(&url).unwrap().contains("PARTSTAT=DECLINED"));
 }
 
 #[test]
@@ -5204,7 +5252,7 @@ fn a_reminder_only_edit_reaches_another_organizers_meeting() {
     ]);
     let (_dir, store, creds, cal) = fake_store(&base);
     lock(&store)
-        .set_account_user_addresses(creds.account, &["mailto:me@example.com".into()])
+        .set_account_user_addresses(creds.account, &["me@example.com".into()])
         .unwrap();
     lock(&store)
         .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), served.as_bytes())
@@ -5270,7 +5318,7 @@ fn a_confirmed_split_finishes_beside_a_head_that_changed_hands() {
         let (base, requests, extra, _guard) = scripted(script);
         let (_dir, store, creds, cal) = fake_store(&base);
         lock(&store)
-            .set_account_user_addresses(creds.account, &["mailto:me@example.com".into()])
+            .set_account_user_addresses(creds.account, &["me@example.com".into()])
             .unwrap();
         lock(&store)
             .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), full.as_bytes())
@@ -5364,7 +5412,7 @@ impl Meeting {
         let (base, requests, extra, _guard) = scripted(script);
         let (_dir, store, creds, cal) = fake_store(&base);
         lock(&store)
-            .set_account_user_addresses(creds.account, &["mailto:me@example.com".into()])
+            .set_account_user_addresses(creds.account, &["me@example.com".into()])
             .unwrap();
         lock(&store)
             .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), copy.as_bytes())

@@ -15,6 +15,7 @@ use tca_core::{
         MutationResult, NewEvent, OccurrenceDetail, OccurrenceId, PendingChangeView, RangeQuery,
         RangeView, Scope, SyncStatus,
     },
+    invitation_changes::{self, InvitationChange},
     mutex::lock,
     store::{CalendarId, Store},
 };
@@ -317,6 +318,25 @@ pub async fn retry_reply(
     announce(&app, vec![calendar]);
     background.queue_calendar(CalendarId::from_raw(calendar));
     Ok(result)
+}
+
+/// Settles an Invitation's changes as seen, unless newer ones than `shown`
+/// have arrived: the announcement then brings those to the popover.
+#[tauri::command]
+pub async fn dismiss_invitation_changes(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    id: OccurrenceId,
+    shown: Vec<InvitationChange>,
+    display_zone: String,
+) -> Result<(), ApiError> {
+    let calendar = id.calendar_id;
+    with_store(&accounts, move |store| {
+        invitation_changes::dismiss_invitation_changes(store, &id, &shown, &display_zone)
+    })
+    .await?;
+    announce(&app, vec![calendar]);
+    Ok(())
 }
 
 #[tauri::command]

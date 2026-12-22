@@ -75,6 +75,7 @@ export function anOccurrence(overrides: Partial<OccurrenceView> = {}): Occurrenc
     cancelled: false,
     unscheduled: false,
     deliveryFailed: false,
+    changed: false,
     conflict: false,
     ...overrides,
   }
@@ -97,6 +98,7 @@ export function aDetail(
     replySupported: false,
     reminders: [],
     reminderPlan: [],
+    invitationChanges: [],
     recurrence: {
       kind: 'none',
       rule: null,

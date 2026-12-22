@@ -20,6 +20,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::{
+    account::account_addresses,
     ical::{CalendarReminder, ClockedReminder, EventResource, Occurrence, ParseError, When},
     intent::Intent,
 };
@@ -525,6 +526,12 @@ CREATE TABLE reminder_sound (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     enabled   INTEGER NOT NULL
 ) STRICT;
+"#,
+    r#"
+-- The copy of an Invitation the user last saw, kept while a change to its
+-- time or place by the organizer waits to be dismissed (issue #567). What
+-- changed is derived from it; NULL when nothing waits.
+ALTER TABLE resources ADD COLUMN last_seen_raw BLOB;
 "#,
 ];
 
@@ -1110,10 +1117,25 @@ pub struct LocalEvent {
     pub pending: bool,
     /// A Conflict waits on this Event for the user to decide.
     pub conflict: bool,
+    /// The copy the user last saw, when the organizer has since changed the
+    /// Invitation's time or place (issue #567).
+    pub last_seen: Option<EventResource>,
+}
+
+/// An organizer's change to an Invitation's time or place, as sync stored it.
+#[derive(Clone, Debug)]
+pub struct ArrivedChange {
+    pub calendar: CalendarId,
+    pub before: EventResource,
+    pub now: EventResource,
 }
 
 pub struct Store {
     conn: Connection,
+    /// Changes to Invitations not yet told in a notification (issue #567).
+    /// In memory only: the stored last-seen copy keeps the card marked, so a
+    /// crash loses no more than the notification.
+    arrived: RefCell<Vec<ArrivedChange>>,
     /// Pending changes a push has picked up and not yet recorded an
     /// outcome for (issue #80): discard refuses them, since the
     /// write may be on the wire. Kept in memory only, so a crash
@@ -1243,6 +1265,37 @@ fn replace_absences_in(
     Ok(changed)
 }
 
+/// A fetched copy, ready to store.
+struct FetchedCopy {
+    uid: String,
+    /// What to keep as the user's last-seen copy.
+    last_seen: Option<Vec<u8>>,
+    arrived: Option<ArrivedChange>,
+}
+
+impl FetchedCopy {
+    fn upsert(
+        &self,
+        conn: &Connection,
+        calendar: CalendarId,
+        href: &str,
+        etag: Option<&str>,
+        raw: &[u8],
+    ) -> Result<(), StoreError> {
+        conn.execute(
+            "INSERT INTO resources (calendar_id, href, uid, etag, raw, origin, last_seen_raw)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'server', ?6)
+             ON CONFLICT (calendar_id, href) DO UPDATE
+             SET uid = excluded.uid, etag = excluded.etag, raw = excluded.raw,
+                 deleted_at = NULL, origin = 'server',
+                 version = resources.version + 1,
+                 last_seen_raw = excluded.last_seen_raw",
+            params![calendar.0, href, self.uid, etag, raw, self.last_seen],
+        )?;
+        Ok(())
+    }
+}
+
 impl Store {
     /// Opens the store at `path`, creating it (and its directory) if
     /// missing, and migrates it to this binary's schema.
@@ -1277,6 +1330,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         Ok(Self {
             conn,
+            arrived: RefCell::default(),
             in_flight: RefCell::default(),
             calendar_sync: RefCell::default(),
         })
@@ -3318,15 +3372,94 @@ impl Store {
         etag: Option<&str>,
         raw: &[u8],
     ) -> Result<(), StoreError> {
-        let uid = EventResource::parse(raw)?.uid().to_owned();
+        let copy = self.read_fetched(calendar, href, raw)?;
+        copy.upsert(&self.conn, calendar, href, etag, raw)?;
+        self.arrived.borrow_mut().extend(copy.arrived);
+        Ok(())
+    }
+
+    /// Reads a fetched copy against the stored one: whether it is an
+    /// Invitation whose time or place its organizer changed. A copy new to
+    /// the store changes nothing, and neither does one the user can't be
+    /// told to be only an attendee of.
+    fn read_fetched(
+        &self,
+        calendar: CalendarId,
+        href: &str,
+        raw: &[u8],
+    ) -> Result<FetchedCopy, StoreError> {
+        let event = EventResource::parse(raw)?;
+        let uid = event.uid().to_owned();
+        let unchanged = |last_seen| FetchedCopy {
+            uid: uid.clone(),
+            last_seen,
+            arrived: None,
+        };
+        let stored: Option<(Vec<u8>, Option<Vec<u8>>)> = self
+            .conn
+            .query_row(
+                "SELECT raw, last_seen_raw FROM resources
+                  WHERE calendar_id = ?1 AND href = ?2 AND uid = ?3",
+                params![calendar.0, href, uid],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((before_raw, last_seen)) = stored else {
+            return Ok(unchanged(None));
+        };
+        if before_raw == raw {
+            return Ok(unchanged(last_seen));
+        }
+        let me = self.user_addresses(calendar)?;
+        if me.is_empty() || !event.is_invitation(&me) {
+            return Ok(unchanged(None));
+        }
+        // A stored copy a newer parser rejects has nothing to compare.
+        let Ok(before) = EventResource::parse(&before_raw) else {
+            return Ok(unchanged(None));
+        };
+        // The Display zone is the reader's, who tells what really moved.
+        let moved = |since: &EventResource| event.may_have_moved_since(since);
+        let last_seen = last_seen.unwrap_or(before_raw);
+        let waits = EventResource::parse(&last_seen).is_ok_and(|seen| moved(&seen));
+        let arrived = moved(&before);
+        Ok(FetchedCopy {
+            uid,
+            last_seen: waits.then_some(last_seen),
+            arrived: arrived.then_some(ArrivedChange {
+                calendar,
+                before,
+                now: event,
+            }),
+        })
+    }
+
+    /// The addresses the user is known by in `calendar`'s Account; empty
+    /// when none is known.
+    pub(crate) fn user_addresses(&self, calendar: CalendarId) -> Result<Vec<String>, StoreError> {
+        let account = self.calendar(calendar)?.and_then(|one| one.account);
+        Ok(self
+            .accounts()?
+            .iter()
+            .find(|one| Some(one.id) == account)
+            .map(account_addresses)
+            .unwrap_or_default())
+    }
+
+    /// The changes to Invitations stored since the last call.
+    pub(crate) fn take_arrived_changes(&self) -> Vec<ArrivedChange> {
+        self.arrived.take()
+    }
+
+    /// The user has seen what changed on this Invitation.
+    pub(crate) fn forget_last_seen(
+        &self,
+        calendar: CalendarId,
+        href: &str,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
-            "INSERT INTO resources (calendar_id, href, uid, etag, raw, origin)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'server')
-             ON CONFLICT (calendar_id, href) DO UPDATE
-             SET uid = excluded.uid, etag = excluded.etag, raw = excluded.raw,
-                 deleted_at = NULL, origin = 'server',
-                 version = resources.version + 1",
-            params![calendar.0, href, uid, etag, raw],
+            "UPDATE resources SET last_seen_raw = NULL WHERE calendar_id = ?1 AND href = ?2",
+            params![calendar.0, href],
         )?;
         Ok(())
     }
@@ -3344,17 +3477,9 @@ impl Store {
         raw: &[u8],
         verified_etag: Option<&str>,
     ) -> Result<(), StoreError> {
-        let uid = EventResource::parse(raw)?.uid().to_owned();
+        let copy = self.read_fetched(calendar, href, raw)?;
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT INTO resources (calendar_id, href, uid, etag, raw, origin)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'server')
-             ON CONFLICT (calendar_id, href) DO UPDATE
-             SET uid = excluded.uid, etag = excluded.etag, raw = excluded.raw,
-                 deleted_at = NULL, origin = 'server',
-                 version = resources.version + 1",
-            params![calendar.0, href, uid, etag, raw],
-        )?;
+        copy.upsert(&tx, calendar, href, etag, raw)?;
         let delete_pending: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pending_changes
               WHERE calendar_id = ?1 AND href = ?2 AND kind IN ('delete', 'move')
@@ -3384,6 +3509,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        self.arrived.borrow_mut().extend(copy.arrived);
         Ok(())
     }
 
@@ -3973,6 +4099,10 @@ impl Store {
                     event,
                     pending: flags.pending,
                     conflict: flags.conflict,
+                    last_seen: row
+                        .get_ref(4)?
+                        .as_blob_or_null()?
+                        .and_then(|raw| EventResource::parse(raw).ok()),
                 });
                 if let Some(span) = span {
                     spans.push((calendar, href, span));
@@ -3985,18 +4115,18 @@ impl Store {
             // instead of scanning every raw blob. The window's seconds are
             // this process's own integers, never text from outside.
             Some(window) if changes.is_empty() => {
-                let unindexed = "SELECT calendar_id, href, raw, span_known FROM resources \
+                let unindexed = "SELECT calendar_id, href, raw, span_known, last_seen_raw FROM resources \
                                   WHERE deleted_at IS NULL AND span_known = 0";
                 read(&mut self.conn.prepare(unindexed)?.query([])?)?;
                 let open = format!(
-                    "SELECT calendar_id, href, raw, span_known FROM resources \
+                    "SELECT calendar_id, href, raw, span_known, last_seen_raw FROM resources \
                       WHERE deleted_at IS NULL AND span_known = 1 AND span_last IS NULL \
                         AND span_first <= {}",
                     window.end.as_second()
                 );
                 read(&mut self.conn.prepare(&open)?.query([])?)?;
                 let closed = format!(
-                    "SELECT calendar_id, href, raw, span_known FROM resources \
+                    "SELECT calendar_id, href, raw, span_known, last_seen_raw FROM resources \
                       WHERE deleted_at IS NULL AND span_known = 1 AND span_last IS NOT NULL \
                         AND span_last >= {} AND span_first <= {}",
                     window.start.as_second(),
@@ -4006,7 +4136,7 @@ impl Store {
             }
             _ => {
                 let sql = format!(
-                    "SELECT calendar_id, href, raw, span_known FROM resources WHERE {filter}"
+                    "SELECT calendar_id, href, raw, span_known, last_seen_raw FROM resources WHERE {filter}"
                 );
                 read(&mut self.conn.prepare(&sql)?.query(params)?)?;
             }
@@ -5816,7 +5946,12 @@ DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
             .unwrap();
         let cal = CalendarId(store.conn.last_insert_rowid());
         store
-            .record_server_copy(cal, "/cal/a.ics", None, EVENT)
+            .conn
+            .execute(
+                "INSERT INTO resources (calendar_id, href, uid, raw)
+                 VALUES (?1, '/cal/a.ics', ?2, ?3)",
+                params![cal.0, EventResource::parse(EVENT).unwrap().uid(), EVENT],
+            )
             .unwrap();
         let target = Target {
             calendar: cal,
@@ -5844,7 +5979,7 @@ DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
                 reminder_known INTEGER NOT NULL DEFAULT 0,
                 reminder_has_alarms INTEGER NOT NULL DEFAULT 0,
                 reminder_zone TEXT, reminder_from INTEGER, reminder_to INTEGER,
-                reminder_pending TEXT,
+                reminder_pending TEXT, last_seen_raw BLOB,
                 PRIMARY KEY (calendar_id, href)
             ) STRICT, WITHOUT ROWID;
             INSERT INTO resources_new SELECT * FROM resources;

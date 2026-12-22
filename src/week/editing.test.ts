@@ -4912,6 +4912,74 @@ test.each([
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull())
 })
 
+test('a moved Invitation is marked, tells old and new, and is settled by “Got it”', async () => {
+  const invite = standup({ isInvitation: true, readOnly: true, changed: true })
+  const week = [invite]
+  const span = (start: string, end: string) => ({ start: zoned(start), end: zoned(end) })
+  const changes = [
+    {
+      part: 'occurrence',
+      recurrenceId: '20261214T080000Z',
+      before: span('2026-12-14T08:00:00Z', '2026-12-14T08:15:00Z'),
+      time: {
+        from: span('2026-12-14T08:00:00Z', '2026-12-14T08:15:00Z'),
+        to: span('2026-12-14T23:50:00Z', '2026-12-15T00:05:00Z'),
+      },
+      location: { from: 'Room 1', to: null },
+    },
+    // A second one on the same day.
+    {
+      part: 'occurrence',
+      recurrenceId: '20261214T100000Z',
+      before: span('2026-12-14T10:00:00Z', '2026-12-14T10:15:00Z'),
+      time: null,
+      location: { from: 'Room 1', to: 'Room 2' },
+    },
+  ]
+  let waiting = changes
+  const sent = serve(week, {
+    get_occurrence: () => ({ ...hostedDetail(week[0]), invitationChanges: waiting }),
+    dismiss_invitation_changes: () => {
+      week[0] = { ...invite, changed: false }
+      waiting = []
+      return null
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Standup')
+  const card = screen.getByRole('article', { name: /Standup.*, time or place changed/ })
+  expect(card.classList.contains('changed')).toBe(true)
+  const button = await within(popover).findByRole('button', { name: 'Got it' })
+  const note = document.getElementById(button.getAttribute('aria-describedby') ?? '')
+  expect(note?.closest('[role=status]')).toBeTruthy()
+  expect(note?.textContent).toContain(
+    'Occurrence of Mon, 14 Dec 2026: Time: Mon, 14 Dec 2026, 08:00–08:15',
+  )
+  expect(note?.textContent).toContain('Mon, 14 Dec 2026, 23:50 – Tue, 15 Dec 2026, 00:05')
+  expect(note?.textContent).toContain('Room 1')
+  expect(note?.textContent).toContain('no place')
+
+  await fireEvent.click(button)
+  await waitFor(() =>
+    expect(sent).toEqual([
+      ['dismiss_invitation_changes', { id: invite.id, shown: changes, displayZone: 'UTC' }],
+    ]),
+  )
+  await waitFor(() => expect(within(popover).queryByRole('button', { name: 'Got it' })).toBeNull())
+  expect(screen.queryByRole('article', { name: /time or place changed/ })).toBeNull()
+  // The popover stays open, and so does its keyboard.
+  expect(popover.contains(document.activeElement)).toBe(true)
+})
+
+test('a marked card tells the changed time or place beside what is unsettled', async () => {
+  serve([standup({ isInvitation: true, readOnly: true, changed: true, conflict: true })])
+  render(WeekView, { zone: 'UTC' })
+  const card = await screen.findByRole('article', { name: /Standup/ })
+  expect(card.title).toBe(
+    'Not synced: a Conflict waits for you. The organizer changed its time or place',
+  )
+})
+
 test('an open popover follows an Invitation that is cancelled meanwhile', async () => {
   const invite = standup({ isInvitation: true, readOnly: true })
   const week = [invite]

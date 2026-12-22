@@ -51,6 +51,11 @@ export const commands = {
 	replyEvent: (id: OccurrenceId, partstat: Partstat, scope: Scope, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("reply_event", { id, partstat, scope, displayZone }, options),
 	retryReply: (id: OccurrenceId, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("retry_reply", { id, displayZone }, options),
 	retryInvitation: (id: OccurrenceId, address: string, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("retry_invitation", { id, address, displayZone }, options),
+	/**
+	 * Settles an Invitation's changes as seen, unless newer ones than `shown`
+	 * have arrived: the announcement then brings those to the popover.
+	 */
+	dismissInvitationChanges: (id: OccurrenceId, shown: InvitationChange[], displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_invitation_changes", { id, shown, displayZone }, options),
 	deleteEvent: (id: OccurrenceId, scope: Scope, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("delete_event", { id, scope, displayZone }, options),
 	listPendingChanges: (options?: InvokeOptions) => __TAURI_INVOKE<PendingChangeView[]>("list_pending_changes", undefined, options),
 	discardPendingChange: (changeId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_pending_change", { changeId }, options),
@@ -485,6 +490,15 @@ export type CategoryColorView = {
 	color: string,
 };
 
+/**  What of an Event changed. */
+export type ChangedPart = 
+/**  A one-off Event. */
+"event" | 
+/**  Every Occurrence. */
+"series" | 
+/**  A single Occurrence. */
+"occurrence";
+
 /**  What to book on: the ids a Tracking mapping stores. */
 export type Choice = {
 	customerId: number,
@@ -654,6 +668,17 @@ export type ImportedEvent = {
 	href: string,
 };
 
+/**  A changed time or place of an Invitation. */
+export type InvitationChange = {
+	part: ChangedPart,
+	/**  The changed Occurrence's identity; `null` for the whole Event. */
+	recurrenceId?: string | null,
+	/**  When it was before the change; a Series' first Occurrence. */
+	before: TimeSpan,
+	time?: TimeChange | null,
+	location?: PlaceChange | null,
+};
+
 export type JoinMeetingEvent = string;
 
 /**
@@ -734,6 +759,11 @@ export type OccurrenceDetail = {
 	 *  its own state.
 	 */
 	conflict?: ConflictView | null,
+	/**
+	 *  Every undismissed change to the Invitation's time or place, when one
+	 *  concerns this Occurrence.
+	 */
+	invitationChanges: InvitationChange[],
 };
 
 /**
@@ -799,6 +829,11 @@ export type OccurrenceView = {
 	 *  an Event they organize.
 	 */
 	deliveryFailed: boolean,
+	/**
+	 *  The organizer changed the time or place of this Invitation, or of
+	 *  its whole Series, and the user has not dismissed that yet.
+	 */
+	changed: boolean,
 	pending: boolean,
 	conflict: boolean,
 };
@@ -886,6 +921,12 @@ export type Pickers = {
 	projects: PickProject[],
 	subprojects: PickSubproject[],
 	services: PickService[],
+};
+
+/**  `null` on a side without a place. */
+export type PlaceChange = {
+	from?: string | null,
+	to?: string | null,
 };
 
 /**  One Reminder in an Occurrence's plan. */
@@ -1111,6 +1152,11 @@ export type SyncStatus = {
 
 export type SyncStatusChangedEvent = SyncActivity;
 
+export type TimeChange = {
+	from: TimeSpan,
+	to: TimeSpan,
+};
+
 /**  One known customer's Clockodo and tca-local color settings. */
 export type TimeCustomerColorView = {
 	customerId: number,
@@ -1171,6 +1217,12 @@ export type TimeEntryView = {
 	serviceId?: number | null,
 	/**  The local override, else Clockodo's customer color; absent when unknown. */
 	colorCode?: number | null,
+};
+
+/**  A start and end, told in the Display zone. */
+export type TimeSpan = {
+	start: Moment,
+	end: Moment,
 };
 
 /**  The connected Time tracker as the UI sees it; never its API key. */
