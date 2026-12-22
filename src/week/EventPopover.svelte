@@ -1146,7 +1146,7 @@
     {#if detail?.conflict}<p id="conflict-text">{conflictText(detail.conflict.reason)}</p>{/if}
   </div>
   {#if detail?.conflict}
-    {@const { changeId } = detail.conflict}
+    {const { changeId } = $derived(detail.conflict)}
     <div class="actions" role="group" aria-label="Conflict" aria-describedby="conflict-text">
       <button
         type="button"
