@@ -412,6 +412,75 @@ fn an_invitation_delete_replays_as_a_resource_delete_not_a_reply() {
     assert!(lock(&store).pending_changes().unwrap().is_empty());
 }
 
+/// [`INVITATION`] with the user as its organizer.
+fn hosted() -> String {
+    INVITATION
+        .replace("boss@example.org", "me@example.com")
+        .replace(
+            "RSVP=TRUE:mailto:me@example.com",
+            "RSVP=TRUE:mailto:guest@example.org",
+        )
+}
+
+#[test]
+fn an_edit_of_a_meeting_pushes_only_while_the_user_organizes_it() {
+    for (served, lands) in [(hosted(), true), (INVITATION.to_owned(), false)] {
+        let served: &'static str = Box::leak(served.into());
+        let mut script = vec![Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: served,
+            headers: vec![("ETag", "\"1\"")],
+        }];
+        if lands {
+            script.push(Exchange {
+                method: "PUT",
+                path: "/cal/a.ics",
+                status: "204 No Content",
+                body: "",
+                headers: vec![],
+            });
+            script.push(Exchange {
+                method: "GET",
+                path: "/cal/a.ics",
+                status: "200 OK",
+                body: Box::leak(hosted().replace("SUMMARY:", "SUMMARY:Moved ").into()),
+                headers: vec![("ETag", "\"2\"")],
+            });
+        }
+        let (base, requests, extra, _guard) = scripted(script);
+        let (_dir, store, creds, cal) = fake_store(&base);
+        lock(&store)
+            .set_account_user_addresses(creds.account, &["me@example.com".into()])
+            .unwrap();
+        lock(&store)
+            .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), hosted().as_bytes())
+            .unwrap();
+        pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+        let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+        let seen = requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        if lands {
+            assert_eq!((report.pushed, report.conflicts), (1, 0));
+            assert!(seen[1].contains("SUMMARY:Mine"), "{}", seen[1]);
+            assert!(
+                seen[1]
+                    .contains("ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:guest@example.org")
+            );
+        } else {
+            assert_eq!((report.pushed, report.conflicts), (0, 1));
+            assert!(matches!(
+                &lock(&store).pending_changes().unwrap()[0].state,
+                ChangeState::Conflict(reason) if reason == pending::READ_ONLY
+            ));
+        }
+        assert!(extra.try_recv().is_err());
+    }
+}
+
 #[test]
 fn an_invitation_delete_conflicts_when_the_copy_is_no_longer_an_invitation() {
     for (name, served, reason) in [
@@ -5097,4 +5166,166 @@ fn a_move_whose_recreate_landed_but_source_vanished_completes_not_releases() {
         "landed destination must be kept, not orphaned by a discardable release"
     );
     assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_reminder_only_edit_reaches_another_organizers_meeting() {
+    let served: &'static str = Box::leak(
+        INVITATION
+            .replace("me@example.com", "ann@example.org")
+            .into(),
+    );
+    let stored: &'static str = Box::leak(
+        served
+            .replace(
+                "END:VEVENT",
+                "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Invitation\r\n\
+                 TRIGGER:-PT10M\r\nEND:VALARM\r\nEND:VEVENT",
+            )
+            .into(),
+    );
+    let get = |body, etag| Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "200 OK",
+        body,
+        headers: vec![("ETag", etag)],
+    };
+    let (base, requests, _extra, _guard) = scripted(vec![
+        get(served, "\"1\""),
+        Exchange {
+            method: "PUT",
+            path: "/cal/a.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+        get(stored, "\"2\""),
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .set_account_user_addresses(creds.account, &["mailto:me@example.com".into()])
+        .unwrap();
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), served.as_bytes())
+        .unwrap();
+    pending::queue_edit(
+        &lock(&store),
+        &target(cal, "/cal/a.ics"),
+        Changes {
+            reminders: Some(vec![10]),
+            ..Changes::default()
+        },
+    )
+    .unwrap();
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(seen[1].contains("BEGIN:VALARM"), "{}", seen[1]);
+}
+
+/// The head of a Split becomes another organizer's after its truncate was
+/// confirmed: the saved tail still lands, but a head that repeats past the
+/// cut again is not truncated a second time.
+#[test]
+fn a_confirmed_split_finishes_beside_a_head_that_changed_hands() {
+    let series = |uid: &str, organizer: &str, day: u32, more: &str| -> &'static str {
+        Box::leak(
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\n\
+                 DTSTART:202701{day:02}T090000Z\r\nDTEND:202701{day:02}T093000Z\r\n\
+                 {more}SUMMARY:One off\r\nORGANIZER:mailto:{organizer}\r\n\
+                 ATTENDEE:mailto:guest@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+            .into(),
+        )
+    };
+    let rdate = "RDATE:20270110T090000Z\r\n";
+    let full = series("a@tca", "me@example.com", 8, rdate);
+    let tail = series("tail@tca", "me@example.com", 10, "");
+    for (head, lands) in [
+        (series("a@tca", "boss@example.org", 8, ""), true),
+        (series("a@tca", "boss@example.org", 8, rdate), false),
+    ] {
+        let step = |method, path, status, body, etag: Option<&'static str>| Exchange {
+            method,
+            path,
+            status,
+            body,
+            headers: etag.map(|etag| ("ETag", etag)).into_iter().collect(),
+        };
+        let mut script = vec![
+            step("GET", "/cal/a.ics", "200 OK", full, Some("\"1\"")),
+            step("PUT", "/cal/a.ics", "204 No Content", "", None),
+            step("GET", "/cal/a.ics", "500 Internal Server Error", "", None),
+            step("GET", "/cal/a.ics", "200 OK", head, Some("\"2\"")),
+        ];
+        if lands {
+            script.push(step("PUT", "/cal/tail.ics", "201 Created", "", None));
+            script.push(step("GET", "/cal/tail.ics", "200 OK", tail, Some("\"3\"")));
+        }
+        let (base, requests, extra, _guard) = scripted(script);
+        let (_dir, store, creds, cal) = fake_store(&base);
+        lock(&store)
+            .set_account_user_addresses(creds.account, &["mailto:me@example.com".into()])
+            .unwrap();
+        lock(&store)
+            .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), full.as_bytes())
+            .unwrap();
+        pending::queue_split(
+            &mut lock(&store),
+            &target(cal, "/cal/a.ics"),
+            "20270110T090000",
+            "tail@tca",
+            "/cal/tail.ics",
+            None,
+        )
+        .unwrap();
+        let first = Sync::new().push_pending(&store, &creds, now()).unwrap();
+        assert_eq!(first.deferred, 1);
+        let later = now()
+            .checked_add(jiff::SignedDuration::from_secs(31))
+            .unwrap();
+        let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+        assert_eq!(
+            (second.pushed, second.conflicts),
+            if lands { (1, 0) } else { (0, 1) }
+        );
+        requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(extra.try_recv().is_err(), "an unscripted request");
+    }
+}
+
+#[test]
+fn a_delete_of_a_meeting_whose_organizer_address_was_withdrawn_is_not_sent() {
+    // The copy and its ETag never changed: only the Account's addresses did.
+    for addresses in [vec!["mailto:other@example.com".to_owned()], vec![]] {
+        let (base, _requests, extra, _guard) = scripted(vec![Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: Box::leak(hosted().into()),
+            headers: vec![("ETag", "\"1\"")],
+        }]);
+        let (_dir, store, creds, cal) = fake_store(&base);
+        lock(&store)
+            .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), hosted().as_bytes())
+            .unwrap();
+        pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"), false).unwrap();
+        lock(&store)
+            .set_account_user_addresses(creds.account, &addresses)
+            .unwrap();
+        let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+        assert_eq!((report.pushed, report.conflicts), (0, 1));
+        assert!(matches!(
+            &lock(&store).pending_changes().unwrap()[0].state,
+            ChangeState::Conflict(reason) if reason == pending::READ_ONLY
+        ));
+        assert!(extra.try_recv().is_err(), "the DELETE went out");
+    }
 }

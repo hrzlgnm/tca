@@ -153,7 +153,7 @@ impl Context {
             me: me.to_vec(),
             series: local.event.is_series(),
             invitation: self.is_invitation(local),
-            read_only: local.event.organizer_with_attendees()
+            read_only: local.event.organized_by_another(me)
                 || self.gone_calendars.contains(&local.calendar.raw())
                 || calendar_read_only,
             calendar_read_only,

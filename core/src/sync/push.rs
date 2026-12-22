@@ -435,7 +435,10 @@ impl Sync {
                 &fresh.raw,
                 None,
             )?;
-            if !intent.is_reply() && event.organizer_with_attendees() {
+            if !intent.is_reply()
+                && !intent.only_reminders()
+                && event.organized_by_another(&me_in(store, calendar)?)
+            {
                 return Ok(Outcome::at(
                     OutcomeKind::Conflict(pending::READ_ONLY.into()),
                     change.revision,
@@ -825,6 +828,7 @@ impl Sync {
             // from the stored row. The phase is claimed only now,
             // after the read: an unreadable source (401, outage) must
             // not trap the move in Attempted.
+            let me = me_in(store, calendar)?;
             let put_raw = match self.read_resource(creds, &source_url) {
                 Ok(Some(fresh)) => {
                     copied_etag = fresh.etag.clone();
@@ -842,9 +846,9 @@ impl Sync {
                                 revision,
                             ));
                         }
-                        Ok(fresh_event) if fresh_event.organizer_with_attendees() => {
-                            // The Event became an Invitation on the
-                            // server after queueing: like an ordinary
+                        Ok(fresh_event) if fresh_event.organized_by_another(&me) => {
+                            // The Event became another organizer's on
+                            // the server after queueing: like an ordinary
                             // edit replay, leave it untouched.
                             if phase == SplitPhase::Attempted
                                 && let Some(rev) = release(store, revision)?
@@ -1308,15 +1312,7 @@ impl Sync {
             // action. An unreadable copy can't be told, so it is not
             // deleted either.
             if invitation {
-                let me = {
-                    let store = lock(store);
-                    store
-                        .accounts()?
-                        .into_iter()
-                        .find(|account| Some(account.id) == calendar.account)
-                        .map(|account| account_addresses(&account))
-                        .unwrap_or_default()
-                };
+                let me = me_in(store, calendar)?;
                 // No address to tell the user by: never guess the Event is
                 // theirs to delete.
                 if me.is_empty() {
@@ -1339,6 +1335,18 @@ impl Sync {
                             change.revision,
                         ));
                     }
+                }
+            }
+            // Any other delete must not reach a meeting that is by now
+            // another organizer's, unless it is an Invitation: deleting one
+            // whole is the user's choice.
+            if !invitation && let Ok(event) = EventResource::parse(&fresh.raw) {
+                let me = me_in(store, calendar)?;
+                if event.organized_by_another(&me) && (me.is_empty() || !event.is_invitation(&me)) {
+                    return Ok(Outcome::at(
+                        OutcomeKind::Conflict(pending::READ_ONLY.into()),
+                        change.revision,
+                    ));
                 }
             }
             // Deletes never win silently: the ETag is re-checked here
@@ -1574,7 +1582,12 @@ impl Sync {
                 }
                 Fresh::Unavailable => return Ok(Outcome::at(OutcomeKind::RetryLater, revision)),
             };
-            if event.organizer_with_attendees() {
+            // A head that became another organizer's is not the user's to
+            // truncate. One already truncated and confirmed is left alone:
+            // only the saved tail, the user's own Series, is still to land.
+            let theirs = event.organized_by_another(&me_in(store, calendar)?);
+            let tail = event.split_tail(at, uid);
+            if theirs && (phase != SplitPhase::Confirmed || tail.is_ok()) {
                 return Ok(Outcome::at(
                     OutcomeKind::Conflict(pending::READ_ONLY.into()),
                     revision,
@@ -1582,7 +1595,7 @@ impl Sync {
             }
             // Compose the tail from this fresh copy before truncating: once
             // the truncate lands, the cut Occurrence is gone to compose from.
-            match event.split_tail(at, uid) {
+            match tail {
                 Ok(tail) => {
                     let mut tail = tail;
                     if let Some(changes) = split_changes {
@@ -1988,6 +2001,17 @@ fn classify(err: SyncError) -> Result<OutcomeKind, SyncError> {
 /// [`classify`], settled at the revision the failed push was working at.
 fn settle_failure(err: SyncError, revision: u32) -> Result<Outcome, SyncError> {
     Ok(Outcome::at(classify(err)?, revision))
+}
+
+/// The addresses the user is known by in `calendar`'s Account; empty when
+/// none is known.
+fn me_in(store: &Mutex<Store>, calendar: &StoredCalendar) -> Result<Vec<String>, SyncError> {
+    Ok(lock(store)
+        .accounts()?
+        .iter()
+        .find(|account| Some(account.id) == calendar.account)
+        .map(account_addresses)
+        .unwrap_or_default())
 }
 
 fn parse_fresh(raw: &[u8]) -> Result<EventResource, ()> {

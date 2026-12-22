@@ -449,12 +449,15 @@ const KNOWN_PROVIDERS: &[(&str, &str)] = &[];
 
 /// The addresses an Account's user is known by, in the principal's order
 /// (the first is primary): its calendar-user-address-set when discovery
-/// stored it, else its email address.
+/// stored it, else its email address. Empty when neither is known.
 pub(crate) fn account_addresses(account: &StoredAccount) -> Vec<String> {
-    if account.user_addresses.is_empty() {
-        vec![account.account.email_address.clone()]
-    } else {
+    let email = &account.account.email_address;
+    if !account.user_addresses.is_empty() {
         account.user_addresses.clone()
+    } else if email.trim().is_empty() {
+        vec![]
+    } else {
+        vec![email.clone()]
     }
 }
 

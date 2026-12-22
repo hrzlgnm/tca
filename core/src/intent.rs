@@ -350,6 +350,15 @@ impl Intent {
         matches!(self, Self::Edit(Edit::SetPartstat { .. }))
     }
 
+    /// Whether this changes the Reminders and nothing else.
+    pub(crate) fn only_reminders(&self) -> bool {
+        matches!(
+            self,
+            Self::Edit(Edit::Update(changes) | Edit::Occurrence { changes, .. })
+                if changes.only_reminders()
+        )
+    }
+
     /// Whether this Reply asks for its REPLY to be delivered again even
     /// though the answer is already stored (RFC 6638 §3.2.7): the one case
     /// a read-back of the same PARTSTAT cannot settle.

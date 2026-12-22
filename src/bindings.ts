@@ -729,8 +729,8 @@ export type OccurrenceView = {
 	/**  Written in a zone other than the Display zone. */
 	foreignZone: boolean,
 	/**
-	 *  tca may not change it: its Calendar is read-only or gone, or only
-	 *  a Reply (and Reminders) may change it in v1.
+	 *  tca may not change it: its Calendar takes no writes, or it is a
+	 *  Meeting that is not the user's to change (ADR 0024).
 	 */
 	readOnly: boolean,
 	/**  The read-only cause is a Read-only Calendar, not the Event itself. */

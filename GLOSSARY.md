@@ -136,8 +136,12 @@ _Avoid_: Alarm, notification
 Whether a Reminder notification asks the desktop to play a sound: a local preference of this installation, shown as the switch in Accounts. The notification server owns playback and theming; muting only omits the request.
 _Avoid_: Alarm sound, notification sound
 
+**Meeting**:
+An Event with an organizer and attendees, whoever organizes it. Only its organizer may change it.
+_Avoid_: Appointment, group event
+
 **Invitation**:
-An Event organized by someone else in which the user is an attendee and owes a reply.
+A Meeting organized by someone else in which the user is an attendee and owes a reply. In a Meeting the user organizes, what the server sends each attendee is that attendee's Invitation.
 _Avoid_: Invite, meeting request
 
 **Reply**:
