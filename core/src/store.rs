@@ -1136,8 +1136,8 @@ pub struct Store {
     /// In memory only: the stored last-seen copy keeps the card marked, so a
     /// crash loses no more than the notification.
     arrived: RefCell<Vec<ArrivedChange>>,
-    /// The Events first stored since their Calendar's last finished sync, by
-    /// UID: a Series cut off from one of these is as new as it is.
+    /// The Events first stored since their Calendar's latest pull began, by
+    /// UID: a Series Split off from one of these is as new as it is.
     first_copies: RefCell<HashSet<(CalendarId, String)>>,
     /// Pending changes a push has picked up and not yet recorded an
     /// outcome for (issue #80): discard refuses them, since the
@@ -3347,10 +3347,15 @@ impl Store {
                 state.last_reconcile.map(|ts| ts.as_second())
             ],
         )?;
+        Ok(())
+    }
+
+    /// A pull of `calendar` begins: what earlier ones stored, finished or
+    /// not, is known to the user.
+    pub fn begin_pull(&self, calendar: CalendarId) {
         self.first_copies
             .borrow_mut()
             .retain(|(stored, _)| *stored != calendar);
-        Ok(())
     }
 
     /// Saves where a Calendar's sync stands, but only when it still stands
@@ -3442,7 +3447,7 @@ impl Store {
     }
 
     /// Reads the first copy of an Event: new to the user, unless it is a
-    /// Series its organizer cut off from an Invitation stored by an earlier
+    /// Series its organizer Split off from an Invitation stored by an earlier
     /// sync (issue #579). That one's copy is then what the user last saw.
     fn read_first(
         &self,
@@ -3451,14 +3456,14 @@ impl Store {
     ) -> Result<FetchedCopy, StoreError> {
         let uid = event.uid().to_owned();
         let key = (calendar, uid.clone());
-        let cut_from = self.cut_from(calendar, &event)?;
+        let split_from = self.split_from(calendar, &event)?;
         self.first_copies.borrow_mut().insert(key);
         let mut copy = FetchedCopy {
             uid,
             last_seen: None,
             arrived: None,
         };
-        let Some((before, last_seen)) = cut_from else {
+        let Some((before, last_seen)) = split_from else {
             return Ok(copy);
         };
         if EventResource::parse(&last_seen).is_ok_and(|seen| event.may_have_moved_since(&seen)) {
@@ -3474,18 +3479,15 @@ impl Store {
         Ok(copy)
     }
 
-    /// The Series `event` was cut off from, and the copy of it the user last
+    /// The Series `event` was Split off from, and the copy of it the user last
     /// saw. Of several it is linked to, the latest: one split again keeps
     /// its older links.
-    fn cut_from(
+    fn split_from(
         &self,
         calendar: CalendarId,
         event: &EventResource,
     ) -> Result<Option<(EventResource, Vec<u8>)>, StoreError> {
         let siblings = event.siblings();
-        let Some((start, _)) = event.times() else {
-            return Ok(None);
-        };
         if siblings.is_empty() || self.sync_state(calendar)? == SyncState::default() {
             return Ok(None);
         }
@@ -3526,12 +3528,8 @@ impl Store {
             let Some((old_start, _)) = old.times() else {
                 continue;
             };
-            // The link goes both ways: only the later one was cut off, and
-            // nobody but its organizer cuts a Series.
-            if old_start < start
-                && old.is_series()
+            if event.split_off(&old)
                 && old.is_invitation(&me)
-                && old.same_organizer(event)
                 && found
                     .as_ref()
                     .is_none_or(|(latest, ..)| old_start > *latest)

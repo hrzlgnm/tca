@@ -674,6 +674,7 @@ impl Fixture {
             ..SyncState::default()
         };
         self.store.set_sync_state(self.cal, &state).unwrap();
+        self.store.begin_pull(self.cal);
     }
 
     fn sync_tail(&mut self, raw: &str) {
@@ -840,4 +841,105 @@ fn a_series_split_again_is_compared_with_the_nearest_one() {
         f.notices()[0].body,
         "Series: New place: Room 3 (was Room 2)"
     );
+}
+
+/// Moved by more than half a period, it is still compared with the
+/// Occurrence it replaces, whichever half arrives first.
+#[test]
+fn a_split_moved_far_is_compared_with_the_occurrence_it_replaces() {
+    let daily = |raw: String| raw.replace("FREQ=WEEKLY", "FREQ=DAILY");
+    let friday = tail().replace("20270105T", "20270108T");
+    let monday = tail().replace("20270105T", "20270104T");
+    let evening = daily(tail())
+        .replace("05T10", "05T23")
+        .replace("05T11", "05T23");
+    for (old, head, tail, was) in [
+        (
+            ruled("FREQ=WEEKLY", NY),
+            head(),
+            friday,
+            "2027-01-05T16:00:00",
+        ),
+        (
+            ruled("FREQ=WEEKLY", NY),
+            head(),
+            monday,
+            "2027-01-05T16:00:00",
+        ),
+        (
+            daily(ruled("FREQ=WEEKLY", NY)),
+            daily(head()),
+            evening,
+            "2027-01-05T16:00:00",
+        ),
+    ] {
+        for head_first in [true, false] {
+            let mut f = fixture();
+            f.sync(&old);
+            f.end_sync();
+            if head_first {
+                f.sync(&head);
+            }
+            f.sync_tail(&tail);
+            let start = tail.split_once("New_York:2027").unwrap().1;
+            let changes = f.tail_changes(&format!("2027{}", &start[..11]));
+            let change = changes[0].time.as_ref().unwrap();
+            let Moment::Timed(from) = &change.from.start else {
+                panic!("a timed start");
+            };
+            assert_eq!(from.local, was, "head first: {head_first}\n{tail}");
+        }
+    }
+}
+
+#[test]
+fn a_split_at_a_single_added_date_says_nothing() {
+    let dates = "FREQ=WEEKLY;COUNT=1\r\nRDATE;TZID=America/New_York:20270601T100000";
+    let mut f = fixture();
+    f.sync(&ruled(dates, NY).replace("RRULE:FREQ=WEEKLY;COUNT=1\r\n", ""));
+    f.end_sync();
+    f.sync_tail(
+        &tail()
+            .replace("20270105T", "20270601T")
+            .replace("RRULE:FREQ=WEEKLY\r\n", ""),
+    );
+    assert_eq!(f.notices(), []);
+}
+
+/// Another time of day does not make another spelling another rule.
+#[test]
+fn a_respelled_rule_says_nothing_beside_a_changed_time() {
+    for (start, end) in [("T100000", "T113000"), ("T120000", "T130000")] {
+        let mut f = fixture();
+        f.sync(&ruled("FREQ=MONTHLY;BYDAY=3TU", NY));
+        f.sync(
+            &ruled("FREQ=MONTHLY;BYDAY=TU;BYSETPOS=3", NY)
+                .replace("T110000", end)
+                .replace("T100000", start),
+        );
+        let changes = f.changes(Some(&format!("20261215{start}")));
+        assert!(changes[0].time.is_some());
+        assert_eq!(repeat(&changes[0]), None);
+    }
+}
+
+/// A pull that stored the old Series and then failed still showed it.
+#[test]
+fn a_split_after_an_unfinished_pull_is_told() {
+    let mut f = fixture();
+    f.end_sync();
+    f.sync(&ruled("FREQ=WEEKLY", NY));
+    f.store.begin_pull(f.cal);
+    f.sync_tail(&tail().replace("Room 1", "Room 2"));
+    assert_eq!(f.notices().len(), 1);
+}
+
+#[test]
+fn a_rule_by_the_minute_is_told_without_following_it() {
+    let started = std::time::Instant::now();
+    let mut f = fixture();
+    f.sync(&ruled("FREQ=MINUTELY;COUNT=3", NY));
+    f.sync(&ruled("FREQ=MINUTELY;INTERVAL=5;COUNT=3", NY));
+    assert_eq!(f.notices().len(), 1);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }

@@ -675,7 +675,7 @@ export type InvitationChange = {
 	recurrenceId?: string | null,
 	/**
 	 *  When it was before the change; a Series' first Occurrence, or the one
-	 *  a Series cut off from it begins next to.
+	 *  at which another was Split off it.
 	 */
 	before: TimeSpan,
 	time?: TimeChange | null,

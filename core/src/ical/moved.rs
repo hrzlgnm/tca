@@ -3,7 +3,7 @@
 
 //! What moved between two copies of an Event (issue #567): its times, its
 //! LOCATION or how it repeats (issue #579), of the whole Event or of single
-//! Occurrences. Also between a Series and the one its organizer cut off it.
+//! Occurrences. Also between a Series and the one its organizer Split off it.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -18,12 +18,15 @@ use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 
 use super::{
     Clock, EventResource, IcalItem, IcalRecurDateTime, IcalRecurFreq, IcalRecurRule,
-    IcalRecurWeekday, Placed, When, civil_of, describe_rule, drop_rule_end, has_recurrence_id,
-    is_vevent, iso_of, iso_weekday, primary_mut, prop_line, remove_prop, when_at,
+    IcalRecurWeekday, NO_REPEAT, Placed, When, civil_of, custom_repeat, describe_rule,
+    drop_rule_end, has_recurrence_id, is_vevent, iso_of, iso_weekday, primary_mut, prop_line,
+    remove_prop, weekday_of_iso, when_at,
 };
 
 /// How far from its identity an Override may have moved and still be found.
 const OVERRIDE_REACH: SignedDuration = SignedDuration::from_hours(24 * 400);
+
+const DAY: i64 = 86_400;
 
 /// How far two repeats are followed to tell whether they are the same one.
 const RHYTHM_REACH: SignedDuration = SignedDuration::from_hours(24 * 800);
@@ -77,7 +80,7 @@ fn start_of(when: When) -> Option<Timestamp> {
     }
 }
 
-fn around(
+fn window_around(
     at: Timestamp,
     before: SignedDuration,
     after: SignedDuration,
@@ -94,15 +97,7 @@ fn spelled_out(mut rule: IcalRecurRule, start: IcalRecurDateTime) -> IcalRecurRu
         rule.by_day.is_empty() && rule.by_month_day.is_empty() && rule.by_year_day.is_empty();
     match rule.freq {
         IcalRecurFreq::Weekly if no_day => {
-            let weekday = [
-                IcalRecurWeekday::Monday,
-                IcalRecurWeekday::Tuesday,
-                IcalRecurWeekday::Wednesday,
-                IcalRecurWeekday::Thursday,
-                IcalRecurWeekday::Friday,
-                IcalRecurWeekday::Saturday,
-                IcalRecurWeekday::Sunday,
-            ][usize::from(iso_weekday(start) - 1)];
+            let weekday = weekday_of_iso(iso_weekday(start));
             rule.by_day.push(IcalRecurWeekdayNum {
                 ordinal: None,
                 weekday,
@@ -130,8 +125,8 @@ fn spelled_out(mut rule: IcalRecurRule, start: IcalRecurDateTime) -> IcalRecurRu
     rule
 }
 
-/// How far `clock` is ahead of UTC at `at`, in seconds.
-fn offset(clock: &Clock, at: Timestamp, display: &TimeZone) -> i64 {
+/// How far `clock` is ahead of UTC at `at`.
+fn offset_seconds(clock: &Clock, at: Timestamp, display: &TimeZone) -> i64 {
     match &clock.zone {
         Some(zone) => zone.local(at.as_second()).seconds() - at.as_second(),
         None if clock.utc => 0,
@@ -179,8 +174,8 @@ impl EventResource {
     /// moved nothing. An Occurrence only one of the copies has, such as one
     /// a moved Series renamed or one called off, is not told apart.
     ///
-    /// `before` may be the Series this one was cut off from, under another
-    /// UID: its slot next to this one's start then stands for its times.
+    /// `before` may be the Series this one was Split off from, under another
+    /// UID: its Occurrence at the Split then stands for its times.
     pub fn moved_since(&self, before: &Self, display: &TimeZone) -> Vec<Moved> {
         let whole = self.whole_moved_since(before, display);
         let series_place = whole.as_ref().and_then(|whole| whole.location.clone());
@@ -227,7 +222,7 @@ impl EventResource {
         let was = if self.uid() == before.uid() {
             before.whole_spot(display)?
         } else {
-            before.slot_near(now.when, display)?
+            before.spot_near(now.when, display)?
         };
         let mut moved = Moved {
             recurrence_id: None,
@@ -255,7 +250,7 @@ impl EventResource {
     ) -> Option<(String, String)> {
         let (old, new) = (before.repeat_text()?, self.repeat_text()?);
         // One rule can be written in many ways: where it leads decides.
-        let rule = old != new && (was != now || !self.same_rhythm(before, now, display));
+        let rule = old != new && !self.same_rhythm(before, was, now, display);
         match self.shifted_clocks(before, now, display) {
             Some((from, to)) => Some((format!("{old}, {from}"), format!("{new}, {to}"))),
             None => rule.then_some((old, new)),
@@ -266,62 +261,71 @@ impl EventResource {
     fn repeat_text(&self) -> Option<String> {
         let primary = self.primary().filter(|event| !has_recurrence_id(event))?;
         let start = civil_of(primary, "DTSTART")?;
-        let rules: Vec<String> = primary
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case("RRULE") => {
-                    let raw = line.raw_value_str();
-                    Some(match IcalRecurRule::parse(&raw) {
-                        Ok(rule) => describe_rule(&spelled_out(rule, start), None, None, false),
-                        Err(_) => format!("Custom repeat ({raw})"),
-                    })
-                }
-                _ => None,
+        let rules: Vec<String> = self
+            .rules()
+            .map(|raw| match IcalRecurRule::parse(&raw) {
+                Ok(rule) => describe_rule(&spelled_out(rule, start), None, None, false),
+                Err(_) => custom_repeat(&raw),
             })
             .collect();
         Some(if rules.is_empty() {
-            "Does not repeat".into()
+            NO_REPEAT.into()
         } else {
             rules.join("; ")
         })
     }
 
-    /// Whether both rules lead to the same starts from `from` on. Too few of
-    /// them to tell counts as no.
-    fn same_rhythm(&self, before: &Self, from: When, display: &TimeZone) -> bool {
-        let Some(window) =
-            start_of(from).and_then(|at| around(at, SignedDuration::ZERO, RHYTHM_REACH))
-        else {
-            return false;
+    /// Whether both rules lead to the same starts from the first times
+    /// compared on, or, at another time of day, to the same days. Too few
+    /// Occurrences to tell counts as no.
+    fn same_rhythm(&self, before: &Self, was: When, now: When, display: &TimeZone) -> bool {
+        let moved = start_of(was) != start_of(now);
+        let starts = |event: &Self, from: When| -> Option<Vec<i64>> {
+            let rule = event.endless()?;
+            let clock = if moved {
+                Some(event.clock_through(None).ok()?)
+            } else {
+                None
+            };
+            let window = window_around(start_of(from)?, SignedDuration::ZERO, RHYTHM_REACH)?;
+            let placed = rule.placed(window, display);
+            let starts = placed.iter().filter_map(|one| {
+                let at = start_of(one.occurrence.when)?;
+                Some(match (&clock, one.occurrence.when) {
+                    (Some(clock), When::Timed { .. }) => {
+                        (at.as_second() + offset_seconds(clock, at, display)).div_euclid(DAY)
+                    }
+                    (Some(_), When::AllDay { .. }) => at.as_second().div_euclid(DAY),
+                    (None, _) => at.as_second(),
+                })
+            });
+            Some(starts.collect())
         };
-        let starts = |event: &Self| -> Vec<Timestamp> {
-            event
-                .endless()
-                .placed(window.clone(), display)
-                .iter()
-                .filter_map(|one| start_of(one.occurrence.when))
-                .collect()
-        };
-        let mine = starts(self);
-        mine.len() > 2 && mine == starts(before)
+        match (starts(before, was), starts(self, now)) {
+            (Some(old), Some(new)) => {
+                // Their windows may end on either side of the last one.
+                let told = old.len().min(new.len());
+                told > 2 && old.len().abs_diff(new.len()) <= 1 && old[..told] == new[..told]
+            }
+            _ => false,
+        }
     }
 
     /// The names of both clocks, when they part at an Occurrence still ahead
-    /// as this copy was written, by more than they already do at `first`. Two clocks of one name
-    /// could not be told apart, and say nothing.
+    /// as this copy was written, by more than they already do at `first`. Two
+    /// clocks of one name could not be told apart, and say nothing.
     fn shifted_clocks(
         &self,
         before: &Self,
         first: When,
         display: &TimeZone,
     ) -> Option<(String, String)> {
-        if !self.is_series() || !before.is_series() {
+        if !self.is_series() || !before.is_series() || self.too_dense() {
             return None;
         }
         let first = start_of(first)?;
         let from = self.stamped().map_or(first, |stamp| stamp.max(first));
-        let window = around(from, SignedDuration::ZERO, OVERRIDE_REACH)?;
+        let window = window_around(from, SignedDuration::ZERO, OVERRIDE_REACH)?;
         let year = Some(i32::from(display.to_datetime(window.end).year()));
         let (old, new) = (
             before.clock_through(year).ok()?,
@@ -334,7 +338,7 @@ impl EventResource {
         if names.0 == names.1 {
             return None;
         }
-        let apart = |at| offset(&old, at, display) - offset(&new, at, display);
+        let apart = |at| offset_seconds(&old, at, display) - offset_seconds(&new, at, display);
         self.placed(window, display)
             .iter()
             .filter(|one| !one.occurrence.overridden)
@@ -350,26 +354,92 @@ impl EventResource {
         Some(civil.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp())
     }
 
-    /// The Series' own slot nearest to `when`, wherever it ends by now.
-    fn slot_near(&self, when: When, display: &TimeZone) -> Option<Spot> {
+    /// Where the Occurrence was that the Series Split off at `when` starts
+    /// with: one that starts right then has not moved. Otherwise it is the
+    /// first one a shortened Series no longer has; one not shortened yet is
+    /// taken to have moved within its day, then its week, then the least.
+    fn spot_near(&self, when: When, display: &TimeZone) -> Option<Spot> {
+        let spot = |when| Spot {
+            when,
+            location: self.place(""),
+        };
         let at = start_of(when)?;
-        let slot = self
-            .endless()
-            .placed(around(at, OVERRIDE_REACH, OVERRIDE_REACH)?, display)
-            .into_iter()
-            .filter_map(|one| Some((start_of(one.occurrence.when)?, one.occurrence.when)))
-            .min_by_key(|(start, _)| (start.as_second() - at.as_second()).abs());
-        match slot {
-            Some((_, when)) => Some(Spot {
-                when,
-                location: self.place(""),
-            }),
-            None => self.whole_spot(display),
-        }
+        let window = window_around(at, OVERRIDE_REACH, OVERRIDE_REACH)?;
+        // Without a rule there is nothing to say where it was.
+        let Some(rule) = self.endless().filter(|_| self.rules().next().is_some()) else {
+            return Some(spot(when));
+        };
+        let starts = |event: &Self| -> Vec<(Timestamp, When)> {
+            event
+                .placed(window.clone(), display)
+                .iter()
+                .filter(|one| !one.occurrence.overridden)
+                .filter_map(|one| Some((start_of(one.occurrence.when)?, one.occurrence.when)))
+                .collect()
+        };
+        let (kept, all) = (starts(self), starts(&rule));
+        let exact = kept.iter().chain(&all).find(|(start, _)| *start == at);
+        let first_cut = || {
+            let (last, _) = kept.iter().max_by_key(|(start, _)| *start)?;
+            (at > *last)
+                .then(|| all.iter().find(|(start, _)| start > last))
+                .flatten()
+        };
+        let nearest = || {
+            // Days as the organizer's clock has them.
+            let clock = self.clock_through(None).ok();
+            let day = |(start, when): &(Timestamp, When)| {
+                let ahead = match (&clock, when) {
+                    (Some(clock), When::Timed { .. }) => offset_seconds(clock, *start, display),
+                    _ => 0,
+                };
+                (start.as_second() + ahead).div_euclid(DAY)
+            };
+            // 1 January 1970 was a Thursday; weeks begin on Monday.
+            let week = |day: i64| (day + 3).div_euclid(7);
+            let here = day(&(at, when));
+            all.iter().min_by_key(|one| {
+                let there = day(one);
+                (
+                    there != here,
+                    week(there) != week(here),
+                    (one.0.as_second() - at.as_second()).abs(),
+                )
+            })
+        };
+        Some(match exact.or_else(first_cut).or_else(nearest) {
+            Some((_, was)) => spot(*was),
+            None => spot(when),
+        })
     }
 
-    /// The rule alone: no end, no Overrides, no single dates.
-    fn endless(&self) -> Self {
+    /// Whether a rule repeats by the minute or faster: no meeting does, and
+    /// following one without its end would take millions of steps.
+    fn too_dense(&self) -> bool {
+        self.rules()
+            .filter_map(|raw| IcalRecurRule::parse(&raw).ok())
+            .any(|rule| matches!(rule.freq, IcalRecurFreq::Secondly | IcalRecurFreq::Minutely))
+    }
+
+    /// The Primary's RRULE values, as written.
+    fn rules(&self) -> impl Iterator<Item = String> {
+        self.primary()
+            .into_iter()
+            .flat_map(|primary| &primary.items)
+            .filter_map(|item| match item {
+                IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case("RRULE") => {
+                    Some(line.raw_value_str().to_string())
+                }
+                _ => None,
+            })
+    }
+
+    /// The rule alone: no end, no Overrides, no single dates. `None` for one
+    /// [`Self::too_dense`] to follow.
+    fn endless(&self) -> Option<Self> {
+        if self.too_dense() {
+            return None;
+        }
         let mut rule = self.clone();
         rule.cst.items.retain(|item| {
             !matches!(item, IcalItem::Component(child)
@@ -380,10 +450,10 @@ impl EventResource {
             remove_prop(primary, "EXDATE");
             drop_rule_end(primary);
         }
-        rule
+        Some(rule)
     }
 
-    /// The Series the organizer's client says this one was cut off from, or
+    /// The Series the organizer's client says this one was Split off from, or
     /// the other way round: Nextcloud links both to each other.
     pub(crate) fn siblings(&self) -> Vec<String> {
         let Some(primary) = self.primary() else {
@@ -406,7 +476,18 @@ impl EventResource {
             .collect()
     }
 
-    pub(crate) fn same_organizer(&self, other: &Self) -> bool {
+    /// Whether the organizer Split this Series off `old`. The link goes both
+    /// ways, so only the later one was; and only its own organizer Splits a
+    /// Series.
+    pub(crate) fn split_off(&self, old: &Self) -> bool {
+        let earlier = match (old.times(), self.times()) {
+            (Some((old, _)), Some((new, _))) => old < new,
+            _ => false,
+        };
+        earlier && old.is_series() && old.same_organizer(self)
+    }
+
+    fn same_organizer(&self, other: &Self) -> bool {
         match (self.people("").organizer, other.people("").organizer) {
             (Some(one), Some(two)) => two.is_me(&[one.address().to_owned()]),
             _ => false,
