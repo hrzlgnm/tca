@@ -533,6 +533,12 @@ CREATE TABLE reminder_sound (
 -- changed is derived from it; NULL when nothing waits.
 ALTER TABLE resources ADD COLUMN last_seen_raw BLOB;
 "#,
+    r#"
+-- The principal's schedule-outbox-URL, kept from discovery so a free/busy
+-- query (RFC 6638 section 5) can be posted without logging in again to find
+-- it. NULL when the server offers no scheduling.
+ALTER TABLE accounts ADD COLUMN outbox_url TEXT;
+"#,
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -576,6 +582,9 @@ pub struct StoredAccount {
     /// Whether the server writes `SCHEDULE-STATUS`; `None` until a completed
     /// Reply tells (decision #22).
     pub schedule_status_written: Option<bool>,
+    /// The principal's schedule-outbox-URL: where a free/busy request is
+    /// posted; `None` without scheduling.
+    pub outbox_url: Option<String>,
     pub calendars: u32,
     /// The server refused the stored login; the user has to log in again.
     pub needs_login: bool,
@@ -1046,7 +1055,7 @@ impl Store {
                        JOIN calendars c ON c.id = p.calendar_id
                       WHERE c.account_id = a.id AND p.state IN ('pending', 'conflict')),
                     a.user_addresses, a.scheduling_available, a.schedule_status_written,
-                    a.scheduling_probed
+                    a.scheduling_probed, a.outbox_url
                FROM accounts a ORDER BY a.id",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -1064,6 +1073,7 @@ impl Store {
                 scheduling_available: row.get(8)?,
                 schedule_status_written: row.get(9)?,
                 scheduling_probed: row.get(10)?,
+                outbox_url: row.get(11)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1079,6 +1089,20 @@ impl Store {
         self.conn.execute(
             "UPDATE accounts SET user_addresses = ?2 WHERE id = ?1",
             params![id.0, serde_json::to_string(addresses)?],
+        )?;
+        Ok(())
+    }
+
+    /// Stores the principal's schedule-outbox-URL, or clears it when the
+    /// server offers none.
+    pub fn set_account_outbox_url(
+        &self,
+        id: AccountId,
+        outbox_url: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE accounts SET outbox_url = ?2 WHERE id = ?1",
+            params![id.0, outbox_url],
         )?;
         Ok(())
     }

@@ -2,6 +2,7 @@
 
 tca writes the user's own iCalendar copy of a meeting (an Event with an organizer and attendees) and lets the CalDAV server deliver the REQUEST, REPLY and CANCEL messages (RFC 6638 implicit scheduling). It never composes iTIP or sends mail itself.
 
+- **A free/busy query is not a meeting message.** To find a time, tca posts one VFREEBUSY query to the Account's schedule outbox and reads the server's answer. It is a question to the server, which still does the scheduling; tca sends no Invitation or mail for it, and the busy times are not stored.
 - **Ownership decides editability, not the presence of attendees.** The user may change a meeting they organize. Another organizer's meeting stays read-only, except for a Reply, Reminders, and deleting an Invitation whole.
 - **Identity comes from the Account.** The user is any address in the principal's `calendar-user-address-set`, in server order with the first as primary; the Account's email address is the fallback. With no known address, no meeting counts as the user's: tca refuses instead of guessing.
 - **Every component counts.** A meeting in which any component names another organizer is not the user's to change. An Event without attendees is no meeting, whoever its ORGANIZER line names.

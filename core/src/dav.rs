@@ -260,6 +260,9 @@ pub(crate) struct Discovery {
     /// `schedule-inbox-URL` and a `schedule-outbox-URL`. Without them a
     /// Reply could never reach an organizer, so tca doesn't pretend it did.
     pub scheduling_available: bool,
+    /// The `schedule-outbox-URL`, resolved against the principal: where a
+    /// free/busy request is posted. `None` when the server names none.
+    pub outbox_url: Option<String>,
 }
 
 /// Logs in at `url` and lists the Account's Event Calendars:
@@ -290,8 +293,13 @@ pub(crate) fn calendars(
     // and Replies, the outbox delivers them. A server with neither (Radicale)
     // can't carry a Reply, so the UI disables it instead of queueing a write
     // that delivers nothing.
-    let scheduling_available = !hrefs_in(&body, CALDAV, "schedule-inbox-URL")?.is_empty()
-        && !hrefs_in(&body, CALDAV, "schedule-outbox-URL")?.is_empty();
+    let outbox_url = hrefs_in(&body, CALDAV, "schedule-outbox-URL")?
+        .first()
+        .map(|href| join(&principal, href))
+        .transpose()?
+        .map(|url| url.to_string());
+    let scheduling_available =
+        !hrefs_in(&body, CALDAV, "schedule-inbox-URL")?.is_empty() && outbox_url.is_some();
     // RFC 4791 6.2.1: calendar-home-set holds any number of hrefs, e.g. a
     // personal and a team home; read them all, each on this server.
     let mut homes = hrefs_in(&body, CALDAV, "calendar-home-set")?
@@ -318,6 +326,7 @@ pub(crate) fn calendars(
         calendars: found,
         user_addresses,
         scheduling_available,
+        outbox_url,
     })
 }
 
@@ -888,6 +897,50 @@ fn put(
             "the server answered {status}"
         ))),
     }
+}
+
+/// Posts an iTIP free/busy request to the schedule outbox (RFC 6638 §5)
+/// and returns the server's raw answer: the caller parses it as untrusted
+/// input. The answer is capped: it is another server's text.
+pub(crate) fn post_free_busy(
+    client: &Client,
+    outbox: &Url,
+    login: &Login<'_>,
+    request: &str,
+) -> Result<String, DavError> {
+    let exchange = exchange(
+        client,
+        Method::POST,
+        outbox,
+        None,
+        Some("text/calendar; charset=utf-8"),
+        Some(request.as_bytes().to_vec()),
+        &[],
+        Some(login),
+    )?;
+    let status = exchange.response.status();
+    if status == StatusCode::UNAUTHORIZED {
+        return Err(DavError::Unauthorized);
+    }
+    if !status.is_success() {
+        return Err(DavError::Unexpected(format!(
+            "the server answered {status}"
+        )));
+    }
+    use std::io::Read;
+    const MAX_ANSWER: u64 = 1024 * 1024;
+    let mut body = Vec::new();
+    exchange
+        .response
+        .take(MAX_ANSWER + 1)
+        .read_to_end(&mut body)
+        .map_err(|err| DavError::Unexpected(err.to_string()))?;
+    if body.len() as u64 > MAX_ANSWER {
+        return Err(DavError::Unexpected(
+            "the server's free/busy answer is too large".into(),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 /// Deletes a resource. `etag` is the `If-Match` precondition; SOGo ignores it
@@ -1984,6 +2037,11 @@ mod tests {
         assert!(
             found.scheduling_available,
             "a principal with an inbox and an outbox can schedule"
+        );
+        assert_eq!(
+            found.outbox_url.as_deref(),
+            Some(url.join("/p/outbox/").unwrap().as_str()),
+            "the outbox is kept, resolved against the principal"
         );
     }
 }

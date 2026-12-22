@@ -175,6 +175,7 @@ const defaults = (): FakeOverrides => ({
   list_accounts: [],
   list_calendars: [],
   get_calendar_range: { occurrences: [] },
+  get_free_busy: { attendees: [], own: [], from: '', to: '', unavailable: null },
   get_time_tracking_range: { timeEntries: [], absences: [] },
   sync_activity: { ...idleSyncActivity, calendarIds: [] },
   get_autostart: false,

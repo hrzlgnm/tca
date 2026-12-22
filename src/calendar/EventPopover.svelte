@@ -78,6 +78,7 @@
   import Icon from '../Icon.svelte'
   import { CLASS_LABEL, CLASS_ICON, EVENT_CLASSES } from './event-class'
   import { TRANSPARENCY_LABEL, EVENT_TRANSPARENCIES } from './event-transparency'
+  import FreeBusyPanel from './FreeBusyPanel.svelte'
   import { spellcheck } from '../spell/spellcheck'
   import type { ApiError, AttendeeInput, ErrorField } from '../contract'
   import {
@@ -131,8 +132,8 @@
     categoryColors?: Map<string, string>
     /** The core's refusal of the last save, shown in this popover. */
     saveError?: ApiError | null
-    /** The field to start in: the title, or the attendees. */
-    focusOn?: 'title' | 'attendees'
+    /** The field to start in: the title, the attendees, or the finder. */
+    focusOn?: 'title' | 'attendees' | 'find-time'
     /** Whether the Occurrence may be deleted: its owner knows the Calendar. */
     deletable: boolean
     onsave: (saved: Saved) => void
@@ -184,6 +185,9 @@
   let attendees = $state<AttendeeInput[]>([])
   let attendeesTouched = $state(false)
   let attendeeInput = $state('')
+  // The find-a-time panel, open inside the popover so a found time can fill
+  // this very form.
+  let finding = $state(untrack(() => focusOn === 'find-time'))
   let attendeeInputElement = $state<HTMLInputElement | null>(null)
   $effect.pre(() => {
     const invited = detail?.attendees
@@ -1245,7 +1249,7 @@
   </button>
 {/snippet}
 
-<Popover {anchor} label={isNew ? 'New Event' : (occurrence?.title ?? '')} {onclose}>
+<Popover {anchor} label={isNew ? 'New Event' : (occurrence?.title ?? '')} width={380} {onclose}>
   {#if askingReply}
     <ScopePrompt
       title="Reply to"
@@ -1783,6 +1787,28 @@
             <p id="no-scheduling" class="repeat-note">
               This Calendar's server can't send Invitations, so nobody can be invited here.
             </p>
+          {:else if attendees.length && !allDay}
+            <button type="button" class="pill" onclick={() => (finding = true)}>
+              Find a time…
+            </button>
+          {/if}
+          {#if finding && !allDay && schedules && attendees.length && day && from && endWall}
+            <FreeBusyPanel
+              {attendees}
+              {calendarId}
+              exclude={occurrence?.id ?? null}
+              start="{day}T{from}"
+              end={endWall}
+              {zone}
+              onclose={() => (finding = false)}
+              ontake={(nextStart, nextEnd) => {
+                day = nextStart.slice(0, 10)
+                from = nextStart.slice(11)
+                toDay = nextEnd.slice(0, 10)
+                to = nextEnd.slice(11)
+                finding = false
+              }}
+            />
           {/if}
         </div>
       {/if}
@@ -2000,28 +2026,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
-  }
-  /* One pill for every app-drawn inline control (ADR 0013): weekdays, Replies,
-   * Reminders and the Add custom action share it instead of each spelling it again.
-   * --muted, not --line2: the border identifies the control, so ADR 0014 wants
-   * 3:1 non-text contrast; it measures 4.7:1 (light) and 4.2:1 (dark) on --surface. */
-  .pill {
-    border: 1px solid var(--muted);
-    border-radius: 999px;
-    background: transparent;
-    color: var(--fg);
-    padding: 4px 8px;
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-  }
-  .pill:disabled {
-    cursor: not-allowed;
-    opacity: 0.55;
-  }
-  .pill.chosen {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
   .pill:focus-visible {
     outline: 2px solid var(--accent);

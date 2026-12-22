@@ -98,6 +98,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::calendar::remove_calendar,
             crate::calendar::get_calendar_range,
             crate::calendar::get_occurrence,
+            crate::calendar::get_free_busy,
             crate::calendar::create_event,
             crate::calendar::update_event,
             crate::calendar::reply_event,

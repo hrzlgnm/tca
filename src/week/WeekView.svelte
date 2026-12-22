@@ -1745,7 +1745,7 @@
     occurrence: OccurrenceView | null
     detail: OccurrenceDetail | null
     draft: Draft
-    focusOn?: 'title' | 'attendees'
+    focusOn?: 'title' | 'attendees' | 'find-time'
   } | null>(null)
   let anchorOf = $state<Element | null>(null)
   // A core refusal of the last save, shown in the popover it kept open.
@@ -1801,7 +1801,10 @@
     }
   })
 
-  function openPopover(occurrence: OccurrenceView, focusOn: 'title' | 'attendees' = 'title') {
+  function openPopover(
+    occurrence: OccurrenceView,
+    focusOn: 'title' | 'attendees' | 'find-time' = 'title',
+  ) {
     select(occurrence)
     const times = span(occurrence) ?? {
       start: `${occurrence.start}T00:00`,
@@ -3213,6 +3216,15 @@
                   icon: mdiAccountMultiple,
                   run: () => selected && openPopover(selected, 'attendees'),
                 },
+                ...(selected.allDay
+                  ? []
+                  : [
+                      {
+                        label: `Find a time for “${selected.title}”…`,
+                        icon: mdiClockOutline,
+                        run: () => selected && openPopover(selected, 'find-time'),
+                      },
+                    ]),
                 ...(selected.allDay
                   ? []
                   : [

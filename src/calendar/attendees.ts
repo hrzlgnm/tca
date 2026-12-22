@@ -39,7 +39,9 @@ export const ROLE_LABEL: Record<AttendeeRole, string> = {
 /** An attendee's answer and delivery in one line, no role: the editor
  * shows the role it edits beside it. */
 export const attendeeStateSummary = ({ partstat, delivery }: AttendeeView) =>
-  [PARTSTAT_LABEL[partstat], delivery ? DELIVERY_LABEL[delivery] : ''].filter(Boolean).join(', ')
+  [PARTSTAT_LABEL[partstat], delivery ? DELIVERY_LABEL[delivery] : '']
+    .filter(Boolean)
+    .join(', ')
 
 /** An attendee's role, answer and delivery in one line. */
 export const attendeeSummary = (attendee: AttendeeView) =>

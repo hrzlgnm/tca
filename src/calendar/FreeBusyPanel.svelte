@@ -1,0 +1,391 @@
+<!-- Copyright 2026 hrzlgnm -->
+<!-- SPDX-License-Identifier: MIT -->
+
+<!-- Finding a time when the attendees are free (#574): the busy times the
+     server answers for each of them, the user's own Events, and the planned
+     time across all rows. Next/previous free time searches the loaded week;
+     taking one over only fills the popover's form. -->
+<script lang="ts">
+  import { untrack } from 'svelte'
+  import {
+    commands,
+    apiError,
+    type AttendeeInput,
+    type FreeBusyView,
+    type OccurrenceId,
+  } from '../contract'
+  import type { WallTime } from '../shared/layout'
+  import { addDays } from '../shared/layout'
+  import Spinner from '../Spinner.svelte'
+
+  let {
+    attendees,
+    calendarId,
+    exclude = null,
+    start,
+    end,
+    zone,
+    onclose,
+    ontake,
+  }: {
+    attendees: AttendeeInput[]
+    calendarId: number
+    /** The Occurrence being planned: its own busy time doesn't count. */
+    exclude?: OccurrenceId | null
+    /** The planned time, wall clock in `zone`. */
+    start: WallTime
+    end: WallTime
+    zone: string
+    onclose: () => void
+    /** Takes a found time over into the form; nothing is saved here. */
+    ontake: (start: WallTime, end: WallTime) => void
+  } = $props()
+
+  /** A wall clock as minutes on one absolute scale, so rows and the planned
+   * time can be laid out together whatever the zone. */
+  const stamp = (wall: string) => {
+    const [date, time] = wall.split('T')
+    const [year, month, day] = date.split('-').map(Number)
+    const [hour, minute] = (time ?? '00:00').split(':').map(Number)
+    return Date.UTC(year, month - 1, day, hour, minute) / 60_000
+  }
+  const wallOf = (at: number) => new Date(at * 60_000).toISOString().slice(0, 16)
+
+  const day = $derived(start.slice(0, 10))
+  // A week from the planned time's day: room to look around, inside the
+  // core's 31-day cap.
+  const from = $derived(`${day}T00:00`)
+  const to = $derived(`${addDays(day, 7)}T00:00`)
+  const rangeStart = $derived(stamp(from))
+  const rangeEnd = $derived(stamp(to))
+  const total = $derived(rangeEnd - rangeStart)
+
+  let view = $state<FreeBusyView | null>(null)
+  let failure = $state('')
+  let loading = $state(false)
+  let searchedFor = ''
+  const attendeesKey = $derived(attendees.map((one) => `${one.address}/${one.role}`).join('\u0000'))
+  const excludeKey = $derived(
+    exclude ? `${exclude.calendarId}/${exclude.uid}/${exclude.recurrenceId}` : '',
+  )
+
+  async function load() {
+    loading = true
+    failure = ''
+    try {
+      view = await commands.getFreeBusy(calendarId, attendees, from, to, zone, exclude)
+    } catch (err) {
+      view = null
+      failure = apiError(err).message
+    } finally {
+      loading = false
+    }
+  }
+
+  $effect(() => {
+    const key = `${calendarId}|${from}|${attendeesKey}|${excludeKey}`
+    if (key === searchedFor) return
+    searchedFor = key
+    void load()
+  })
+
+  interface Row {
+    key: string
+    label: string
+    detail: string
+    required: boolean
+    busy: [number, number][]
+    unknown: string | null
+  }
+
+  const minutes = (periods: { start: string; end: string }[]): [number, number][] =>
+    periods
+      .map((one): [number, number] => [stamp(one.start), stamp(one.end)])
+      .filter(([one, other]) => other > one)
+
+  const rows = $derived.by((): Row[] => {
+    if (!view) return []
+    const found: Row[] = [
+      {
+        key: 'me',
+        label: 'You',
+        detail: 'your own Events',
+        required: true,
+        busy: minutes(view.own),
+        unknown: null,
+      },
+    ]
+    for (const one of view.attendees) {
+      found.push({
+        key: one.address,
+        label: one.name ?? one.address,
+        detail: one.address,
+        required: one.required,
+        busy: minutes(one.busy),
+        unknown: one.unknown ?? null,
+      })
+    }
+    return found
+  })
+
+  const fromWall = (at: number) => {
+    const [date, time] = wallOf(at).split('T')
+    return date === day ? time : `${date.slice(5)} ${time}`
+  }
+  const span = ([from, to]: [number, number]) => `${fromWall(from)}–${fromWall(to)}`
+
+  /** A row as one sentence: who, and either their busy times or why nothing
+   * is known. Never "free" for an unknown. */
+  const rowText = (row: Row) =>
+    [
+      `${row.label} (${row.detail})`,
+      row.unknown
+        ? row.busy.length
+          ? `busy ${row.busy.map(span).join(', ')}; the rest is unknown: ${row.unknown}`
+          : `availability unknown: ${row.unknown}`
+        : row.busy.length
+          ? `busy ${row.busy.map(span).join(', ')}`
+          : 'free in this week',
+    ].join(': ')
+
+  const leftOf = (at: number) => ((at - rangeStart) / total) * 100
+  const widthOf = (from: number, to: number) =>
+    ((Math.min(to, rangeEnd) - Math.max(from, rangeStart)) / total) * 100
+  const position = (busy: [number, number]) =>
+    `left:${leftOf(busy[0])}%;width:${widthOf(busy[0], busy[1])}%`
+
+  let duration = $state(untrack(() => Math.max(15, stamp(end) - stamp(start))))
+  let slot = $state(untrack(() => stamp(start)))
+  // A new planned time (the form changed under the finder) re-centres it.
+  $effect.pre(() => {
+    void start
+    void end
+    slot = stamp(start)
+    duration = Math.max(15, stamp(end) - stamp(start))
+  })
+
+  // Known busy time blocks, even from an attendee whose answer is partly
+  // unknown; what is unknown can't be checked and so can't block.
+  const blocking = $derived(rows.filter((row) => row.required).flatMap((row) => row.busy))
+
+  const isFree = (at: number) =>
+    !blocking.some(([busyFrom, busyTo]) => at < busyTo && busyFrom < at + duration)
+
+  let searched = $state('')
+  function search(direction: 1 | -1) {
+    const step = 15
+    const last = rangeEnd - duration
+    for (let at = slot + direction * step; at >= rangeStart && at <= last; at += direction * step) {
+      if (isFree(at)) {
+        slot = at
+        searched = ''
+        return
+      }
+    }
+    searched = `No free time ${direction > 0 ? 'after' : 'before'} this in the next week`
+  }
+
+  const resize = (by: number) => {
+    duration = Math.max(15, Math.min(duration + by, rangeEnd - slot))
+    if (duration === rangeEnd - slot) slot = Math.min(slot, rangeEnd - duration)
+  }
+
+  const unknown = $derived(rows.filter((row) => row.unknown))
+  const days = $derived(Array.from({ length: 7 }, (_, i) => addDays(day, i)))
+
+  /** The slot as the button names it: the time alone on the planned day,
+   * the date too when the search moved it. */
+  const slotLabel = $derived.by(() => {
+    const clock = (at: number) => {
+      const text = wallOf(at)
+      return text.slice(0, 10) === day ? text.slice(11) : text.slice(5).replace('T', ' ')
+    }
+    return `${clock(slot)}–${clock(slot + duration)}`
+  })
+</script>
+
+<section class="finder" aria-label="Find a time">
+  <div class="head">
+    <h3>Find a time</h3>
+    <button type="button" class="pill" aria-label="Close find a time" onclick={onclose}>×</button>
+  </div>
+  {#if loading}
+    <p class="note"><Spinner size="0.9rem" /> Asking when everyone is free…</p>
+  {:else if failure}
+    <p class="note" role="alert">{failure}</p>
+  {:else if view}
+    {#if view.unavailable}
+      <p class="note">{view.unavailable}</p>
+    {/if}
+    <div class="timeline">
+      <div class="axis" aria-hidden="true">
+        {#each days as one (one)}
+          <span style="left:{leftOf(stamp(`${one}T00:00`))}%">{one.slice(5)}</span>
+        {/each}
+      </div>
+      {#each rows as row (row.key)}
+        <div
+          class={['row', { unknown: !!row.unknown, optional: !row.required }]}
+          role="group"
+          aria-label={rowText(row)}
+        >
+          <span class="who">{row.label}{row.required ? '' : ' (optional)'}</span>
+          <span class="track">
+            {#if row.unknown}
+              <span class="question" aria-hidden="true">?</span>
+            {/if}
+            {#each row.busy as busy (busy[0])}
+              <span class="busy" style={position(busy)} title={span(busy)}></span>
+            {/each}
+          </span>
+        </div>
+      {/each}
+      <div class="slot" aria-hidden="true">
+        <span
+          class="slot-band"
+          style="--left:{leftOf(slot)}%;--width:{widthOf(slot, slot + duration)}%"
+        ></span>
+      </div>
+    </div>
+    <div class="actions">
+      <button type="button" class="pill" onclick={() => search(-1)}>Previous free</button>
+      <button type="button" class="pill" onclick={() => search(1)}>Next free</button>
+      <button type="button" class="pill" onclick={() => resize(-15)}>Shorter</button>
+      <button type="button" class="pill" onclick={() => resize(15)}>Longer</button>
+      <button
+        type="button"
+        class="pill chosen"
+        onclick={() => ontake(wallOf(slot), wallOf(slot + duration))}
+      >
+        Use {slotLabel}
+      </button>
+    </div>
+    {#if searched}
+      <p class="note">{searched}</p>
+    {/if}
+    {#if unknown.length}
+      <p class="note">
+        {unknown.map((row) => `${row.label}: ${row.unknown}`).join('; ')}. What is unknown does not
+        count as busy.
+      </p>
+    {/if}
+    <p class="note">
+      Busy times are in {zone}; they are not stored. Nothing is sent until you save.
+    </p>
+  {/if}
+</section>
+
+<style>
+  .finder {
+    border-top: 1px solid var(--line);
+    margin-top: 0.5rem;
+    padding-top: 0.5rem;
+  }
+  .head {
+    align-items: center;
+    display: flex;
+    justify-content: space-between;
+  }
+  h3 {
+    font-size: 0.9rem;
+    margin: 0;
+  }
+  .timeline {
+    position: relative;
+  }
+  /* The axis and the planned band line up with the tracks, past the name
+   * column every row shares. */
+  .axis {
+    height: 1.1rem;
+    margin-left: 7.4rem;
+    position: relative;
+  }
+  .axis span {
+    font-size: 0.7rem;
+    position: absolute;
+    transform: translateX(-50%);
+  }
+  .row {
+    align-items: center;
+    display: flex;
+    gap: 0.4rem;
+    height: 1.5rem;
+  }
+  .who {
+    flex: 0 0 7rem;
+    font-size: 0.75rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .track {
+    background: var(--bg-soft, transparent);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    flex: 1;
+    height: 0.9rem;
+    position: relative;
+  }
+  .busy {
+    background: var(--accent);
+    border-radius: 2px;
+    bottom: 1px;
+    position: absolute;
+    top: 1px;
+  }
+  /* Optional attendees still show their busy time, told apart by a hatch
+   * rather than by a weaker contrast (ADR 0014). */
+  .row.optional .busy {
+    background: repeating-linear-gradient(
+      45deg,
+      var(--accent),
+      var(--accent) 2px,
+      transparent 2px,
+      transparent 4px
+    );
+  }
+  .row.unknown .track {
+    background: repeating-linear-gradient(
+      45deg,
+      transparent,
+      transparent 4px,
+      var(--line) 4px,
+      var(--line) 6px
+    );
+  }
+  .question {
+    font-size: 0.7rem;
+    left: 0.3rem;
+    position: absolute;
+    top: 0;
+  }
+  .slot {
+    bottom: 0;
+    left: 7.4rem;
+    pointer-events: none;
+    position: absolute;
+    right: 0;
+    top: 1.1rem;
+  }
+  .slot-band {
+    border: 2px solid var(--accent);
+    border-radius: 3px;
+    bottom: 0;
+    left: var(--left);
+    position: absolute;
+    top: 0;
+    width: var(--width);
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-top: 0.4rem;
+  }
+  /* Readable text, not secondary decoration: --muted misses AA on the dark
+   * surface (ADR 0014). */
+  .note {
+    color: var(--fg);
+    font-size: 12.5px;
+  }
+</style>
