@@ -2,9 +2,9 @@
   import { tick } from 'svelte'
   import Accounts, { type AccountsFocus } from './Accounts.svelte'
   import AccountsLoading from './AccountsLoading.svelte'
-  import TimeTracker from './TimeTracker.svelte'
+  import TimeTracker from './time-tracking/TimeTracker.svelte'
   import { commands, displayZone, events, onCoreEvent } from './contract'
-  import Popover from './week/Popover.svelte'
+  import Popover from './shared/Popover.svelte'
   import WeekView from './week/WeekView.svelte'
   import { settingsChord } from './keys'
 

@@ -195,7 +195,7 @@ impl Default for Subscriptions {
 impl Subscriptions {
     pub fn new() -> Self {
         Self {
-            client: dav::client(),
+            client: crate::http::client(),
             engine: Sync::new(),
         }
     }

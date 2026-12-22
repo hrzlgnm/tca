@@ -14,7 +14,7 @@
     onCoreEvent,
     type TimeTrackerStatus,
     type TimeCustomerColorView,
-  } from './contract'
+  } from '../contract'
   import TimeCustomerSettings from './TimeCustomerSettings.svelte'
 
   let tracker = $state<TimeTrackerStatus | null>(null)

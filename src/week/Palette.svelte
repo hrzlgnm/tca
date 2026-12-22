@@ -27,7 +27,7 @@
 <script lang="ts">
   import { cubicOut } from 'svelte/easing'
   import { fade, fly } from 'svelte/transition'
-  import { motion } from './motion'
+  import { motion } from '../shared/motion'
 
   let {
     commands,

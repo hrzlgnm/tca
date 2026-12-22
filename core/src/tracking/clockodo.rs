@@ -28,10 +28,8 @@ use url::Url;
 
 use crate::{
     mutex::lock,
-    store::{
-        Store, StoreError, StoredAbsence, StoredTimeCustomerColor, StoredTimeEntry,
-        StoredTimeTracker,
-    },
+    store::{Store, StoreError},
+    tracking::store::{StoredAbsence, StoredTimeCustomerColor, StoredTimeEntry, StoredTimeTracker},
 };
 
 /// Clockodo's API root; versions sit below it (`v2/entries`, `v4/users/me`).
@@ -336,7 +334,7 @@ struct Me {
 impl Api {
     fn new(base: Url, app_id: &str) -> Self {
         Self {
-            client: crate::dav::client(),
+            client: crate::http::client(),
             base,
             app_id: app_id.to_owned(),
         }

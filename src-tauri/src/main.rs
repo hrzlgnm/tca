@@ -21,7 +21,7 @@ mod tray;
 use std::sync::{Arc, Mutex};
 
 use tauri::Manager;
-use tca_core::{account::AccountSetup, clockodo::TimeTracker, store::Store};
+use tca_core::{account::AccountSetup, store::Store, tracking::clockodo::TimeTracker};
 
 fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
     // The effective identifier, not the configured one: dev and manually

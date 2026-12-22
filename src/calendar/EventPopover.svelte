@@ -22,7 +22,7 @@
     Scope,
     ZonedTime,
   } from '../contract'
-  import type { WallTime } from './layout'
+  import type { WallTime } from '../shared/layout'
 
   /** The fields as the popover starts from them. */
   export interface Draft {
@@ -52,7 +52,7 @@
 
 <script lang="ts">
   import { untrack } from 'svelte'
-  import ListPicker from './ListPicker.svelte'
+  import ListPicker from '../shared/ListPicker.svelte'
   import {
     addDays,
     dayShift,
@@ -62,8 +62,8 @@
     splitWall,
     wallMinutes,
     zonedInstants,
-  } from './layout'
-  import Popover from './Popover.svelte'
+  } from '../shared/layout'
+  import Popover from '../shared/Popover.svelte'
   import ScopePrompt from './ScopePrompt.svelte'
   import { startingReminders } from './default-reminder'
   import {
@@ -71,7 +71,7 @@
     TIMED_REMINDER_OFFSETS,
     reminderOffsetLabel,
   } from './reminder-offsets'
-  import TimeField from './TimeField.svelte'
+  import TimeField from '../shared/TimeField.svelte'
   import Icon from '../Icon.svelte'
   import { CLASS_LABEL, CLASS_ICON, EVENT_CLASSES } from './event-class'
   import { spellcheck } from '../spell/spellcheck'

@@ -249,7 +249,7 @@ pub struct Sync {
 impl Sync {
     pub fn new() -> Self {
         Self {
-            client: dav::client(),
+            client: crate::http::client(),
         }
     }
 

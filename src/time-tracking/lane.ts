@@ -6,7 +6,7 @@
 // so the view only draws.
 
 import type { TimeEntryView } from '../contract'
-import { addDays, wallClock, zonedInstant, type Column, type IsoDate } from './layout'
+import { addDays, wallClock, zonedInstant, type Column, type IsoDate } from '../shared/layout'
 
 /** The lane's share of a day that has Time entries, on its right. */
 export const LANE_SHARE = 0.36

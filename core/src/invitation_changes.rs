@@ -9,7 +9,8 @@ use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    contract::{ApiError, Moment, OccurrenceId, display_zone, find_event},
+    api::display_zone,
+    contract::{ApiError, Moment, OccurrenceId, find_event},
     ical::{EventResource, Moved, When},
     store::{ArrivedChange, LocalEvent, Store},
     views::moments,

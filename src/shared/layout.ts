@@ -7,8 +7,6 @@
 // in the Display zone; date arithmetic runs on UTC midnights, so no
 // daylight-saving shift can move a day.
 
-import type { AbsenceView, OccurrenceView, TimeEntryView } from '../contract'
-
 /** An ISO date, `YYYY-MM-DD`. */
 export type IsoDate = string
 
@@ -276,111 +274,13 @@ export function zonedInstants(wall: WallTime, zone: string): string[] {
     .map((at) => new Date(at).toISOString().replace('.000Z', 'Z'))
 }
 
-/** One day's piece of a timed Occurrence. `start` and `end` are hours
- * from that day's midnight, as drawn; `endLabel` is the wall-clock end to
- * show, which differs from `end` only across a fall-back's repeated hour.
- * `lane` and `lanes` place it among the Occurrences it overlaps. */
-export interface TimedCard {
-  occurrence: OccurrenceView
-  day: number
-  start: number
-  end: number
-  endLabel: number
-  lane: number
-  lanes: number
-}
-
-/** The timed Occurrences' pieces on the week's days, on the Display
- * zone's clock: one piece per day an Occurrence touches. */
-export function placeTimed(
-  occurrences: OccurrenceView[],
-  days: IsoDate[],
-  zone: string,
-): TimedCard[] {
-  const cards: TimedCard[] = []
-  for (const occurrence of occurrences) {
-    if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string') continue
-    const from = wallClock(occurrence.start.instantUtc, zone)
-    const to = wallClock(occurrence.end.instantUtc, zone)
-    // Across the hour a fall-back repeats, the wall clock shows less time
-    // than passes (or runs back): draw the real length, label the real end.
-    // A spring-forward's skipped hour is never drawn, so the wall wins there.
-    const endLabel = to.hours
-    if (to.day === from.day) {
-      const hours =
-        (Date.parse(occurrence.end.instantUtc) - Date.parse(occurrence.start.instantUtc)) /
-        3_600_000
-      to.hours = Math.min(24, Math.max(to.hours, from.hours + hours))
-    }
-    days.forEach((day, index) => {
-      if (day < from.day || day > to.day) return
-      const start = day === from.day ? from.hours : 0
-      const end = day === to.day ? to.hours : 24
-      // An Occurrence ending at midnight has no piece on the next day; a
-      // zero-length one keeps its single point.
-      if (end > start || (from.day === to.day && end === start)) {
-        const label = day === to.day ? endLabel : end
-        cards.push({ occurrence, day: index, start, end, endLabel: label, lane: 0, lanes: 1 })
-      }
-    })
-  }
-  cards.sort((a, b) => a.day - b.day || a.start - b.start || b.end - a.end)
-  assignLanes(cards)
-  return cards
-}
-
 /** The least a card is drawn as, in hours: shorter ones keep this much
  * room so their text shows, and are laid out as that long. */
 export const MIN_CARD_HOURS = 0.25
 
-/** Gives each card the first lane free when it starts, within its day's
- * cluster of transitively overlapping cards; every card of a cluster
- * learns how many lanes the cluster needed. `cards` is sorted by day,
- * then start. A card counts as long as it is drawn. */
-function assignLanes(cards: TimedCard[]) {
-  let cluster: TimedCard[] = []
-  let laneEnds: number[] = []
-  let clusterEnd = -1
-  let clusterDay = -1
-  const flush = () => {
-    for (const card of cluster) card.lanes = laneEnds.length
-    cluster = []
-    laneEnds = []
-  }
-  for (const card of cards) {
-    if (card.day !== clusterDay || card.start >= clusterEnd) {
-      flush()
-      clusterDay = card.day
-      clusterEnd = -1
-    }
-    const drawnEnd = Math.max(card.end, card.start + MIN_CARD_HOURS)
-    let lane = laneEnds.findIndex((end) => end <= card.start)
-    if (lane === -1) lane = laneEnds.push(drawnEnd) - 1
-    else laneEnds[lane] = drawnEnd
-    card.lane = lane
-    cluster.push(card)
-    clusterEnd = Math.max(clusterEnd, drawnEnd)
-  }
-  flush()
-}
-
-/** Each stacked card starts this fraction of the day width further right. */
-const CASCADE = 0.38
-
-/** A card's horizontal place in percent of the grid: full width alone,
- * stacked as a cascade in a pair (ADR 0008), side by side from three on. */
-export function cardBox(card: TimedCard, column: Column): { left: number; width: number } {
-  if (card.lanes >= 3) {
-    const width = column.width / card.lanes
-    return { left: column.left + card.lane * width, width }
-  }
-  const shift = column.width * CASCADE * card.lane
-  return { left: column.left + shift, width: column.width - shift }
-}
-
 /** A bar's place in the All-day strip before its kind is known: from day
  * `first` across `span` days, on `row`, with what it runs past. */
-interface StripSpan {
+export interface StripSpan {
   first: number
   span: number
   row: number
@@ -390,21 +290,14 @@ interface StripSpan {
   continuesAfter: boolean
 }
 
-/** An All-day Occurrence's bar. */
-export interface AllDayBar extends StripSpan {
-  occurrence: OccurrenceView
-}
-
-/** An Absence's bar: an Absence covers calendar dates, so it lives in the
- * All-day strip beside All-day Events, never in the timed lane (#128). */
-export interface AbsenceBar extends StripSpan {
-  absence: AbsenceView
-}
-
 /** Where `start..end` (end exclusive) sits in the drawn days, if at all.
  * The drawn days need not be contiguous (a hidden weekend): the span
  * covers those of them it touches. */
-function weekSpan(start: IsoDate, end: IsoDate, days: IsoDate[]): Omit<StripSpan, 'row'> | null {
+export function weekSpan(
+  start: IsoDate,
+  end: IsoDate,
+  days: IsoDate[],
+): Omit<StripSpan, 'row'> | null {
   const weekEnd = addDays(days[days.length - 1], 1)
   if (end <= days[0] || start >= weekEnd) return null
   const first = days.findIndex((day) => day >= start && day < end)
@@ -420,7 +313,7 @@ function weekSpan(start: IsoDate, end: IsoDate, days: IsoDate[]): Omit<StripSpan
 }
 
 /** Gives each span the first row free across its days, earliest first. */
-function packRows<T extends StripSpan>(entries: T[]): void {
+export function packRows<T extends StripSpan>(entries: T[]): void {
   entries.sort((a, b) => a.first - b.first || b.span - a.span)
   const rowEnds: number[] = []
   for (const entry of entries) {
@@ -429,85 +322,6 @@ function packRows<T extends StripSpan>(entries: T[]): void {
     rowEnds[row] = entry.first + entry.span
     entry.row = row
   }
-}
-
-/** The All-day strip's bars, clipped to the week, each on the first row
- * free across its days. All-day Occurrences and Absences share the rows;
- * Occurrence ends are exclusive, as the core sends them, while an
- * Absence's end date is its last day, inclusive. */
-export function placeAllDay(
-  occurrences: OccurrenceView[],
-  absences: AbsenceView[],
-  days: IsoDate[],
-): { events: AllDayBar[]; absences: AbsenceBar[] } {
-  const events: AllDayBar[] = []
-  for (const occurrence of occurrences) {
-    const { start } = occurrence
-    if (typeof start !== 'string' || typeof occurrence.end !== 'string') continue
-    // A one-day Occurrence may come with its end equal to its start.
-    const end = occurrence.end > start ? occurrence.end : addDays(start, 1)
-    const span = weekSpan(start, end, days)
-    if (span) events.push({ occurrence, row: 0, ...span })
-  }
-  const absenceBars: AbsenceBar[] = []
-  for (const absence of absences) {
-    const span = weekSpan(absence.startDate, addDays(absence.endDate, 1), days)
-    if (span) absenceBars.push({ absence, row: 0, ...span })
-  }
-  const strip: (AllDayBar | AbsenceBar)[] = [...events, ...absenceBars]
-  packRows(strip)
-  return {
-    events: strip.filter((bar): bar is AllDayBar => 'occurrence' in bar),
-    absences: strip.filter((bar): bar is AbsenceBar => 'absence' in bar),
-  }
-}
-
-/** The given week's days an Occurrence touches, timed by wall time in
- * the Display zone and All-day by its own dates (end exclusive, with an
- * end no later than the start meaning the one day). */
-export function touchesDays(occurrence: OccurrenceView, days: IsoDate[], zone: string): IsoDate[] {
-  return days.filter((day) => {
-    if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string') {
-      if (typeof occurrence.start !== 'string' || typeof occurrence.end !== 'string') return false
-      const end = occurrence.end > occurrence.start ? occurrence.end : addDays(occurrence.start, 1)
-      return occurrence.start < addDays(day, 1) && end > day
-    }
-    // Seconds count: compare instants with the day's own bounds in the
-    // zone, so a seconds-long Occurrence inside the day still touches
-    // it — and a single point touches the day it falls in, as drawn.
-    const from = Date.parse(occurrence.start.instantUtc)
-    const to = Date.parse(occurrence.end.instantUtc)
-    const dayStart = Date.parse(zonedInstant(`${day}T00:00`, zone))
-    const dayEnd = Date.parse(zonedInstant(`${addDays(day, 1)}T00:00`, zone))
-    return to > from ? from < dayEnd && to > dayStart : from >= dayStart && from < dayEnd
-  })
-}
-
-/** The Time entries overlapping a week, as a week range read returns them:
- * clipped to the week's window in the Display zone, and marked clipped when
- * either the month read or this week cut them. */
-export function entriesInWeek(
-  entries: TimeEntryView[],
-  week: IsoDate[],
-  zone: string,
-): TimeEntryView[] {
-  const from = Date.parse(zonedInstant(`${week[0]}T00:00`, zone))
-  const to = Date.parse(zonedInstant(`${addDays(week[6], 1)}T00:00`, zone))
-  const at = (ms: number) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z')
-  return entries.flatMap((entry) => {
-    const start = Date.parse(entry.start)
-    const end = Date.parse(entry.end)
-    if (start >= to || end <= from) return []
-    const keptStart = Math.max(start, from)
-    const keptEnd = Math.min(end, to)
-    if (keptStart === start && keptEnd === end) return [entry]
-    return [{ ...entry, start: at(keptStart), end: at(keptEnd), clipped: true }]
-  })
-}
-
-/** The Absences overlapping a week, as a week range read returns them. */
-export function absencesInWeek(absences: AbsenceView[], week: IsoDate[]): AbsenceView[] {
-  return absences.filter((absence) => absence.startDate <= week[6] && absence.endDate >= week[0])
 }
 
 /** The mini-month's 42 days: six weeks from the rule's first day on or
@@ -549,28 +363,3 @@ export function clockText(hours: number): string {
   const h = Math.floor(minutes / 60)
   return `${String(h).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
 }
-
-/** Clockodo CustomerColor codes, rendered as quiet tints matching its timetable palette. */
-export const TIME_CUSTOMER_COLORS = [
-  { code: 1, name: 'Blood orange', hex: '#ee9163' },
-  { code: 2, name: 'Sunflower', hex: '#f0d758' },
-  { code: 3, name: 'Light green', hex: '#9de34a' },
-  { code: 4, name: 'Caribbean', hex: '#39e6ca' },
-  { code: 5, name: 'Sky', hex: '#56c6f9' },
-  { code: 6, name: 'Brand blue', hex: '#32689a' },
-  { code: 7, name: 'Blue-purple', hex: '#7b4be7' },
-  { code: 8, name: 'Magenta', hex: '#fc71d1' },
-  { code: 9, name: 'Chewing gum', hex: '#efa4d5' },
-]
-
-// Bit 24 distinguishes local RGB colors from Clockodo's palette codes.
-export const timeCustomerColorHex = (code: number | null | undefined) => {
-  if (code != null && Number.isInteger(code) && code >= 0x1000000 && code <= 0x1ffffff)
-    return `#${(code - 0x1000000).toString(16).padStart(6, '0')}`
-  return TIME_CUSTOMER_COLORS.find((color) => color.code === code)?.hex
-}
-
-export const timeCustomerColorName = (code: number | null | undefined) =>
-  TIME_CUSTOMER_COLORS.find((color) => color.code === code)?.name ?? timeCustomerColorHex(code)
-
-export const customTimeCustomerColorCode = (hex: string) => 0x1000000 + parseInt(hex.slice(1), 16)

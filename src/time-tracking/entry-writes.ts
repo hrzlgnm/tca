@@ -7,7 +7,7 @@
 // once. Plain TS, no Svelte: WeekView mirrors `snapshot()` through
 // `onChange`.
 
-import { createSubscribers } from './subscribers'
+import { createSubscribers } from '../shared/subscribers'
 import type { Booked, Booking, TimeEntryView } from '../contract'
 import type { PendingFailure, RequestedEntry } from './track'
 

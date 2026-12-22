@@ -15,7 +15,7 @@ import {
   zoned,
   type FakeCore,
 } from '../testing/fake-core'
-import { columns, weekDays } from './layout'
+import { columns, weekDays } from '../shared/layout'
 import WeekView from './WeekView.svelte'
 
 const calendar = (id: number, name: string, more: Partial<CalendarView> = {}): CalendarView =>

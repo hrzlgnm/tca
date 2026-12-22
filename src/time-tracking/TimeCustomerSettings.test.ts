@@ -3,7 +3,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, expect, test } from 'vitest'
-import { fakeCore, type FakeCore } from './testing/fake-core'
+import { fakeCore, type FakeCore } from '../testing/fake-core'
 import TimeCustomerSettings from './TimeCustomerSettings.svelte'
 
 /** The fake serving the current test, closed after it. */

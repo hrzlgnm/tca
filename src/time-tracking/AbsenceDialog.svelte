@@ -18,8 +18,8 @@
     type TimeEntryView,
   } from '../contract'
   import { ABSENCE_TYPES, absenceDateText, absenceTypeInfo } from './absence'
-  import { addDays, wallAt, zonedInstant, type IsoDate } from './layout'
-  import Popover from './Popover.svelte'
+  import { addDays, wallAt, zonedInstant, type IsoDate } from '../shared/layout'
+  import Popover from '../shared/Popover.svelte'
 
   let {
     anchor,

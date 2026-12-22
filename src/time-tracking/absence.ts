@@ -7,7 +7,7 @@
 // login may not book, and the core maps that refusal to plain words.
 
 import type { AbsenceStatus, AbsenceView } from '../contract'
-import { addDays, wallAt, zonedInstant, type IsoDate } from './layout'
+import { addDays, wallAt, zonedInstant, type IsoDate } from '../shared/layout'
 
 /** One Absence type Clockodo offers, with the tracker's meaning kept in
  * its label: the sick-day variants never blur into one another. */

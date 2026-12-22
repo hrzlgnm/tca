@@ -49,29 +49,23 @@
     type EntryEdit,
     type EventClass,
   } from '../contract'
+  import { absencesInWeek, entriesInWeek, timeTrackingRange } from '../time-tracking/range'
   import {
-    absencesInWeek,
     addDays,
-    cardBox,
     clockText,
     columns,
-    entriesInWeek,
     isWeekendDay,
     localeWeekRule,
     MIN_CARD_HOURS,
     monthGrid,
-    placeAllDay,
-    placeTimed,
     resolveWeekRule,
     shiftWall,
     splitWall,
     shownWeekTitle,
-    timeCustomerColorHex,
     wallAt,
     wallClock,
     wallMinutes,
     wallTime,
-    touchesDays,
     weekday,
     weekDays,
     weekStartChoice,
@@ -80,9 +74,12 @@
     type WallTime,
     type WeekRule,
     type WeekStartChoice,
-  } from './layout'
-  import EventPopover, { type Draft, type Saved } from './EventPopover.svelte'
-  import { readOnlyReason as whyReadOnly } from './explain'
+  } from '../shared/layout'
+  import { placeAllDay } from './all-day'
+  import { cardBox, placeTimed, touchesDays } from '../calendar/placement'
+  import { timeCustomerColorHex } from '../time-tracking/colors'
+  import EventPopover, { type Draft, type Saved } from '../calendar/EventPopover.svelte'
+  import { readOnlyReason as whyReadOnly } from '../calendar/explain'
   import {
     LANE_SHARE,
     dayTotals,
@@ -95,8 +92,8 @@
     squeezed,
     type LaneRun,
     type ResizeEdge,
-  } from './lane'
-  import AbsenceDialog from './AbsenceDialog.svelte'
+  } from '../time-tracking/lane'
+  import AbsenceDialog from '../time-tracking/AbsenceDialog.svelte'
   import {
     absenceIsSick,
     absenceSpanText,
@@ -105,14 +102,14 @@
     blockedSpans,
     blockingAbsence,
     bookedAbsenceText,
-  } from './absence'
-  import { motion } from './motion'
+  } from '../time-tracking/absence'
+  import { motion } from '../shared/motion'
   import Palette, { type Command } from './Palette.svelte'
-  import Popover from './Popover.svelte'
-  import { parseQuick } from './quick'
-  import { startingReminders } from './default-reminder'
-  import { CLASS_LABEL, CLASS_ICON, classMark } from './event-class'
-  import { calendarEntry, leadingCategory } from './trackable'
+  import Popover from '../shared/Popover.svelte'
+  import { parseQuick } from '../calendar/quick'
+  import { startingReminders } from '../calendar/default-reminder'
+  import { CLASS_LABEL, CLASS_ICON, classMark } from '../calendar/event-class'
+  import { calendarEntry, leadingCategory } from '../calendar/trackable'
   import {
     mdiAccountMultiple,
     mdiAirplaneTakeoff,
@@ -142,9 +139,9 @@
     mdiWeatherSunny,
   } from '@mdi/js'
   import Icon from '../Icon.svelte'
-  import Billable from './Billable.svelte'
-  import ScopePrompt from './ScopePrompt.svelte'
-  import ImportDialog from './ImportDialog.svelte'
+  import Billable from '../time-tracking/Billable.svelte'
+  import ScopePrompt from '../calendar/ScopePrompt.svelte'
+  import ImportDialog from '../calendar/ImportDialog.svelte'
   import Spinner from '../Spinner.svelte'
   import {
     bookedText,
@@ -154,13 +151,12 @@
     type PendingFailure,
     type RequestedEntry,
     type TrackTarget,
-  } from './track'
-  import { createDetailReader } from './detail-read'
-  import { createEntryWrites } from './entry-writes'
-  import { calendarRange } from './calendar-range'
-  import { createRangeLoader } from './range-load'
-  import { timeTrackingRange } from './time-tracking-range'
-  import TrackDialog from './TrackDialog.svelte'
+  } from '../time-tracking/track'
+  import { createDetailReader } from '../calendar/detail-read'
+  import { createEntryWrites } from '../time-tracking/entry-writes'
+  import { calendarRange } from '../calendar/range'
+  import { createRangeLoader } from '../shared/range-load'
+  import TrackDialog from '../time-tracking/TrackDialog.svelte'
   import { currentTheme, toggleTheme } from '../theme'
   import { keyPress, settingsChord } from '../keys'
 

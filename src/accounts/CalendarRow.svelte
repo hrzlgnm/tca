@@ -5,13 +5,13 @@
   import { tick, type Snippet } from 'svelte'
   import { mdiEye } from '@mdi/js'
   import Icon from '../Icon.svelte'
-  import ListPicker from '../week/ListPicker.svelte'
-  import type { Choice } from '../week/choice'
+  import ListPicker from '../shared/ListPicker.svelte'
+  import type { Choice } from '../shared/choice'
   import {
     ALL_DAY_REMINDER_OFFSETS,
     TIMED_REMINDER_OFFSETS,
     reminderOffsetLabel,
-  } from '../week/reminder-offsets'
+  } from '../calendar/reminder-offsets'
   import { CALENDAR_COLORS, SUBSCRIPTION_KIND_LABELS, type CalendarView } from '../contract'
   import type { Calendars } from './calendars.svelte'
   import { isPreset } from './colors'

@@ -66,7 +66,7 @@ body {
 
 /* Reduced motion: CSS transitions (the week sliding, cards lifting, the
    caret turning) finish at once. Svelte transitions run in script and
-   take their lengths from motion() in src/week/motion.ts instead. A
+   take their lengths from motion() in src/shared/motion.ts instead. A
    near-zero length rather than none, so a transitionend still fires. */
 @media (prefers-reduced-motion: reduce) {
   *,

@@ -16,10 +16,10 @@
     type OpenedIcs,
   } from '../contract'
   import Spinner from '../Spinner.svelte'
-  import ListPicker from './ListPicker.svelte'
-  import { addDays } from './layout'
-  import Popover from './Popover.svelte'
-  import type { Choice } from './choice'
+  import ListPicker from '../shared/ListPicker.svelte'
+  import { addDays } from '../shared/layout'
+  import Popover from '../shared/Popover.svelte'
+  import type { Choice } from '../shared/choice'
   let {
     beside,
     busy = $bindable(false),

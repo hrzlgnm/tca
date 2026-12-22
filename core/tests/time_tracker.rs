@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex};
 use support::http::{Http, RawRequests, Reply};
 
 use keyring_core::{CredentialStore, mock};
-use tca_core::clockodo::{TimeTracker, TrackerError};
 use tca_core::mutex::lock;
 use tca_core::store::Store;
+use tca_core::tracking::clockodo::{TimeTracker, TrackerError};
 use url::Url;
 
 const ME: &str = r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.org"}}"#;
@@ -227,8 +227,8 @@ fn without_a_keyring_nothing_connects() {
 // ── The Time-entry lane (#43) ────────────────────────────────────────────
 
 use jiff::Timestamp;
-use tca_core::clockodo::Refresh;
-use tca_core::contract::{self, TimeTrackingRangeQuery};
+use tca_core::tracking::clockodo::Refresh;
+use tca_core::tracking::views::{self, TimeTrackingRangeQuery};
 
 const PAGE_1: &str = r#"{"paging":{"items_per_page":2,"current_page":1,"count_pages":2,"count_items":3},
  "entries":[
@@ -339,7 +339,7 @@ fn a_refresh_reads_every_page_of_the_users_time_entries_over_a_widened_window() 
     }
     assert!(requests.recv().lines().next().unwrap().contains("page=2"));
 
-    let range = contract::get_time_tracking_range(&lock(&store), &week("UTC")).unwrap();
+    let range = views::get_time_tracking_range(&lock(&store), &week("UTC")).unwrap();
     let entries = serde_json::to_value(range.time_entries).unwrap();
     assert_eq!(
         entries,
@@ -384,7 +384,7 @@ fn a_refresh_returns_the_customer_id_and_clockodo_color_on_each_time_entry() {
     );
     assert!(!customers_request.contains("filter%5Bactive%5D"));
 
-    let range = contract::get_time_tracking_range(&lock(&store), &week("UTC")).unwrap();
+    let range = views::get_time_tracking_range(&lock(&store), &week("UTC")).unwrap();
     assert_eq!(
         serde_json::to_value(range.time_entries).unwrap(),
         serde_json::json!([{
@@ -409,33 +409,33 @@ fn a_local_customer_color_override_wins_until_reset_and_follows_a_rename() {
     ]);
     let (from, to) = (at("2026-12-14T00:00:00Z"), at("2026-12-16T00:00:00Z"));
     tracker.refresh(&store, from, to).unwrap();
-    contract::set_time_customer_color(&lock(&store), 1, Some(7)).unwrap();
+    views::set_time_customer_color(&lock(&store), 1, Some(7)).unwrap();
     drop(store);
     let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
 
     assert_eq!(tracker.refresh(&store, from, to).unwrap(), Refresh::Changed);
-    let colors = contract::get_time_customer_colors(&lock(&store)).unwrap();
+    let colors = views::get_time_customer_colors(&lock(&store)).unwrap();
     assert_eq!(colors[0].customer, "Acme renamed");
     assert_eq!(colors[0].clockodo_color, Some(4));
     assert_eq!(colors[0].override_color, Some(7));
     assert_eq!(colors[0].color_code, Some(7));
     assert_eq!(
-        contract::get_time_tracking_range(&lock(&store), &week("UTC"))
+        views::get_time_tracking_range(&lock(&store), &week("UTC"))
             .unwrap()
             .time_entries[0]
             .color_code,
         Some(7)
     );
 
-    contract::set_time_customer_color(&lock(&store), 1, None).unwrap();
+    views::set_time_customer_color(&lock(&store), 1, None).unwrap();
     assert_eq!(
-        contract::get_time_customer_colors(&lock(&store)).unwrap()[0].color_code,
+        views::get_time_customer_colors(&lock(&store)).unwrap()[0].color_code,
         Some(4),
         "reset uses the most recently fetched Clockodo color"
     );
     assert_eq!(tracker.refresh(&store, from, to).unwrap(), Refresh::Changed);
     assert_eq!(
-        contract::get_time_customer_colors(&lock(&store)).unwrap()[0].color_code,
+        views::get_time_customer_colors(&lock(&store)).unwrap()[0].color_code,
         Some(5),
         "a later Clockodo change reaches tca when no override is set"
     );
@@ -455,30 +455,30 @@ fn a_custom_rgb_override_persists_and_can_be_reset() {
         )
         .unwrap();
     let custom = 0x1123456;
-    contract::set_time_customer_color(&lock(&store), 1, Some(custom)).unwrap();
+    views::set_time_customer_color(&lock(&store), 1, Some(custom)).unwrap();
     drop(store);
     let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
     assert_eq!(
-        contract::get_time_tracking_range(&lock(&store), &week("UTC"))
+        views::get_time_tracking_range(&lock(&store), &week("UTC"))
             .unwrap()
             .time_entries[0]
             .color_code,
         Some(custom)
     );
     for boundary in [0x1000000, 0x1ffffff] {
-        contract::set_time_customer_color(&lock(&store), 1, Some(boundary)).unwrap();
+        views::set_time_customer_color(&lock(&store), 1, Some(boundary)).unwrap();
     }
     for invalid in [10, 0x1000000 - 1, 0x2000000] {
         assert_eq!(
-            contract::set_time_customer_color(&lock(&store), 1, Some(invalid))
+            views::set_time_customer_color(&lock(&store), 1, Some(invalid))
                 .unwrap_err()
                 .kind,
-            contract::ErrorKind::Validation
+            tca_core::api::ErrorKind::Validation
         );
     }
-    contract::set_time_customer_color(&lock(&store), 1, None).unwrap();
+    views::set_time_customer_color(&lock(&store), 1, None).unwrap();
     assert_eq!(
-        contract::get_time_customer_colors(&lock(&store)).unwrap()[0].color_code,
+        views::get_time_customer_colors(&lock(&store)).unwrap()[0].color_code,
         Some(3)
     );
 }
@@ -497,9 +497,9 @@ fn a_customer_without_a_clockodo_color_uses_the_neutral_range_value() {
             at("2026-12-16T00:00:00Z"),
         )
         .unwrap();
-    let range = contract::get_time_tracking_range(&lock(&store), &week("UTC")).unwrap();
+    let range = views::get_time_tracking_range(&lock(&store), &week("UTC")).unwrap();
     assert_eq!(range.time_entries[0].color_code, None);
-    let customers = contract::get_time_customer_colors(&lock(&store)).unwrap();
+    let customers = views::get_time_customer_colors(&lock(&store)).unwrap();
     let customer = customers
         .iter()
         .find(|customer| customer.customer_id == 1)
@@ -515,16 +515,16 @@ fn a_customer_without_a_clockodo_color_uses_the_neutral_range_value() {
         None
     );
     assert_eq!(
-        contract::set_time_customer_color(&lock(&store), 1, Some(0))
+        views::set_time_customer_color(&lock(&store), 1, Some(0))
             .unwrap_err()
             .kind,
-        contract::ErrorKind::Validation
+        tca_core::api::ErrorKind::Validation
     );
     assert_eq!(
-        contract::set_time_customer_color(&lock(&store), 999, Some(1))
+        views::set_time_customer_color(&lock(&store), 999, Some(1))
             .unwrap_err()
             .kind,
-        contract::ErrorKind::NotFound
+        tca_core::api::ErrorKind::NotFound
     );
 }
 
@@ -540,7 +540,7 @@ fn a_failed_customer_color_fetch_keeps_the_last_color_and_refreshes_entries() {
     tracker.refresh(&store, from, to).unwrap();
 
     assert_eq!(tracker.refresh(&store, from, to).unwrap(), Refresh::Changed);
-    let range = contract::get_time_tracking_range(&lock(&store), &week("UTC")).unwrap();
+    let range = views::get_time_tracking_range(&lock(&store), &week("UTC")).unwrap();
     let entry = &range.time_entries[0];
     assert_eq!(entry.text.as_deref(), Some("Revised"));
     assert_eq!(entry.color_code, Some(3));
@@ -561,7 +561,7 @@ fn a_refresh_drops_entries_gone_from_clockodo_and_says_when_nothing_changed() {
     tracker.refresh(&store, from, to).unwrap();
 
     assert_eq!(tracker.refresh(&store, from, to).unwrap(), Refresh::Changed);
-    let range = contract::get_time_tracking_range(&lock(&store), &week("UTC")).unwrap();
+    let range = views::get_time_tracking_range(&lock(&store), &week("UTC")).unwrap();
     assert_eq!(range.time_entries, vec![]);
     assert_eq!(
         tracker.refresh(&store, from, to).unwrap(),
@@ -585,7 +585,7 @@ fn a_refused_key_puts_the_tracker_in_needs_login_and_keeps_the_cache() {
         Refresh::LoggedOut
     );
     assert!(tracker.status(&store).unwrap().unwrap().needs_login);
-    let range = contract::get_time_tracking_range(&lock(&store), &week("UTC")).unwrap();
+    let range = views::get_time_tracking_range(&lock(&store), &week("UTC")).unwrap();
     assert_eq!(range.time_entries.len(), 2, "the cached lane stays");
     // Needing login, it asks Clockodo nothing until connected again.
     assert_eq!(tracker.refresh(&store, from, to).unwrap(), Refresh::Skipped);
@@ -605,12 +605,12 @@ fn disconnecting_forgets_the_cached_time_entries() {
             at("2026-12-16T00:00:00Z"),
         )
         .unwrap();
-    contract::set_time_customer_color(&lock(&store), 1, Some(7)).unwrap();
+    views::set_time_customer_color(&lock(&store), 1, Some(7)).unwrap();
     tracker.disconnect(&store).unwrap();
-    let range = contract::get_time_tracking_range(&lock(&store), &week("UTC")).unwrap();
+    let range = views::get_time_tracking_range(&lock(&store), &week("UTC")).unwrap();
     assert_eq!(range.time_entries, vec![]);
     assert!(
-        contract::get_time_customer_colors(&lock(&store))
+        views::get_time_customer_colors(&lock(&store))
             .unwrap()
             .is_empty()
     );
@@ -618,7 +618,7 @@ fn disconnecting_forgets_the_cached_time_entries() {
         .connect(&store, "ada@example.org", "new-key")
         .unwrap();
     assert!(
-        contract::get_time_customer_colors(&lock(&store))
+        views::get_time_customer_colors(&lock(&store))
             .unwrap()
             .is_empty(),
         "reconnecting the same login does not restore its former override"
@@ -687,20 +687,20 @@ fn logging_in_again_keeps_the_cache_and_another_user_starts_empty() {
         )
         .unwrap();
     let cached = || {
-        contract::get_time_tracking_range(&lock(&store), &week("UTC"))
+        views::get_time_tracking_range(&lock(&store), &week("UTC"))
             .unwrap()
             .time_entries
             .len()
     };
     assert_eq!(cached(), 2);
-    contract::set_time_customer_color(&lock(&store), 1, Some(7)).unwrap();
+    views::set_time_customer_color(&lock(&store), 1, Some(7)).unwrap();
 
     tracker
         .connect(&store, "ada@example.org", "new-key")
         .unwrap();
     assert_eq!(cached(), 2, "the same Clockodo user keeps the cache");
     assert_eq!(
-        contract::get_time_customer_colors(&lock(&store)).unwrap()[0].override_color,
+        views::get_time_customer_colors(&lock(&store)).unwrap()[0].override_color,
         Some(7),
         "the same login keeps its local override"
     );
@@ -710,7 +710,7 @@ fn logging_in_again_keeps_the_cache_and_another_user_starts_empty() {
         .unwrap();
     assert_eq!(cached(), 0, "another user's entries aren't Bob's");
     assert!(
-        contract::get_time_customer_colors(&lock(&store))
+        views::get_time_customer_colors(&lock(&store))
             .unwrap()
             .is_empty()
     );
@@ -793,13 +793,13 @@ fn an_in_flight_refresh_cannot_write_after_the_connection_changes() {
             assert_eq!(refreshing.join().unwrap().unwrap(), Refresh::Skipped);
         });
         assert!(
-            contract::get_time_tracking_range(&lock(&store), &week("UTC"))
+            views::get_time_tracking_range(&lock(&store), &week("UTC"))
                 .unwrap()
                 .time_entries
                 .is_empty()
         );
         assert!(
-            contract::get_time_customer_colors(&lock(&store))
+            views::get_time_customer_colors(&lock(&store))
                 .unwrap()
                 .is_empty()
         );

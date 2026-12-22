@@ -9,11 +9,12 @@
 use jiff::{Timestamp, tz::TimeZone};
 
 use crate::{
+    api::display_zone,
     attendees::{self, AttendeesEdit, Inviter},
     contract::{
         ApiError, EventFields, MutationResult, OccurrenceId, OccurrenceView, Scope, TimeEdit,
-        Write, card_scope, changes_of, display_zone, editable, find_event, free_href_in,
-        fresh_name, pending_error, whole, writable,
+        Write, card_scope, changes_of, editable, find_event, free_href_in, fresh_name,
+        pending_error, whole, writable,
     },
     ical::{Changes, Edit, EditError, EventResource, Kind, RecurrenceChange, When},
     pending,

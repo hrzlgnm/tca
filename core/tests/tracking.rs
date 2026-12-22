@@ -16,10 +16,14 @@ use jiff::Timestamp;
 use keyring_core::{CredentialStore, mock};
 use serde_json::{Value, json};
 use tca_core::{
-    clockodo::{NewAbsence, TimeTracker, TrackerError},
-    contract::{self, ErrorKind, TimeEntrySnapshot, TimeTrackingRangeQuery},
-    store::{NewAccount, Store, StoredTimeEntry},
-    tracking::{self, AbsenceBooking, Booking, Choice, EntryEdit},
+    api::{self, ErrorKind},
+    store::{NewAccount, Store},
+    tracking::{
+        self, AbsenceBooking, Booking, Choice, EntryEdit,
+        clockodo::{NewAbsence, TimeTracker, TrackerError},
+        store::StoredTimeEntry,
+        views::{self, TimeEntrySnapshot, TimeTrackingRangeQuery},
+    },
 };
 use url::Url;
 
@@ -571,8 +575,7 @@ fn booking_an_event_posts_one_entry_and_caches_it() {
 
     // The entry is in the lane before any refresh: the tracked marker is
     // derived from it, not stored.
-    let range =
-        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
+    let range = json_of(views::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     assert_eq!(range["timeEntries"][0]["id"], 900);
 }
 
@@ -603,8 +606,7 @@ fn booking_without_an_event_posts_an_unlinked_entry_and_remembers_the_choice() {
 
     // The entry is in the lane; no Tracking mapping was stored for an
     // Event.
-    let range =
-        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
+    let range = json_of(views::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     assert_eq!(range["timeEntries"][0]["id"], 900);
     assert_eq!(
         tracking::suggestion(&f.store.lock().unwrap(), "Meetings").unwrap(),
@@ -814,8 +816,7 @@ fn editing_a_time_entry_updates_only_its_fields() {
     assert_eq!(edited.entry.text.as_deref(), Some("Standup notes"));
     assert!(!edited.entry.billable);
 
-    let range =
-        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
+    let range = json_of(views::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     let entry = &range["timeEntries"][0];
     assert_eq!(entry["text"], "Standup notes");
     assert_eq!(entry["start"], "2026-12-14T09:00:00Z");
@@ -880,8 +881,7 @@ fn a_multiline_text_round_trips_through_booking_and_editing() {
         Some("First line\nSecond line")
     );
 
-    let range =
-        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
+    let range = json_of(views::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     assert_eq!(range["timeEntries"][0]["text"], "First line\nSecond line");
 }
 
@@ -906,8 +906,7 @@ fn an_entry_changed_after_loading_is_not_overwritten() {
             .try_iter()
             .all(|request| !request.starts_with("PUT "))
     );
-    let range =
-        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
+    let range = json_of(views::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     let entry = &range["timeEntries"][0];
     assert_eq!(entry["text"], "Changed in Clockodo");
     assert_eq!(entry["billable"], true);
@@ -1068,8 +1067,7 @@ fn deleting_a_time_entry_removes_it() {
     tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
 
     tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap();
-    let range =
-        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
+    let range = json_of(views::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     assert_eq!(range["timeEntries"].as_array().unwrap().len(), 0);
 }
 
@@ -1093,8 +1091,7 @@ fn a_lost_delete_answer_resyncs_against_clockodo() {
     );
     tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
     tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap();
-    let range =
-        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
+    let range = json_of(views::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     assert_eq!(range["timeEntries"].as_array().unwrap().len(), 0);
 }
 
@@ -1177,7 +1174,7 @@ fn an_uncertain_update_resyncs_instead_of_retrying() {
 }
 
 /// The JSON of the error a failed call returns.
-fn error_of(err: contract::ApiError) -> (ErrorKind, String) {
+fn error_of(err: api::ApiError) -> (ErrorKind, String) {
     (err.kind, err.message)
 }
 
@@ -1385,8 +1382,7 @@ fn a_lost_answer_is_checked_by_reading_the_span_back_never_by_posting_again() {
             .unwrap()
             .starts_with("GET /api/v2/entries?")
     );
-    let range =
-        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
+    let range = json_of(views::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     assert_eq!(range["timeEntries"][0]["id"], 900);
 }
 
@@ -1421,12 +1417,11 @@ fn an_entry_deleted_in_clockodo_leaves_the_lane_on_the_next_refresh() {
     );
     tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
 
-    let window = contract::range_window("2026-12-14", "2026-12-20", "Europe/Berlin").unwrap();
+    let window = api::range_window("2026-12-14", "2026-12-20", "Europe/Berlin").unwrap();
     f.tracker
         .refresh(&f.store, window.start, window.end)
         .unwrap();
-    let range =
-        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
+    let range = json_of(views::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     assert_eq!(range["timeEntries"].as_array().unwrap().len(), 0);
 }
 
@@ -1507,8 +1502,7 @@ fn booking_an_absence_posts_once_for_the_signed_in_user_without_a_status() {
     );
 
     // Shown by the next range read.
-    let range =
-        contract::get_time_tracking_range(&f.store.lock().unwrap(), &absence_week()).unwrap();
+    let range = views::get_time_tracking_range(&f.store.lock().unwrap(), &absence_week()).unwrap();
     assert_eq!(json_of(range.absences), json!([json_of(&booked)]));
 }
 
@@ -1525,7 +1519,7 @@ fn a_single_day_half_day_absence_with_a_sick_note_sends_the_start_as_end() {
 
     let booked = tracking::book_absence(&f.tracker, &f.store, &booking).unwrap();
     // The tracker's approved status passes through unchanged.
-    assert_eq!(booked.status, tca_core::contract::AbsenceStatus::Approved);
+    assert_eq!(booked.status, views::AbsenceStatus::Approved);
     assert!(booked.half_day);
     let (_, body) = line_and_body(&drained(&f)[1]);
     // No end date was entered, so the start date is sent as the one-day end.
@@ -1768,7 +1762,7 @@ fn a_refresh_reads_the_users_own_absences_and_no_one_elses() {
         ("200 OK", SERVED),
         ("200 OK", SERVED),
     ]);
-    let window = contract::range_window("2026-12-21", "2026-12-27", "Europe/Berlin").unwrap();
+    let window = api::range_window("2026-12-21", "2026-12-27", "Europe/Berlin").unwrap();
     f.tracker
         .refresh(&f.store, window.start, window.end)
         .unwrap();
@@ -1780,15 +1774,11 @@ fn a_refresh_reads_the_users_own_absences_and_no_one_elses() {
     assert!(asked[0].contains("filter%5Byear%5D=2025"), "{}", asked[0]);
     assert!(asked[1].contains("filter%5Byear%5D=2026"), "{}", asked[1]);
 
-    let range =
-        contract::get_time_tracking_range(&f.store.lock().unwrap(), &absence_week()).unwrap();
+    let range = views::get_time_tracking_range(&f.store.lock().unwrap(), &absence_week()).unwrap();
     let absences = range.absences;
     assert_eq!(absences.len(), 1);
     assert_eq!(absences[0].id, 7);
-    assert_eq!(
-        absences[0].status,
-        tca_core::contract::AbsenceStatus::Approved
-    );
+    assert_eq!(absences[0].status, views::AbsenceStatus::Approved);
 }
 
 #[test]
@@ -1822,7 +1812,7 @@ fn a_booking_on_a_sick_day_outside_the_shown_week_is_refused_after_a_fresh_read(
     );
 
     // The read reseeded the cache the week view draws from.
-    let range = contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap();
+    let range = views::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap();
     assert_eq!(range.absences[0].id, 70);
 }
 
