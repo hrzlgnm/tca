@@ -1793,6 +1793,8 @@
             <p id="no-scheduling" class="repeat-note">
               This Calendar's server can't send Invitations, so nobody can be invited here.
             </p>
+          {:else if !attendees.length && finding}
+            <p class="repeat-note" role="status">Add an attendee to find a time.</p>
           {:else if attendees.length && !allDay}
             <button
               type="button"

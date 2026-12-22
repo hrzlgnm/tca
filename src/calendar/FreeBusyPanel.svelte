@@ -119,9 +119,14 @@
       .map((one): Busy => {
         const from = Date.parse(one.startUtc) / 60_000
         const to = Date.parse(one.endUtc) / 60_000
-        return { from, to, left: stamp(one.start), length: to - from }
+        const left = stamp(one.start)
+        const right = stamp(one.end)
+        // Across a fall-back the wall clock repeats, so the written end can
+        // read before the start. The instants give the real length: the
+        // block then covers its wall extent instead of vanishing.
+        return { from, to, left, length: right > left ? right - left : to - from }
       })
-      .filter((one) => one.to > one.from)
+      .filter((one) => one.to > one.from && one.length > 0)
 
   const rows = $derived.by((): Row[] => {
     if (!view) return []
@@ -186,10 +191,14 @@
 
   // Known busy time blocks, even from an attendee whose answer is partly
   // unknown; what is unknown can't be checked and so can't block.
+  // On the wall clock, the scale the slots are searched on: each block's
+  // real length from its wall start keeps a fall-back interval whole.
   const blocking = $derived(
     rows
       .filter((row) => row.required)
-      .flatMap((row) => row.busy.map(({ from, to }): [number, number] => [from, to])),
+      .flatMap((row) =>
+        row.busy.map(({ left, length }): [number, number] => [left, left + length]),
+      ),
   )
 
   /** Whether `span` minutes from `at` miss every blocking period. */

@@ -1,0 +1,102 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+// The finder's own edges, rendered directly: a real fall-back, where the
+// wall clock repeats and a busy block can read end-before-start.
+
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
+import { afterEach, expect, test } from 'vitest'
+import type { FreeBusyView } from '../contract'
+import { fakeCore, type FakeCore } from '../testing/fake-core'
+import FreeBusyPanel from './FreeBusyPanel.svelte'
+
+let core: FakeCore | undefined
+
+afterEach(() => {
+  cleanup()
+  core?.close()
+  core = undefined
+})
+
+const view = (overrides: Partial<FreeBusyView> = {}): FreeBusyView => ({
+  own: [],
+  attendees: [],
+  from: '2026-10-25T00:00',
+  to: '2026-11-01T00:00',
+  unavailable: null,
+  ...overrides,
+})
+
+async function finder(answer: FreeBusyView, taken: string[] = []) {
+  core = fakeCore({ get_free_busy: () => answer })
+  render(FreeBusyPanel, {
+    attendees: [{ address: 'ann@example.com', name: 'Ann', role: 'required' }],
+    calendarId: 1,
+    start: '2026-10-25T02:30',
+    end: '2026-10-25T03:30',
+    zone: 'Europe/Berlin',
+    onclose: () => {},
+    ontake: (from: string, to: string) => taken.push(`${from}/${to}`),
+  })
+  return { taken }
+}
+
+test('across a real fall-back, a busy block that reads backwards still blocks', async () => {
+  const { taken } = await finder(
+    view({
+      attendees: [
+        {
+          address: 'ann@example.com',
+          name: 'Ann',
+          // 02:45 CEST to 02:15 CET: the wall clock runs backwards, the
+          // instants do not.
+          busy: [
+            {
+              start: '2026-10-25T02:45',
+              end: '2026-10-25T02:15',
+              startUtc: '2026-10-25T00:45:00Z',
+              endUtc: '2026-10-25T01:15:00Z',
+            },
+          ],
+          unknown: null,
+          required: true,
+        },
+      ],
+    }),
+  )
+  const row = await screen.findByRole('group', { name: /^Ann/ })
+  expect(row.getAttribute('aria-label')).toContain('busy 02:45–03:15')
+  await fireEvent.click(screen.getByRole('button', { name: 'Next free' }))
+  // The block covers 02:45–03:15 on the wall clock, so the next slot starts
+  // after it, not inside the repeated hour.
+  const use = screen.getByRole('button', { name: 'Use 03:15–04:15' })
+  await fireEvent.click(use)
+  expect(taken).toEqual(['2026-10-25T03:15/2026-10-25T04:15'])
+})
+
+test('a busy block over a fall-back keeps its written wall extent', async () => {
+  await finder(
+    view({
+      attendees: [
+        {
+          address: 'ann@example.com',
+          name: 'Ann',
+          busy: [
+            {
+              // 01:45 CEST to 03:15 CET: four real hours across the repeat,
+              // already in wall order.
+              start: '2026-10-25T01:45',
+              end: '2026-10-25T03:15',
+              startUtc: '2026-10-24T23:45:00Z',
+              endUtc: '2026-10-25T02:15:00Z',
+            },
+          ],
+          unknown: null,
+          required: true,
+        },
+      ],
+    }),
+  )
+  const row = await screen.findByRole('group', { name: /^Ann/ })
+  expect(row.getAttribute('aria-label')).toContain('busy 01:45–03:15')
+})

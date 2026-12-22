@@ -4930,36 +4930,6 @@ test('taking a time over fills the form and sends nothing until Save', async () 
   )
 })
 
-test('a busy block that reads backwards on the wall clock still blocks', async () => {
-  // As across a fall-back: the wall clock repeats an hour, so a real period
-  // can read end-before-start. The instants are what it really covers.
-  const { popover } = await openFinder({
-    own: [],
-    attendees: [
-      {
-        address: 'ann@example.com',
-        name: 'Ann',
-        busy: [
-          {
-            start: '2026-12-16T09:45',
-            end: '2026-12-16T09:15',
-            startUtc: '2026-12-16T09:15:00Z',
-            endUtc: '2026-12-16T09:45:00Z',
-          },
-        ],
-        unknown: null,
-        required: true,
-      },
-    ],
-    from: '2026-12-16T00:00',
-    to: '2026-12-23T00:00',
-    unavailable: null,
-  })
-  await fireEvent.click(within(popover).getByRole('button', { name: 'Next free' }))
-  // The block ends at 09:45Z, so the next slot starts there, not at 09:15.
-  expect(within(popover).getByRole('button', { name: 'Use 09:45–10:45' })).toBeTruthy()
-})
-
 test('an unavailable server leaves the finder usable and says what is missing', async () => {
   const { popover } = await openFinder({
     own: [],
@@ -5088,6 +5058,16 @@ test('the palette opens an Event at its attendees', async () => {
   await fireEvent.click(await screen.findByRole('option', { name: /Attendees of “Standup”/ }))
   const input = await screen.findByRole('textbox', { name: 'Add attendee' })
   await waitFor(() => expect(document.activeElement).toBe(input))
+})
+
+test('the palette finder says to add an attendee when there is none', async () => {
+  serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.click(await screen.findByRole('option', { name: /Find a time for “Standup”/ }))
+  expect(await screen.findByText('Add an attendee to find a time.')).toBeTruthy()
 })
 
 test('the palette falls back to the title where nobody can be invited', async () => {

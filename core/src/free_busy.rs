@@ -542,11 +542,14 @@ fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
                     for mut component in components {
                         if let Some(recipient) = &recipient {
                             // The status was checked for this recipient: the
-                            // embedded iCalendar may never claim another.
-                            if component.who.is_empty() {
-                                component.who = vec![recipient.clone()];
-                            } else if !component.who.iter().any(|who| same_address(who, recipient))
+                            // embedded iCalendar may never claim another:
+                            // only the recipient's status was checked, so
+                            // only the recipient gets this answer.
+                            if component.who.is_empty()
+                                || component.who.iter().any(|who| same_address(who, recipient))
                             {
+                                component.who = vec![recipient.clone()];
+                            } else {
                                 component.who = vec![recipient.clone()];
                                 component.answer =
                                     Answer::unknown("the server's answer names another attendee");
@@ -1309,6 +1312,23 @@ mod tests {
             Some("the server's answer names another attendee")
         );
         assert!(answers[1].busy.is_empty());
+
+        // Naming the recipient among others doesn't confirm the others.
+        let body = body.replace(
+            "ATTENDEE:mailto:two@example.org",
+            "ATTENDEE:mailto:one@example.org\r\nATTENDEE:mailto:two@example.org",
+        );
+        let answers = read_answer(&body, &asked(&["one@example.org", "two@example.org"]));
+        assert_eq!(
+            answers[0].busy,
+            vec![(
+                ical_utc("20261214T100000Z").unwrap(),
+                ical_utc("20261214T110000Z").unwrap()
+            )]
+        );
+        assert_eq!(answers[0].unknown, None);
+        assert!(answers[1].busy.is_empty());
+        assert!(answers[1].unknown.is_some());
     }
 
     #[test]
