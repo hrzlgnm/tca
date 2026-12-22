@@ -631,7 +631,8 @@ impl Sync {
                     // stored copy, the Invitation was not sent again.
                     if let Some((recurrence_id, resent)) = intent.resent_invitations()
                         && !parse_fresh(&raw).is_ok_and(|copy| {
-                            let people = copy.people(recurrence_id);
+                            // The server may spell the RECURRENCE-ID its own way.
+                            let people = copy.people(&copy.written_recurrence(recurrence_id));
                             resent.iter().all(|address| {
                                 people
                                     .attendees

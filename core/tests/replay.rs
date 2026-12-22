@@ -5975,3 +5975,50 @@ fn a_resend_behind_a_receipt_settles_once_the_server_reports_it() {
         );
     }
 }
+
+#[test]
+fn a_resend_for_one_occurrence_reads_its_status_however_the_server_spells_it() {
+    let event = |start: &str, more: &str, status: &str| {
+        format!(
+            "BEGIN:VEVENT\r\nUID:a@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:{start}\r\nDURATION:PT30M\r\n{more}\r\nSUMMARY:Hosted\r\n\
+             ORGANIZER:mailto:me@example.com\r\n\
+             ATTENDEE{status}:mailto:guest@example.org\r\nEND:VEVENT\r\n"
+        )
+    };
+    let series = |id: &str, status: &str| {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n{}{}END:VCALENDAR\r\n",
+            event("20270104T100000Z", "RRULE:FREQ=DAILY;COUNT=3", ""),
+            event(
+                "20270105T110000Z",
+                id,
+                &format!(";SCHEDULE-STATUS={status}")
+            ),
+        )
+    };
+    let failed = series("RECURRENCE-ID:20270105T100000Z", "5.1");
+    let sent = series("RECURRENCE-ID;TZID=Europe/Berlin:20270105T110000", "1.1");
+    let meeting = Meeting::new(
+        &failed,
+        vec![
+            answer("GET", "/cal/a.ics", "200 OK", &failed, Some("\"1\"")),
+            answer("PUT", "/cal/a.ics", "204 No Content", "", None),
+            answer("GET", "/cal/a.ics", "200 OK", &sent, Some("\"2\"")),
+        ],
+    );
+    pending::queue_override(
+        &lock(&meeting.store),
+        &meeting.target(),
+        "20270105T100000Z",
+        Changes {
+            attendees: vec![tca_core::ical::AttendeeChange::Resend {
+                address: "guest@example.org".into(),
+            }],
+            ..Changes::default()
+        },
+    )
+    .unwrap();
+    let report = meeting.push();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+}
