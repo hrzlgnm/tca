@@ -1,0 +1,164 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! Attendees across the contract seam: reads the list the UI sends into the
+//! attendee edits a Pending change replays, and what the server wrote back
+//! about each delivery.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    contract::{ApiError, ErrorKind},
+    ical::{AttendeeChange, AttendeeRole, Party, bare_address},
+};
+
+/// An attendee as the user lists them.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttendeeInput {
+    pub address: String,
+    /// `null` leaves the name the Event has for them, if any.
+    #[serde(default)]
+    pub name: Option<String>,
+    pub role: AttendeeRole,
+}
+
+/// A change of the attendee list: what the user saw, and what they want.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttendeesEdit {
+    pub before: Vec<AttendeeInput>,
+    pub after: Vec<AttendeeInput>,
+}
+
+/// How far the server got with an attendee's Invitation.
+#[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DeliveryState {
+    Pending,
+    Sent,
+    Delivered,
+    Failed,
+}
+
+impl DeliveryState {
+    /// Reads a `SCHEDULE-STATUS` (RFC 6638 §3.2.9); `None` when the server
+    /// wrote none, or one that says nothing about delivery.
+    pub(crate) fn of(status: Option<&str>) -> Option<Self> {
+        match status?.trim() {
+            "1.0" => Some(Self::Pending),
+            "1.1" => Some(Self::Sent),
+            status if status.starts_with("1.2") || status.starts_with('2') => Some(Self::Delivered),
+            status if status.starts_with(['3', '5']) => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// The edits that turn the attendees the user saw into the ones they want,
+/// and the user's address when the Event needs them as its organizer. Only
+/// what the user changed is an edit, so attendees that came or went
+/// meanwhile stay as they are (ADR 0005).
+pub(crate) fn edits(
+    edit: &AttendeesEdit,
+    organizer: Option<&Party>,
+    me: &[String],
+) -> Result<(Option<String>, Vec<AttendeeChange>), ApiError> {
+    let before = tidied(&edit.before);
+    let after = tidied(&edit.after);
+    let mut changes: Vec<_> = before
+        .iter()
+        .filter(|was| !after.iter().any(|one| same(&one.address, &was.address)))
+        .map(|was| AttendeeChange::Remove {
+            address: was.address.clone(),
+        })
+        .collect();
+    let mut adds = false;
+    for one in after {
+        let Some(was) = before.iter().find(|was| same(&was.address, &one.address)) else {
+            check(&one)?;
+            adds = true;
+            changes.push(AttendeeChange::Add {
+                address: one.address,
+                name: one.name,
+                role: one.role,
+            });
+            continue;
+        };
+        let name = one.name.filter(|name| was.name.as_ref() != Some(name));
+        let role = Some(one.role).filter(|role| was.role != *role);
+        if name.is_some() || role.is_some() {
+            changes.push(AttendeeChange::Update {
+                address: one.address,
+                name,
+                role,
+            });
+        }
+    }
+    let organizer = match organizer {
+        _ if !adds => None,
+        Some(organizer) if organizer.is_me(me) => None,
+        Some(_) => {
+            return Err(ApiError::new(
+                ErrorKind::ReadOnly,
+                "only its organizer can add attendees to this Event",
+            ));
+        }
+        None => Some(me.first().cloned().ok_or_else(|| {
+            ApiError::new(
+                ErrorKind::ReadOnly,
+                "tca doesn't know your address in this Account, so it can't invite anyone; \
+                 set the Account's email address",
+            )
+        })?),
+    };
+    Ok((organizer, changes))
+}
+
+/// The list with bare addresses, blank names dropped, and each address once.
+fn tidied(list: &[AttendeeInput]) -> Vec<AttendeeInput> {
+    let mut found: Vec<AttendeeInput> = vec![];
+    for one in list {
+        let address = bare_address(one.address.trim());
+        if !found.iter().any(|seen| same(&seen.address, address)) {
+            let name = one.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+            found.push(AttendeeInput {
+                address: address.to_owned(),
+                name: name.map(str::to_owned),
+                role: one.role,
+            });
+        }
+    }
+    found
+}
+
+/// Refuses someone who can't be invited. Only for those the user adds: a
+/// room another client wrote by its URN may stay.
+fn check(one: &AttendeeInput) -> Result<(), ApiError> {
+    let plausible =
+        one.address.split_once('@').is_some_and(|(user, host)| {
+            !user.is_empty() && !host.is_empty() && !host.contains('@')
+        }) && !one
+            .address
+            .contains(|c: char| c.is_whitespace() || c.is_control() || "<>\",;".contains(c));
+    if !plausible {
+        return Err(ApiError::validation(format!(
+            "{:?} is not an email address",
+            one.address
+        )));
+    }
+    if one
+        .name
+        .as_deref()
+        .is_some_and(|name| name.contains(char::is_control))
+    {
+        return Err(ApiError::validation(
+            "an attendee's name can't contain control characters",
+        ));
+    }
+    Ok(())
+}
+
+fn same(one: &str, other: &str) -> bool {
+    one.eq_ignore_ascii_case(other)
+}

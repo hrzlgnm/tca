@@ -20,10 +20,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     account::account_addresses,
+    attendees::{self, AttendeeInput, AttendeesEdit, DeliveryState},
     editing,
     ical::{
-        CalendarReminder, Changes, Edit, EventClass, EventResource, Recurrence, RecurrenceChange,
-        RecurrenceEnd, RecurrenceProblem, RecurrenceView, When,
+        AttendeeRole, CalendarReminder, Changes, Edit, EventClass, EventResource, Recurrence,
+        RecurrenceChange, RecurrenceEnd, RecurrenceProblem, RecurrenceView, When,
     },
     import,
     pending::{self, PendingError},
@@ -535,6 +536,8 @@ pub struct RangeView {
 pub struct PersonView {
     pub email: String,
     pub name: Option<String>,
+    /// The user, by any of their Account's addresses.
+    pub is_me: bool,
 }
 
 /// An attendee, as the popover shows them.
@@ -543,8 +546,13 @@ pub struct PersonView {
 pub struct AttendeeView {
     pub email: String,
     pub name: Option<String>,
+    pub role: AttendeeRole,
+    /// Their answer.
     pub partstat: Partstat,
-    /// The user, by their Account's login address.
+    /// How far the server got with their Invitation; `null` when it did not
+    /// say.
+    pub delivery: Option<DeliveryState>,
+    /// The user, by any of their Account's addresses.
     pub is_me: bool,
 }
 
@@ -2016,6 +2024,7 @@ pub fn get_occurrence(
         organizer: people.organizer.as_ref().map(|party| PersonView {
             email: party.email(),
             name: party.name.clone(),
+            is_me: party.is_me(me),
         }),
         attendees: people
             .attendees
@@ -2023,7 +2032,9 @@ pub fn get_occurrence(
             .map(|party| AttendeeView {
                 email: party.email(),
                 name: party.name.clone(),
+                role: AttendeeRole::parse(party.role.as_deref()),
                 partstat: views::partstat(party.partstat.as_deref()),
+                delivery: DeliveryState::of(party.schedule_status.as_deref()),
                 is_me: party.is_me(me),
             })
             .collect(),
@@ -2066,6 +2077,9 @@ pub struct EventFields {
     /// Sets or removes the repeat rule; absent leaves it as it is.
     #[serde(default)]
     pub recurrence: Option<RecurrenceChange>,
+    /// Who to invite and who no longer; absent leaves the list as it is.
+    #[serde(default)]
+    pub attendees: Option<AttendeesEdit>,
 }
 
 /// [`create_event`]'s question: a timed Event in one Calendar.
@@ -2093,6 +2107,9 @@ pub struct NewEvent {
     /// Makes the new Event repeat; absent creates a one-off.
     #[serde(default)]
     pub recurrence: Option<Recurrence>,
+    /// Everyone to invite; the user becomes the organizer.
+    #[serde(default)]
+    pub attendees: Vec<AttendeeInput>,
 }
 
 /// Creates a timed Event, written in UTC, and queues its push.
@@ -2108,7 +2125,7 @@ pub fn create_event(
     if let Some(problem) = new.recurrence.as_ref().and_then(Recurrence::problem) {
         return Err(problem.into());
     }
-    let changes = if new.all_day {
+    let mut changes = if new.all_day {
         let start_text = match &new.start {
             TimeEdit::Wall(text) => text,
             TimeEdit::Zoned(_) => {
@@ -2172,6 +2189,7 @@ pub fn create_event(
                     .recurrence
                     .clone()
                     .map(|rule| RecurrenceChange::Set { rule }),
+                attendees: None,
             },
             &display,
             false,
@@ -2205,6 +2223,15 @@ pub fn create_event(
         .find(|calendar| calendar.id.raw() == new.calendar_id)
         .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
     writable(&calendar)?;
+    let context = views::Context::of(store)?;
+    (changes.organizer, changes.attendees) = attendees::edits(
+        &AttendeesEdit {
+            before: vec![],
+            after: new.attendees.clone(),
+        },
+        None,
+        context.me(calendar.id),
+    )?;
     let name = fresh_name();
     let uid = format!("{name}@tca");
     let href = format!("{}/{name}.ics", calendar.href.trim_end_matches('/'));
@@ -2222,7 +2249,6 @@ pub fn create_event(
         EventResource::compose(&uid, Timestamp::now().as_second(), &changes, display_zone)
     }
     .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?;
-    let context = views::Context::of(store)?;
     pending::queue_create(store, calendar.id, &href, &raw).map_err(pending_error)?;
     let id = OccurrenceId {
         calendar_id: new.calendar_id,

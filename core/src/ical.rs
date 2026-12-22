@@ -129,7 +129,7 @@ pub struct Party {
 }
 
 /// A calendar address without its `mailto:`.
-fn bare_address(text: &str) -> &str {
+pub(crate) fn bare_address(text: &str) -> &str {
     match text.get(..7) {
         Some(scheme) if scheme.eq_ignore_ascii_case("mailto:") => &text[7..],
         _ => text,
@@ -1789,7 +1789,13 @@ impl EventResource {
                 Edit::Occurrence { recurrence_id, .. } => Some(recurrence_id.as_str()),
                 _ => None,
             };
-            self.updating_meeting(occurrence, |event| event.apply_edit(edit))
+            self.updating_meeting(occurrence, |event| {
+                event.apply_edit(edit)?;
+                if let Edit::Update(changes) | Edit::Occurrence { changes, .. } = edit {
+                    event.set_organizer(changes);
+                }
+                Ok(())
+            })
         } else {
             self.apply_edit(edit)
         }
@@ -1848,6 +1854,23 @@ impl EventResource {
             }
         }
         Ok(())
+    }
+
+    /// Writes the ORGANIZER of `changes` on every component without one: a
+    /// server refuses a resource whose components differ in it (RFC 6638
+    /// §3.2.4.2).
+    fn set_organizer(&mut self, changes: &Changes) {
+        let Some(organizer) = &changes.organizer else {
+            return;
+        };
+        for item in &mut self.cst.items {
+            if let IcalItem::Component(component) = item
+                && is_vevent(component)
+                && prop_line(component, "ORGANIZER").is_none()
+            {
+                component.push_line(address_line("ORGANIZER", organizer));
+            }
+        }
     }
 
     fn apply_edit(&mut self, edit: &Edit) -> Result<(), EditError> {
@@ -5731,14 +5754,8 @@ fn shared_text(component: &IcalCst<'static>) -> String {
     shared.to_string()
 }
 
-/// Applies the attendee edits of `changes` to one component, writing its
-/// ORGANIZER first when it has none.
+/// Applies the attendee edits of `changes` to one component.
 fn edit_attendees(component: &mut IcalCst<'static>, changes: &Changes) {
-    if let Some(organizer) = &changes.organizer
-        && prop_line(component, "ORGANIZER").is_none()
-    {
-        component.push_line(address_line("ORGANIZER", organizer));
-    }
     for change in &changes.attendees {
         let (AttendeeChange::Add { address, .. }
         | AttendeeChange::Remove { address }

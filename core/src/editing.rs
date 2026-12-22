@@ -9,6 +9,7 @@
 use jiff::{Timestamp, tz::TimeZone};
 
 use crate::{
+    attendees,
     contract::{
         ApiError, EventFields, MutationResult, OccurrenceId, OccurrenceView, Scope, TimeEdit,
         Write, card_scope, changes_of, display_zone, editable, find_event, free_href_in,
@@ -52,7 +53,8 @@ pub fn update(
     } else {
         scope
     };
-    let plan = plan(&local, id, fields, scope, &display, moving_to.is_some())?;
+    let me = context.me(local.calendar);
+    let plan = plan(&local, id, fields, scope, &display, moving_to.is_some(), me)?;
     if moving_to.is_none() {
         preflight(&local, scope, &plan)?;
     }
@@ -129,6 +131,7 @@ fn plan(
     scope: Scope,
     display: &TimeZone,
     moving: bool,
+    me: &[String],
 ) -> Result<Plan, ApiError> {
     let was_all_day = local.event.is_all_day();
     let all_day = fields.all_day.unwrap_or(was_all_day);
@@ -163,6 +166,15 @@ fn plan(
                 ApiError::validation("the Display zone has no IANA name to write")
             })?)
         });
+    }
+    if let Some(edit) = &fields.attendees {
+        let written = id
+            .recurrence_id
+            .as_deref()
+            .and_then(|identity| local.event.written_recurrence_id(identity))
+            .unwrap_or_default();
+        (changes.organizer, changes.attendees) =
+            attendees::edits(edit, local.event.people(&written).organizer.as_ref(), me)?;
     }
     if !moving && changes == Changes::default() {
         return Err(ApiError::validation("the edit changes nothing"));
@@ -381,6 +393,7 @@ fn no_field_change(fields: &EventFields) -> bool {
         && fields.end.is_none()
         && fields.all_day.is_none()
         && fields.recurrence.is_none()
+        && fields.attendees.is_none()
 }
 
 /// The told start/end with any time shown as it was kept at its instant
@@ -961,6 +974,7 @@ END:VCALENDAR\r\n";
             Scope::All,
             &TimeZone::get(ZONE).unwrap(),
             false,
+            &[],
         )
         .unwrap_err();
         assert!(err.message.contains("invert the Series"), "{err}");
@@ -983,6 +997,7 @@ END:VCALENDAR\r\n";
             Scope::All,
             &TimeZone::get(ZONE).unwrap(),
             false,
+            &[],
         )
         .unwrap();
         assert_eq!(
@@ -1022,6 +1037,7 @@ END:VCALENDAR\r\n";
             Scope::All,
             &TimeZone::get(ZONE).unwrap(),
             false,
+            &[],
         )
         .unwrap();
         // The Primary is 10:00–11:00Z, the Override 11:00–12:00Z: keeping the

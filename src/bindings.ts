@@ -351,13 +351,39 @@ export type ApiError = {
 	tried?: string[] | null,
 };
 
+/**  An attendee as the user lists them. */
+export type AttendeeInput = {
+	address: string,
+	/**  `null` leaves the name the Event has for them, if any. */
+	name?: string | null,
+	role: AttendeeRole,
+};
+
+/**  How an attendee takes part (the `ROLE` parameter). */
+export type AttendeeRole = "chair" | "required" | "optional" | 
+/**  Copied for information only. */
+"informed";
+
 /**  An attendee, as the popover shows them. */
 export type AttendeeView = {
 	email: string,
 	name?: string | null,
+	role: AttendeeRole,
+	/**  Their answer. */
 	partstat: Partstat,
-	/**  The user, by their Account's login address. */
+	/**
+	 *  How far the server got with their Invitation; `null` when it did not
+	 *  say.
+	 */
+	delivery?: DeliveryState | null,
+	/**  The user, by any of their Account's addresses. */
 	isMe: boolean,
+};
+
+/**  A change of the attendee list: what the user saw, and what they want. */
+export type AttendeesEdit = {
+	before: AttendeeInput[],
+	after: AttendeeInput[],
 };
 
 /**  [`book`]'s answer: the Time entry as Clockodo stored it. */
@@ -482,6 +508,9 @@ export type CustomerBookingPreference = {
 	hiddenFromPicker: boolean,
 };
 
+/**  How far the server got with an attendee's Invitation. */
+export type DeliveryState = "pending" | "sent" | "delivered" | "failed";
+
 /**  The days a weekly save with no weekday list resolves to, per Edit scope. */
 export type EffectiveWeekdays = {
 	/**  Scope "all": the rule's named weekdays, else the Primary start's day. */
@@ -559,6 +588,8 @@ export type EventFields = {
 	allDay?: boolean | null,
 	/**  Sets or removes the repeat rule; absent leaves it as it is. */
 	recurrence?: RecurrenceChange | null,
+	/**  Who to invite and who no longer; absent leaves the list as it is. */
+	attendees?: AttendeesEdit | null,
 };
 
 export type Form = {
@@ -653,6 +684,8 @@ export type NewEvent = {
 	reminders?: number[] | null,
 	/**  Makes the new Event repeat; absent creates a one-off. */
 	recurrence?: Recurrence | null,
+	/**  Everyone to invite; the user becomes the organizer. */
+	attendees?: AttendeeInput[],
 };
 
 /**  [`get_occurrence`]'s answer: everything the popover shows. */
@@ -779,6 +812,8 @@ export type PendingChangedEvent = null;
 export type PersonView = {
 	email: string,
 	name?: string | null,
+	/**  The user, by any of their Account's addresses. */
+	isMe: boolean,
 };
 
 /**

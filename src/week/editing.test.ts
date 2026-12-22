@@ -2041,8 +2041,17 @@ test('an Invitation shows its details read-only, and keys do not move it', async
   const sent = serve([invite], {
     get_occurrence: () =>
       aDetail(invite, {
-        organizer: { email: 'boss@example.com', name: 'Boss' },
-        attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
+        organizer: { email: 'boss@example.com', name: 'Boss', isMe: false },
+        attendees: [
+          {
+            email: 'me@example.com',
+            name: null,
+            role: 'required',
+            partstat: 'needsAction',
+            delivery: null,
+            isMe: true,
+          },
+        ],
       }),
   })
   render(WeekView, { zone: 'UTC' })
@@ -2072,8 +2081,17 @@ test('an Invitation in a writable Calendar offers Delete in its details, which d
     get_range: () => ({ occurrences: deleted ? [] : [invite] }),
     get_occurrence: () =>
       aDetail(invite, {
-        organizer: { email: 'boss@example.com', name: 'Boss' },
-        attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
+        organizer: { email: 'boss@example.com', name: 'Boss', isMe: false },
+        attendees: [
+          {
+            email: 'me@example.com',
+            name: null,
+            role: 'required',
+            partstat: 'needsAction',
+            delivery: null,
+            isMe: true,
+          },
+        ],
       }),
     delete_event: () => {
       deleted = true
@@ -2112,8 +2130,17 @@ test('an Invitation that supports Replies answers from its details', async () =>
   const sent = serve([invite], {
     get_occurrence: () =>
       aDetail(invite, {
-        organizer: { email: 'boss@example.com', name: 'Boss' },
-        attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
+        organizer: { email: 'boss@example.com', name: 'Boss', isMe: false },
+        attendees: [
+          {
+            email: 'me@example.com',
+            name: null,
+            role: 'required',
+            partstat: 'needsAction',
+            delivery: null,
+            isMe: true,
+          },
+        ],
         replySupported: true,
       }),
   })
@@ -2139,7 +2166,16 @@ test('reply shortcuts match by letter, so Caps Lock still answers', async () => 
   const sent = serve([invite], {
     get_occurrence: () =>
       aDetail(invite, {
-        attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
+        attendees: [
+          {
+            email: 'me@example.com',
+            name: null,
+            role: 'required',
+            partstat: 'needsAction',
+            delivery: null,
+            isMe: true,
+          },
+        ],
         replySupported: true,
       }),
   })
@@ -2161,8 +2197,17 @@ test('a Series Invitation asks which Occurrences a Reply reaches', async () => {
   const sent = serve([invite], {
     get_occurrence: () =>
       aDetail(invite, {
-        organizer: { email: 'boss@example.com', name: 'Boss' },
-        attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
+        organizer: { email: 'boss@example.com', name: 'Boss', isMe: false },
+        attendees: [
+          {
+            email: 'me@example.com',
+            name: null,
+            role: 'required',
+            partstat: 'needsAction',
+            delivery: null,
+            isMe: true,
+          },
+        ],
         replySupported: true,
       }),
   })
@@ -2184,7 +2229,16 @@ test('Reply controls are disabled when the server cannot deliver one', async () 
   const sent = serve([invite], {
     get_occurrence: () =>
       aDetail(invite, {
-        attendees: [{ email: 'me@example.com', name: null, partstat: 'accepted', isMe: true }],
+        attendees: [
+          {
+            email: 'me@example.com',
+            name: null,
+            role: 'required',
+            partstat: 'accepted',
+            delivery: null,
+            isMe: true,
+          },
+        ],
         replySupported: false,
         replyState: 'failed',
       }),
@@ -2213,7 +2267,16 @@ test('a failed Reply offers Retry with the same answer', async () => {
       aDetail(invite, {
         // The displayed line still says no answer, but the failed intent can
         // be retried: Retry must not be gated on it.
-        attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
+        attendees: [
+          {
+            email: 'me@example.com',
+            name: null,
+            role: 'required',
+            partstat: 'needsAction',
+            delivery: null,
+            isMe: true,
+          },
+        ],
         replySupported: true,
         replyState: 'failed',
       }),
@@ -2255,8 +2318,17 @@ test('an Event I organize with attendees stays read-only, with no Delete', async
   const sent = serve([hosted], {
     get_occurrence: () =>
       aDetail(hosted, {
-        organizer: { email: 'me@example.com', name: 'Me' },
-        attendees: [{ email: 'other@example.com', name: null, partstat: 'accepted', isMe: false }],
+        organizer: { email: 'me@example.com', name: 'Me', isMe: false },
+        attendees: [
+          {
+            email: 'other@example.com',
+            name: null,
+            role: 'required',
+            partstat: 'accepted',
+            delivery: null,
+            isMe: false,
+          },
+        ],
       }),
   })
   render(WeekView, { zone: 'UTC' })
