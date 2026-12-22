@@ -4743,6 +4743,25 @@ test('the palette opens an Event at its attendees', async () => {
   await waitFor(() => expect(document.activeElement).toBe(input))
 })
 
+test('the palette falls back to the title where nobody can be invited', async () => {
+  const theirs = standup()
+  serve([theirs], {
+    get_occurrence: () => ({
+      ...hostedDetail(theirs),
+      organizer: { name: null, email: 'boss@example.com', isMe: false },
+      attendees: [],
+    }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.click(await screen.findByRole('option', { name: /Attendees of “Standup”/ }))
+  const title = await screen.findByRole('textbox', { name: 'Title' })
+  await waitFor(() => expect(document.activeElement).toBe(title))
+  expect(screen.queryByRole('textbox', { name: 'Add attendee' })).toBeNull()
+})
+
 test('a new Event invites the attendees typed for it', async () => {
   const sent = serve([])
   render(WeekView, { zone: 'UTC' })

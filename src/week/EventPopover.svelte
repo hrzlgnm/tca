@@ -1095,8 +1095,11 @@
     target instanceof HTMLSelectElement ||
     target instanceof HTMLTextAreaElement
   const focus = (element: HTMLElement) => element.focus()
+  // Without an attendee field, known once the details are here, the title
+  // takes the focus.
+  const titleFirst = $derived(focusOn === 'title' || (!!detail && !canInvite))
   const focusTitle = (input: HTMLInputElement) => {
-    if (focusOn !== 'title') return
+    if (!titleFirst) return
     input.focus()
     input.select()
   }
