@@ -216,11 +216,12 @@
   /** Enter and comma add the typed attendee, Backspace on an empty input
    * removes the last one, as in the Category field. */
   function onAttendeeKey(event: KeyboardEvent) {
-    // Focusable without scheduling, so its explanation is read out.
-    if (!schedules) return
     if (event.isComposing || event.keyCode === 229) {
       if (event.key === 'Enter') event.preventDefault()
       event.stopPropagation()
+    } else if (!schedules) {
+      // Focusable all the same, so its explanation is read out.
+      return
     } else if (
       (event.key === 'Enter' && attendeeInput.trim()) ||
       // A comma ends an address; before one it may belong to a name.
@@ -1140,12 +1141,10 @@
 </script>
 
 {#snippet conflictNote()}
-  <!-- There before the reason has loaded, so that it is read out. -->
-  {#if occurrence?.conflict || detail?.conflict}
-    <div class="conflict-note" role="status">
-      {#if detail?.conflict}<p id="conflict-text">{conflictText(detail.conflict.reason)}</p>{/if}
-    </div>
-  {/if}
+  <!-- Always mounted, so that a reason that loads later is read out. -->
+  <div class="conflict-note" role="status">
+    {#if detail?.conflict}<p id="conflict-text">{conflictText(detail.conflict.reason)}</p>{/if}
+  </div>
   {#if detail?.conflict}
     {@const { changeId } = detail.conflict}
     <div class="actions" role="group" aria-label="Conflict" aria-describedby="conflict-text">
@@ -1675,7 +1674,7 @@
               .join(' ') || undefined}
             placeholder="Add attendee by email address"
             autocomplete="off"
-            aria-disabled={!schedules}
+            aria-disabled={!schedules && !attendeeInput}
             readonly={!schedules && !attendeeInput}
             bind:value={attendeeInput}
             bind:this={attendeeInputElement}
@@ -1942,6 +1941,10 @@
   }
   .answer {
     color: var(--fg);
+  }
+  /* Out of the column while empty, so it adds no gap. */
+  .conflict-note:not(:has(p)) {
+    position: absolute;
   }
   .conflict-note p {
     border-left: 3px solid var(--danger);

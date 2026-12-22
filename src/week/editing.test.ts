@@ -4261,7 +4261,8 @@ test('refusing to clear the last weekday is announced as a status', async () => 
     ),
   )
   await fireEvent.click(within(popover).getByRole('button', { name: 'Wed' }))
-  expect(within(popover).getByRole('status').textContent).toContain('Pick another day first')
+  const note = within(popover).getByText(/Pick another day first/)
+  expect(note.closest('[role=status]')).toBeTruthy()
 })
 
 test('a custom rule shows its summary and can be replaced or removed', async () => {
@@ -4960,7 +4961,23 @@ test('an address typed before picking a Calendar that cannot invite is refused a
   expect(sent).toEqual([])
   // It can still be cleared, and then the Event is created.
   expect(input.readOnly).toBe(false)
+  expect(input.getAttribute('aria-disabled')).toBe('false')
+  // Enter and Escape belong to the text being composed, not to the form.
+  await fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
+  expect(screen.queryByRole('dialog')).toBe(popover)
+  expect(await fireEvent.keyDown(input, { key: 'Enter', isComposing: true })).toBe(false)
   await fireEvent.input(input, { target: { value: '' } })
   await fireEvent.click(within(popover).getByRole('button', { name: /^(Save|Create)/ }))
   await waitFor(() => expect(sent.map(([command]) => command)).toEqual(['create_event']))
+})
+
+test('the place a Conflict is announced in is there before there is one', async () => {
+  const event = standup()
+  serve([event], { get_occurrence: () => new Promise<never>(() => {}) })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  expect(popover.querySelector('.conflict-note[role=status]')?.textContent?.trim()).toBe('')
 })
