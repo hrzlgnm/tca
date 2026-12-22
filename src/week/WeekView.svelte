@@ -684,7 +684,12 @@
       bookingAbsence = null
       absenceOpen = null
     }
-    if (next === 'entries') select(null)
+    if (next === 'entries') {
+      select(null)
+      // Booking from an Event is the combined view's (#568); a booking
+      // begun on the lane itself stays open.
+      if (tracking?.target.kind === 'event') tracking = null
+    }
   }
   async function setView(next: WeekViewMode) {
     const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -1040,8 +1045,10 @@
       ? blockedSpans(absences, visibleDays).filter((span) => laneDays.has(span.day))
       : [],
   )
+  // Planned time is the combined view's alone: the Time tracking view reads
+  // no Occurrence, so its lane and totals are booked time only (#568).
   const notTracked = $derived(
-    view !== 'calendar'
+    view === 'combined'
       ? clearOfRuns(
           untracked(shown, advisoryEntries, visibleDays, zone, absences).filter((span) =>
             laneDays.has(span.day),
@@ -1053,7 +1060,7 @@
   )
   const totals = $derived(
     view === 'entries' || runs.length
-      ? dayTotals(shown, shownTimeEntries, visibleDays, zone, absences)
+      ? dayTotals(view === 'combined' ? shown : [], shownTimeEntries, visibleDays, zone, absences)
       : [],
   )
   const eventColumn = (day: number) =>
@@ -1552,8 +1559,9 @@
   // does coverage: an already tracked Occurrence would only book twice
   // (ADR 0019; the core books whatever it is sent).
   // `c` books from an Event; it never opens an entry (ADR 0019).
+  // Only the combined view shows Events beside the lane (#568).
   const offersTracking = (occurrence: OccurrenceView) =>
-    view !== 'calendar' &&
+    view === 'combined' &&
     !!tracker &&
     !tracker.needsLogin &&
     calendarEntry(occurrence).trackable() &&
@@ -1562,11 +1570,11 @@
     !isTracked(occurrence) &&
     !absenceBlocks(occurrence)
 
-  /** Opens the booking dialog. `anchor` is the "not tracked" span in the
-   * Time entries view, where no card is drawn to anchor at (#134). */
+  /** Opens the booking dialog, at the "not tracked" span it was opened from
+   * (`anchor`, #134) or else at the Event's card. */
   async function track(occurrence: OccurrenceView, anchor?: Element) {
     if (!offersTracking(occurrence)) return
-    if (view !== 'entries') select(occurrence)
+    select(occurrence)
     closePopover()
     const lock = occurrenceLock(occurrence)
     if (lock) {
@@ -4101,12 +4109,18 @@
           </span>
           {#if laneDays.has(i)}
             {const total = $derived(totals[i])}
-            <span
-              class="tracked"
-              title="Tracked {duration(total.tracked)}, planned {duration(total.planned)}"
-            >
-              <b>{duration(total.tracked)}</b> / {duration(total.planned)}
-            </span>
+            {#if view === 'entries'}
+              <span class="tracked" title="Tracked {duration(total.tracked)}">
+                <b>{duration(total.tracked)}</b>
+              </span>
+            {:else}
+              <span
+                class="tracked"
+                title="Tracked {duration(total.tracked)}, planned {duration(total.planned)}"
+              >
+                <b>{duration(total.tracked)}</b> / {duration(total.planned)}
+              </span>
+            {/if}
           {/if}
           {#if absenceBookable}
             {const lock = $derived(lockFor(column.day))}
