@@ -239,10 +239,10 @@
     // are on the quarter hour - even from an Event that is not.
     const length = Math.ceil(duration / step) * step
     const last = wallEnd - length
+    // The nearest grid candidate strictly after (or before) the slot, even
+    // from an off-grid kept time: 10:07 looks at 10:15 next, 10:00 back.
     const edge =
-      direction > 0
-        ? Math.ceil((slot + step) / step) * step
-        : Math.floor((slot - step) / step) * step
+      direction > 0 ? Math.floor(slot / step) * step + step : Math.ceil(slot / step) * step - step
     for (let at = edge; at >= rangeStart && at <= last; at += direction * step) {
       // A spring-forward gap skips an hour: the form refuses times that
       // never happen, so never suggest one.

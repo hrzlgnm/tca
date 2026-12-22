@@ -27,13 +27,18 @@ const view = (overrides: Partial<FreeBusyView> = {}): FreeBusyView => ({
   ...overrides,
 })
 
-async function finder(answer: FreeBusyView, taken: string[] = []) {
+async function finder(
+  answer: FreeBusyView,
+  taken: string[] = [],
+  start = '2026-10-25T02:30',
+  end = '2026-10-25T03:30',
+) {
   core = fakeCore({ get_free_busy: () => answer })
   render(FreeBusyPanel, {
     attendees: [{ address: 'ann@example.com', name: 'Ann', role: 'required' }],
     calendarId: 1,
-    start: '2026-10-25T02:30',
-    end: '2026-10-25T03:30',
+    start,
+    end,
     zone: 'Europe/Berlin',
     onclose: () => {},
     ontake: (from: string, to: string) => taken.push(`${from}/${to}`),
@@ -102,6 +107,33 @@ test('an ordered wall pair that crosses the fall-back still blocks every pass', 
   // 02:30 on the form's first pass is 00:30Z, inside the block: the next
   // suggested slot is after the repeated hour.
   expect(screen.getByRole('button', { name: 'Use 03:00–04:00' })).toBeTruthy()
+})
+
+test('an off-grid kept start still searches the nearest grid time', async () => {
+  await finder(
+    view({
+      attendees: [
+        {
+          address: 'ann@example.com',
+          name: 'Ann',
+          busy: [],
+          unknown: null,
+          required: true,
+        },
+      ],
+    }),
+    [],
+    // 10:07-11:07: an off-grid time carried in from another client.
+    '2026-10-25T10:07',
+    '2026-10-25T11:07',
+  )
+  await screen.findByRole('group', { name: /^Ann/ })
+  await fireEvent.click(screen.getByRole('button', { name: 'Next free' }))
+  // The nearest grid candidate after 10:07 is 10:15, not 10:30.
+  expect(screen.getByRole('button', { name: /^Use 10:15/ })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Previous free' }))
+  // And the nearest one before 10:15 is 10:00.
+  expect(screen.getByRole('button', { name: /^Use 10:00/ })).toBeTruthy()
 })
 
 test('a busy block over a fall-back keeps its written wall extent', async () => {

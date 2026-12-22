@@ -684,8 +684,9 @@ fn read_periods(head: &str, value: &str) -> (Vec<(i64, i64)>, bool) {
         };
         match end {
             Some(end) if end > start => periods.push((start, end)),
-            Some(_) => {}
-            None => failed = true,
+            // A period that doesn't move forward is unreadable data, not
+            // free time.
+            Some(_) | None => failed = true,
         }
     }
     (periods, failed)
@@ -947,7 +948,7 @@ mod tests {
                     20261214T100000Z/20261214T090000Z,20261214T100000Z/PT1H\r\n\
                     END:VFREEBUSY\r\nEND:VCALENDAR\r\n";
         let answers = read_answer(body, &asked(&["one@example.org"]));
-        // The backwards period is dropped, the good one kept.
+        // The backwards period is unreadable, the good one kept.
         assert_eq!(
             answers[0].busy,
             vec![(
