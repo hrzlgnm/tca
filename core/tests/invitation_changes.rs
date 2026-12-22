@@ -567,6 +567,53 @@ fn ends_single_dates_and_other_spellings_of_a_rule_say_nothing() {
     }
 }
 
+/// Weeks of a Series written out one by one are the rule they follow.
+#[test]
+fn a_rule_and_the_dates_it_leads_to_are_the_same_repeat() {
+    let weekly = |more: &str| ruled(&format!("FREQ=WEEKLY{more}"), NY);
+    let dates = |list: &str| {
+        ruled("X", NY).replace(
+            "RRULE:X",
+            &format!(
+                "RDATE;TZID=America/New_York:{}",
+                list.replace(',', "T100000,") + "T100000"
+            ),
+        )
+    };
+    let same = dates("20261222,20261229,20270105");
+    let called_off = "\r\nEXDATE;TZID=America/New_York:20261222T100000";
+    for (was, now) in [
+        (weekly(";COUNT=4"), same.clone()),
+        (same.clone(), weekly(";COUNT=4")),
+        (weekly(""), same.clone()),
+        (weekly(called_off), dates("20261229,20270105")),
+        // Dates added to a one-off Event.
+        (ruled("X", NY).replace("RRULE:X\r\n", ""), same.clone()),
+    ] {
+        let mut f = fixture();
+        f.sync(&was);
+        f.sync(&now);
+        assert_eq!(f.notices(), [], "{was}\n{now}");
+        assert_eq!(f.marked(), [], "{was}\n{now}");
+    }
+
+    let other = dates("20261223,20261230,20270106");
+    let mut f = fixture();
+    f.sync(&weekly(""));
+    f.sync(&other);
+    assert_eq!(
+        f.notices()[0].body,
+        "Series: New repeat: No repeat rule (was Weekly on Tue)"
+    );
+    let mut f = fixture();
+    f.sync(&other);
+    f.sync(&weekly(""));
+    assert_eq!(
+        f.notices()[0].body,
+        "Series: New repeat: Weekly on Tue (was No repeat rule)"
+    );
+}
+
 #[test]
 fn a_changed_zone_is_told_only_if_it_shifts_an_upcoming_occurrence() {
     let berlin = |rule: &str| {

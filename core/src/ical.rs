@@ -1096,7 +1096,7 @@ impl EventResource {
             .join("; ");
         if summary.is_empty() {
             // RDATE/EXDATE alone: still a sentence, not a fragment.
-            summary = "No repeat rule".into();
+            summary = NO_RULE.into();
         }
         let mut add = |text: String| {
             if !summary.is_empty() {
@@ -5050,6 +5050,9 @@ fn weekday_name(weekday: IcalRecurWeekday) -> &'static str {
 
 /// How an Event without a rule repeats, in words.
 const NO_REPEAT: &str = "Does not repeat";
+
+/// How a Series of single dates repeats, in words.
+const NO_RULE: &str = "No repeat rule";
 
 /// A rule nothing here can word.
 fn custom_repeat(raw: &str) -> String {

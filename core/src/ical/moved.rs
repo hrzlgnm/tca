@@ -18,7 +18,7 @@ use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 
 use super::{
     Clock, EventResource, IcalItem, IcalRecurDateTime, IcalRecurFreq, IcalRecurRule,
-    IcalRecurWeekday, NO_REPEAT, Placed, When, civil_of, custom_repeat, describe_rule,
+    IcalRecurWeekday, NO_REPEAT, NO_RULE, Placed, When, civil_of, custom_repeat, describe_rule,
     drop_rule_end, has_recurrence_id, is_vevent, iso_of, iso_weekday, primary_mut, prop_line,
     remove_prop, rrule_until, weekday_of_iso, when_at,
 };
@@ -262,7 +262,9 @@ impl EventResource {
     ) -> Option<(String, String)> {
         let (old, new) = (before.repeat_text()?, self.repeat_text()?);
         // One rule can be written in many ways: where it leads decides.
-        let rule = old != new && !self.same_rhythm(before, was, now, display);
+        // Single dates added to a one-off Event are no rule.
+        let ruled = self.rules().chain(before.rules()).next().is_some();
+        let rule = ruled && old != new && !self.same_rhythm(before, was, now, display);
         match self.shifted_clocks(before, now, display) {
             Some((from, to)) => Some((format!("{old}, {from}"), format!("{new}, {to}"))),
             None => rule.then_some((old, new)),
@@ -281,7 +283,7 @@ impl EventResource {
             })
             .collect();
         Some(if rules.is_empty() {
-            NO_REPEAT.into()
+            if self.is_series() { NO_RULE } else { NO_REPEAT }.into()
         } else {
             rules.join("; ")
         })
@@ -289,11 +291,18 @@ impl EventResource {
 
     /// Whether both rules lead to the same starts from the first times
     /// compared on, or, at another time of day, to the same days. Too few
-    /// Occurrences to tell counts as no.
+    /// Occurrences to tell counts as no. A Series of single dates has no
+    /// rule: its dates must be the first ones the other leads to.
     fn same_rhythm(&self, before: &Self, was: When, now: When, display: &TimeZone) -> bool {
         let moved = start_of(was) != start_of(now);
+        let listed = |event: &Self| event.is_series() && event.rules().next().is_none();
+        let (was_listed, now_listed) = (listed(before), listed(self));
         let starts = |event: &Self, from: When| -> Option<Vec<i64>> {
-            let rule = event.endless()?;
+            let rule = if was_listed || now_listed {
+                event.endless_with_dates()?
+            } else {
+                event.endless()?
+            };
             let clock = if moved {
                 Some(event.clock_through(None).ok()?)
             } else {
@@ -317,7 +326,10 @@ impl EventResource {
             (Some(old), Some(new)) => {
                 // Their windows may end on either side of the last one.
                 let told = old.len().min(new.len());
-                told > 2 && old.len().abs_diff(new.len()) <= 1 && old[..told] == new[..told]
+                let as_long = old.len().abs_diff(new.len()) <= 1
+                    || (was_listed && told == old.len())
+                    || (now_listed && told == new.len());
+                told > 2 && as_long && old[..told] == new[..told]
             }
             _ => false,
         }
@@ -479,6 +491,16 @@ impl EventResource {
     /// The rule alone: no end, no Overrides, no single dates. `None` for one
     /// [`Self::too_dense`] to follow.
     fn endless(&self) -> Option<Self> {
+        let mut rule = self.endless_with_dates()?;
+        if let Some(primary) = primary_mut(&mut rule.cst) {
+            remove_prop(primary, "RDATE");
+            remove_prop(primary, "EXDATE");
+        }
+        Some(rule)
+    }
+
+    /// [`Self::endless`], but with the single dates added and excluded.
+    fn endless_with_dates(&self) -> Option<Self> {
         if self.too_dense() {
             return None;
         }
@@ -488,8 +510,6 @@ impl EventResource {
                 if is_vevent(child) && has_recurrence_id(child))
         });
         if let Some(primary) = primary_mut(&mut rule.cst) {
-            remove_prop(primary, "RDATE");
-            remove_prop(primary, "EXDATE");
             drop_rule_end(primary);
         }
         Some(rule)
