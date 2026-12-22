@@ -27,11 +27,11 @@ const domainOf = (path: string): Domain => {
 const owned: [Domain, RegExp][] = [
   [
     'Calendar',
-    /^(Occurrence|Calendar|Event|Attendee|Series|Reminder|Partstat|Scope|Person|Invitation|NewEvent|MutationResult|Category)/,
+    /^(Occurrence|Calendar|Event|Attendee|Series|Reminder|Partstat|Scope|Person|Invitation|NewEvent|MutationResult|Category|Import|Ics|OpenedIcs|OpenOccurrence|OpenReminders|Recurrence|Reply|Conflict|Pending|Subscription|PlannedReminder|StartupReminders|Delivery|JoinMeeting|CopyMeeting)/,
   ],
   [
     'Time tracking',
-    /^(TimeEntry|TimeTrack|TimeCustomer|Absence|Book|Tracking|Customer|Pick|Choice|Suggestion|EntryEdit)/,
+    /^(TimeEntry|TimeEntries|Clockodo|TimeTrack|TimeCustomer|Absence|Book|Tracking|Customer|Pick|Choice|Suggestion|EntryEdit)/,
   ],
 ]
 
@@ -39,7 +39,13 @@ const owned: [Domain, RegExp][] = [
 function imports(source: string): { from: string; names: string[] }[] {
   const found = [
     ...source.matchAll(/(?:import|export)\s+(?:type\s+)?([^'";]*?)\s*from\s*['"]([^'"]+)['"]/g),
-    ...source.matchAll(/import\s*\(?()\s*['"]([^'"]+)['"]/g),
+    ...source.matchAll(/import\s*()['"]([^'"]+)['"]/g),
+    // A dynamic import takes the whole module, as `import * as` does.
+    ...[...source.matchAll(/import\s*\(\s*['"]([^'"]+)['"]/g)].map(([all, from]) => [
+      all,
+      '*',
+      from,
+    ]),
   ]
   return found.map(([, names, from]) => ({
     from,
@@ -74,7 +80,8 @@ test('neither domain imports the other, nor the view that composes them', () => 
       if (!from.startsWith('.')) continue
       const target = domainOf(resolved(file, from))
       if (target !== domain && target !== 'shared') crossings.push(`${file} imports ${from}`)
-      if (!resolved(file, from).startsWith('contract')) continue
+      // `contract.ts` re-exports all of `bindings.ts`, so both serve both.
+      if (file === 'contract.ts' || !/^(contract|bindings)\b/.test(resolved(file, from))) continue
       for (const [owner, types] of owned) {
         // A namespace import takes both domains' types at once.
         const crossing = names.filter(
@@ -98,6 +105,6 @@ test('the check sees both domains and every form of import', () => {
     { from: './a', names: ['A', 'B', 'c'] },
     { from: 'x', names: ['E'] },
     { from: './b', names: [''] },
-    { from: './c', names: [''] },
+    { from: './c', names: ['*'] },
   ])
 })
