@@ -610,7 +610,13 @@
   const accountId = $derived(
     calendars.find((calendar) => calendar.id === occurrence?.id.calendarId)?.accountId,
   )
-  const moveChoices = $derived(choices.filter((calendar) => calendar.accountId === accountId))
+  /** Moving a Meeting would cancel it for its attendees, so it stays. */
+  const staysPut = $derived(!isNew && (attendees.length > 0 || !!detail?.attendees.length))
+  const moveChoices = $derived(
+    choices.filter((calendar) =>
+      staysPut ? calendar.id === occurrence?.id.calendarId : calendar.accountId === accountId,
+    ),
+  )
   // A chosen Calendar that turns read-only (or goes) while the form is
   // open gives way to the first one still writable.
   $effect.pre(() => {
@@ -1023,7 +1029,11 @@
       calendarId !== occurrence.id.calendarId &&
       !moveChoices.some((calendar) => calendar.id === calendarId)
     ) {
-      refuse('That Calendar is not available to move to')
+      refuse(
+        staysPut
+          ? "An Event with attendees can't move to another Calendar"
+          : 'That Calendar is not available to move to',
+      )
       return
     }
     const saved = fields()
@@ -1671,6 +1681,11 @@
         }))}
         bind:value={calendarId}
       />
+      {#if staysPut && choices.some((calendar) => calendar.accountId === accountId && calendar.id !== occurrence?.id.calendarId)}
+        <p class="repeat-note">
+          It can't move to another Calendar: its attendees would be told it is cancelled.
+        </p>
+      {/if}
       {#if error || saveError}<p id={errorId} class="error" role="alert">
           {error || saveError?.message}
         </p>{/if}

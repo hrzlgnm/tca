@@ -4663,6 +4663,23 @@ test('changing the attendees of a Series asks for the scope', async () => {
   })
 })
 
+test('an Event with attendees offers no other Calendar', async () => {
+  const hosted = standup()
+  const calendars = [aCalendar({ id: 1, name: 'Work' }), aCalendar({ id: 2, name: 'Home' })]
+  serve([hosted], { get_occurrence: () => hostedDetail(hosted), list_calendars: calendars })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  await within(popover).findByRole('list', { name: 'Attendees' })
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Calendar' }))
+  const list = within(popover).getByRole('listbox', { name: 'Calendar' })
+  const offered = within(list).getAllByRole('option')
+  expect(offered.map((option) => option.textContent?.trim())).toEqual(['Work'])
+  expect(popover.textContent).toContain("can't move to another Calendar")
+})
+
 test('the palette opens an Event at its attendees', async () => {
   const hosted = standup()
   serve([hosted], { get_occurrence: () => hostedDetail(hosted) })
