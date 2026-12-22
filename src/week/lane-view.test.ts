@@ -1728,3 +1728,35 @@ test('a locked day in the Time tracking view still refuses a booking (#568)', as
   await press(2)
   expect(await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeTruthy()
 })
+
+test('an Event revealed over the Time tracking view offers no tracking (#568)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({ tracker: ada, entries: [mockups], occurrences: plannedWeek })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Acme · Website/ })
+
+  // A Reminder opens its Event in whichever view is showing.
+  await core!.emit('openOccurrence', plannedWeek[0].id)
+  const popover = await screen.findByRole('dialog')
+  expect(popover.textContent).not.toMatch(/Track/)
+  await fireEvent.keyDown(within(popover).getByLabelText('Title'), { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(screen.queryByRole('dialog', { name: /Track/ })).toBeNull()
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'track' } })
+  expect(screen.queryByText(/Track “/)).toBeNull()
+})
+
+test('a run is still edited from the Time tracking view (#568)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  const calls = serve({ tracker: ada, entries: [mockups], occurrences: plannedWeek })
+  render(WeekView, { zone: 'UTC' })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  run.focus()
+  await fireEvent.keyDown(run, { key: 'ArrowDown', altKey: true })
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, args] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(args.edit).toMatchObject({ entryId: mockups.id, start: '2026-12-14T08:15:00Z' })
+})

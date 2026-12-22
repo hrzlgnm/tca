@@ -670,7 +670,7 @@
 
   /** Clears what belongs to the view being left (#134): a press begun there
    * must not act in the new one, Calendar has no tracking surfaces, and the
-   * Time entries view draws no Event to keep selected. */
+   * Time tracking view draws no Event to keep selected or to book. */
   function leaveView(next: WeekViewMode) {
     cancelGestures()
     // WebKit does not fire blur when the focused button is removed, so the
@@ -1045,8 +1045,9 @@
       ? blockedSpans(absences, visibleDays).filter((span) => laneDays.has(span.day))
       : [],
   )
-  // Planned time is the combined view's alone: the Time tracking view reads
-  // no Occurrence, so its lane and totals are booked time only (#568).
+  // The Time tracking view derives nothing from Occurrences: its lane and
+  // totals are booked time only (#568). The combined view still shows
+  // planned time, until ADR 0024 takes it out there too.
   const notTracked = $derived(
     view === 'combined'
       ? clearOfRuns(
@@ -1553,13 +1554,12 @@
       null
     )
   }
-  // The Calendar view has no tracking actions at all (#134): `c`, the
+  // Only the combined view tracks from an Event (#134, #568): `c`, the
   // palette's and popover's tracking commands all read this one gate.
   // A non-working Absence takes the tracking offer away (#128), and so
   // does coverage: an already tracked Occurrence would only book twice
   // (ADR 0019; the core books whatever it is sent).
   // `c` books from an Event; it never opens an entry (ADR 0019).
-  // Only the combined view shows Events beside the lane (#568).
   const offersTracking = (occurrence: OccurrenceView) =>
     view === 'combined' &&
     !!tracker &&
