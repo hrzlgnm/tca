@@ -10,16 +10,15 @@
 //! intent payloads. An Occurrence is addressed by [`OccurrenceId`], and the
 //! core resolves it to the resource it lives in.
 
-use std::{
-    collections::{HashMap, HashSet},
-    fmt,
-};
+use std::collections::{HashMap, HashSet};
 
 use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
+pub use crate::api::{ApiError, ErrorField, ErrorKind, range_window};
 use crate::{
     account::account_addresses,
+    api::display_zone,
     attendees::{self, AttendeeInput, AttendeesEdit, DeliveryState},
     editing,
     ical::{
@@ -32,16 +31,11 @@ use crate::{
     pending::{self, PendingError},
     preferences,
     store::{
-        CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError, StoredAbsence,
-        StoredAccount, StoredCalendar, StoredReminderAction, StoredReminderFiring,
-        StoredTimeCustomerColor, StoredTimeEntry, Target,
+        CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoredAccount, StoredCalendar,
+        StoredReminderAction, StoredReminderFiring, Target,
     },
     views,
 };
-
-/// The longest range either domain's range read answers, in days: a leap
-/// year.
-const MAX_RANGE_DAYS: i32 = 366;
 
 /// `calendarChanged`'s payload: the Calendars whose Occurrences changed.
 #[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
@@ -79,81 +73,6 @@ pub struct SyncOutcome {
     pub accounts: Vec<crate::sync::AccountSyncReport>,
 }
 
-/// What every failed command answers with: a kind to branch on, a message
-/// to show, and the flat optional specifics a consumer may act on.
-#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ApiError {
-    pub kind: ErrorKind,
-    pub message: String,
-    /// The form field a validation refusal is about, when it names one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub field: Option<ErrorField>,
-    /// What discovery tried before giving up, one line per URL: its
-    /// presence, not the kind, is what opens the Advanced field.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tried: Option<Vec<String>>,
-}
-
-/// The closed set of error kinds (ADR 0007, ADR 0022). `internal` covers a
-/// store or runtime failure nothing the user did caused.
-#[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ErrorKind {
-    Validation,
-    NotFound,
-    ReadOnly,
-    NeedsLogin,
-    Network,
-    DoubleBooking,
-    StaleMapping,
-    AlreadySynced,
-    BookingUncertain,
-    Internal,
-}
-
-/// The form field a validation refusal is about: only the fields the repeat
-/// form marks today.
-#[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ErrorField {
-    Interval,
-    Weekdays,
-    Count,
-    Until,
-}
-
-impl ApiError {
-    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        Self {
-            kind,
-            message: message.into(),
-            field: None,
-            tried: None,
-        }
-    }
-
-    pub fn validation(message: impl Into<String>) -> Self {
-        Self::new(ErrorKind::Validation, message)
-    }
-
-    pub fn not_found(message: impl Into<String>) -> Self {
-        Self::new(ErrorKind::NotFound, message)
-    }
-
-    /// Marks which form field this refusal is about.
-    pub fn with_field(mut self, field: ErrorField) -> Self {
-        self.field = Some(field);
-        self
-    }
-
-    /// Carries what discovery tried, which opens the Advanced field.
-    pub fn with_tried(mut self, tried: Vec<String>) -> Self {
-        self.tried = Some(tried);
-        self
-    }
-}
-
 impl From<RecurrenceProblem> for ApiError {
     fn from(problem: RecurrenceProblem) -> Self {
         let field = match problem {
@@ -163,20 +82,6 @@ impl From<RecurrenceProblem> for ApiError {
             RecurrenceProblem::Until => ErrorField::Until,
         };
         Self::validation(problem.message()).with_field(field)
-    }
-}
-
-impl fmt::Display for ApiError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for ApiError {}
-
-impl From<StoreError> for ApiError {
-    fn from(err: StoreError) -> Self {
-        Self::new(ErrorKind::Internal, err.to_string())
     }
 }
 
@@ -390,75 +295,6 @@ pub struct CalendarRangeQuery {
     pub display_zone: String,
 }
 
-/// [`get_time_tracking_range`]'s question. Dates are in the Display zone;
-/// both ends are included.
-#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TimeTrackingRangeQuery {
-    pub from_date: String,
-    pub to_date: String,
-    /// An IANA zone name, from `Intl`.
-    pub display_zone: String,
-}
-
-/// A Time entry in the lane, read-only: a span of work in the Time
-/// tracker, clipped to the range asked for.
-#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TimeEntryView {
-    pub id: i64,
-    /// RFC 3339 in UTC.
-    pub start: String,
-    pub end: String,
-    pub customer: String,
-    pub project: Option<String>,
-    pub service: String,
-    pub text: Option<String>,
-    pub billable: bool,
-    /// The range cut this entry's span (#126 review): its shown
-    /// start/end are clipped, so it must never be edited from them.
-    pub clipped: bool,
-    /// The ids it was booked with (#126), when Clockodo listed them;
-    /// the editor pre-fills from these.
-    pub customer_id: Option<i64>,
-    pub project_id: Option<i64>,
-    pub subproject_id: Option<i64>,
-    pub service_id: Option<i64>,
-    /// The local override, else Clockodo's customer color; absent when unknown.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub color_code: Option<i64>,
-}
-
-/// One known customer's Clockodo and tca-local color settings.
-#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TimeCustomerColorView {
-    pub customer_id: i64,
-    pub customer: String,
-    pub clockodo_color: Option<i64>,
-    pub override_color: Option<i64>,
-    pub color_code: Option<i64>,
-}
-
-/// An un-clipped snapshot the UI opened before editing a Time entry.
-#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TimeEntrySnapshot {
-    pub id: i64,
-    /// RFC 3339 in UTC.
-    pub start: String,
-    pub end: String,
-    pub customer: String,
-    pub project: Option<String>,
-    pub service: String,
-    pub text: Option<String>,
-    pub billable: bool,
-    pub customer_id: Option<i64>,
-    pub project_id: Option<i64>,
-    pub subproject_id: Option<i64>,
-    pub service_id: Option<i64>,
-}
-
 /// A spelling suggestion from the optional local model (ADR 0009): the
 /// span it replaces, as character indices into the submitted text, and the
 /// replacement. Structural validity is the contract; correctness is not.
@@ -470,90 +306,11 @@ pub struct SpellingSuggestion {
     pub replacement: String,
 }
 
-/// An Absence's approval status in the Time tracker (#128), as the
-/// tracker assigned it: tca never sends one.
-#[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AbsenceStatus {
-    Enquired,
-    Approved,
-    Declined,
-    ApprovalCancelled,
-    Cancelled,
-}
-
-impl AbsenceStatus {
-    fn of(status: i64) -> Self {
-        match status {
-            1 => Self::Approved,
-            2 => Self::Declined,
-            3 => Self::ApprovalCancelled,
-            4 => Self::Cancelled,
-            _ => Self::Enquired,
-        }
-    }
-}
-
-/// An Absence in the lane (#128): a span of calendar dates in the Time
-/// tracker, for the connected login only. `endDate` is the resolved
-/// end — the start date for a single-day Absence. `absenceType` is
-/// Clockodo's fixed enum (1 holiday from quota … 3 reduction of
-/// overtime, the hour-based type … 15 sick day with benefit).
-#[derive(specta::Type, Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AbsenceView {
-    pub id: i64,
-    pub start_date: String,
-    pub end_date: String,
-    pub absence_type: i64,
-    pub status: AbsenceStatus,
-    pub half_day: bool,
-    /// The overtime-reduction hours, for the hour-based type only.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub count_hours: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sick_note: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-    /// The note co-workers see.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub public_note: Option<String>,
-    /// Working days the Absence covers, as the tracker counts them.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub count_days: Option<f64>,
-}
-
-/// A stored Absence as the lane shows it.
-pub(crate) fn absence_view(absence: StoredAbsence) -> AbsenceView {
-    AbsenceView {
-        id: absence.id,
-        start_date: absence.since,
-        end_date: absence.until,
-        absence_type: absence.absence_type,
-        status: AbsenceStatus::of(absence.status),
-        half_day: absence.half_day,
-        count_hours: absence.count_hours,
-        sick_note: absence.sick_note,
-        note: absence.note,
-        public_note: absence.public_note,
-        count_days: absence.count_days,
-    }
-}
-
 /// [`get_calendar_range`]'s answer.
 #[derive(specta::Type, Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CalendarRangeView {
     pub occurrences: Vec<OccurrenceView>,
-}
-
-/// [`get_time_tracking_range`]'s answer.
-#[derive(specta::Type, Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TimeTrackingRangeView {
-    pub time_entries: Vec<TimeEntryView>,
-    /// The connected login's Absences overlapping the range (#128).
-    pub absences: Vec<AbsenceView>,
 }
 
 /// An organizer, as the popover shows them.
@@ -817,44 +574,6 @@ pub struct SyncStatus {
     pub pending: u32,
     pub conflicts: u32,
     pub accounts: Vec<AccountStatus>,
-}
-
-/// The instants from `from_date`'s midnight to the midnight after
-/// `to_date`, in the Display zone: the window a range covers. Validates
-/// the dates and the range's length.
-pub fn range_window(
-    from_date: &str,
-    to_date: &str,
-    display_zone_name: &str,
-) -> Result<std::ops::Range<Timestamp>, ApiError> {
-    let display = display_zone(display_zone_name)?;
-    let date = |text: &str| {
-        text.parse::<Date>()
-            .map_err(|_| ApiError::validation(format!("{text:?} is not a YYYY-MM-DD date")))
-    };
-    let (from, to) = (date(from_date)?, date(to_date)?);
-    if to < from {
-        return Err(ApiError::validation("the range ends before it starts"));
-    }
-    let days = from
-        .until(to)
-        .map_err(|err| ApiError::validation(err.to_string()))?
-        .get_days()
-        + 1;
-    if days > MAX_RANGE_DAYS {
-        return Err(ApiError::validation(format!(
-            "a range spans at most {MAX_RANGE_DAYS} days, not {days}"
-        )));
-    }
-    let midnight = |day: Date| {
-        day.to_zoned_datetime(display.clone())
-            .map(|zoned| zoned.timestamp())
-            .map_err(|err| ApiError::validation(err.to_string()))
-    };
-    let after = to
-        .tomorrow()
-        .map_err(|err| ApiError::validation(err.to_string()))?;
-    Ok(midnight(from)?..midnight(after)?)
 }
 
 /// Whether the whole second `at` lies at or after `to`. The window end can
@@ -1860,123 +1579,6 @@ pub fn get_calendar_range(
     Ok(CalendarRangeView {
         occurrences: placed.into_iter().map(|(_, view)| view).collect(),
     })
-}
-
-/// The cached Time entries and Absences from `fromDate` to `toDate` in the
-/// Display zone. Entries are clipped to the range; Absences (#128) overlap
-/// it by plain calendar date.
-pub fn get_time_tracking_range(
-    store: &Store,
-    query: &TimeTrackingRangeQuery,
-) -> Result<TimeTrackingRangeView, ApiError> {
-    let window = range_window(&query.from_date, &query.to_date, &query.display_zone)?;
-    Ok(TimeTrackingRangeView {
-        time_entries: time_entries(store, &window)?,
-        absences: store
-            .absences_overlapping(&query.from_date, &query.to_date)?
-            .into_iter()
-            .map(absence_view)
-            .collect(),
-    })
-}
-
-/// The cached Time entries overlapping `window`, clipped to it.
-fn time_entries(
-    store: &Store,
-    window: &std::ops::Range<Timestamp>,
-) -> Result<Vec<TimeEntryView>, ApiError> {
-    let (from, to) = (window.start.as_second(), window.end.as_second());
-    let colors: HashMap<i64, i64> = store
-        .time_customer_colors()?
-        .into_iter()
-        .filter_map(|customer| {
-            customer
-                .override_color
-                .or(customer.clockodo_color)
-                .map(|color| (customer.customer_id, color))
-        })
-        .collect();
-    store
-        .time_entries_overlapping(from, to)?
-        .into_iter()
-        .map(|entry| {
-            let color = entry.customer_id.and_then(|id| colors.get(&id).copied());
-            time_entry_view(entry, from..to, color)
-        })
-        .collect()
-}
-
-/// `entry` as the lane shows it, clipped to `clip` (Unix seconds).
-pub(crate) fn time_entry_view(
-    entry: StoredTimeEntry,
-    clip: std::ops::Range<i64>,
-    color_code: Option<i64>,
-) -> Result<TimeEntryView, ApiError> {
-    let utc = |seconds: i64| {
-        Timestamp::from_second(seconds)
-            .map(|at| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
-            .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))
-    };
-    Ok(TimeEntryView {
-        id: entry.id,
-        clipped: entry.since < clip.start || entry.until > clip.end,
-        start: utc(entry.since.max(clip.start))?,
-        end: utc(entry.until.min(clip.end))?,
-        customer: entry.customer,
-        project: entry.project,
-        service: entry.service,
-        text: entry.text,
-        billable: entry.billable,
-        customer_id: entry.customer_id,
-        project_id: entry.project_id,
-        subproject_id: entry.subproject_id,
-        service_id: entry.service_id,
-        color_code,
-    })
-}
-
-/// Customers whose colors Clockodo has supplied for this Time tracker.
-pub fn get_time_customer_colors(store: &Store) -> Result<Vec<TimeCustomerColorView>, ApiError> {
-    Ok(store
-        .time_customer_colors()?
-        .into_iter()
-        .map(time_customer_color_view)
-        .collect())
-}
-
-fn time_customer_color_view(customer: StoredTimeCustomerColor) -> TimeCustomerColorView {
-    TimeCustomerColorView {
-        customer_id: customer.customer_id,
-        customer: customer.customer,
-        color_code: customer.override_color.or(customer.clockodo_color),
-        clockodo_color: customer.clockodo_color,
-        override_color: customer.override_color,
-    }
-}
-
-/// Sets or resets a local override; tagged 24-bit RGB codes start at 0x1000000.
-/// Overrides never write back to Clockodo.
-pub fn set_time_customer_color(
-    store: &Store,
-    customer_id: i64,
-    color_code: Option<i64>,
-) -> Result<(), ApiError> {
-    if color_code
-        .is_some_and(|code| !(1..=9).contains(&code) && !(0x1000000..=0x1ffffff).contains(&code))
-    {
-        return Err(ApiError::validation(
-            "that color is not a valid Time tracker customer color",
-        ));
-    }
-    if !store
-        .time_customer_colors()?
-        .iter()
-        .any(|customer| customer.customer_id == customer_id)
-    {
-        return Err(ApiError::not_found("that Time tracker customer is unknown"));
-    }
-    store.set_time_customer_color_override(customer_id, color_code)?;
-    Ok(())
 }
 
 /// One Occurrence in detail, wherever it lies in time: for the popover
@@ -3163,11 +2765,6 @@ pub fn list_calendars(store: &Store) -> Result<Vec<CalendarView>, ApiError> {
         .into_iter()
         .map(|calendar| views::calendar_view(calendar, &context))
         .collect())
-}
-
-pub(crate) fn display_zone(name: &str) -> Result<TimeZone, ApiError> {
-    TimeZone::get(name)
-        .map_err(|_| ApiError::validation(format!("{name:?} is not a known time zone")))
 }
 
 fn find_change(store: &Store, change_id: i64) -> Result<Option<PendingChange>, ApiError> {

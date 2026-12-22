@@ -4,11 +4,12 @@
 //! tca's Rust core. It owns CalDAV, iCalendar, credentials and the local store (ADR 0001).
 
 pub mod account;
+pub mod api;
 pub mod attendees;
-pub mod clockodo;
 pub mod contract;
 mod dav;
 mod editing;
+mod http;
 pub mod ical;
 mod import;
 pub mod intent;

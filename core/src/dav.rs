@@ -5,7 +5,7 @@
 //! PROPFIND with redirects followed by hand, so every hop passes the same
 //! TLS rule as the URL typed in.
 
-use std::{fmt, time::Duration};
+use std::fmt;
 
 use reqwest::{
     Method, StatusCode,
@@ -19,16 +19,6 @@ use crate::account::checked_url;
 const DAV: &str = "DAV:";
 const CALDAV: &str = "urn:ietf:params:xml:ns:caldav";
 const MAX_REDIRECTS: usize = 5;
-
-/// An HTTP client for one server: strict TLS, no automatic redirects.
-pub(crate) fn client() -> Client {
-    Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build()
-        .expect("the TLS backend initialises")
-}
 
 pub(crate) struct Login<'a> {
     pub username: &'a str,
@@ -1097,6 +1087,7 @@ fn last_segment(href: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::client;
 
     /// Whether `raw` holds a complete request: the headers plus exactly the
     /// body they promise.

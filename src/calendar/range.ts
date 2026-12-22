@@ -5,8 +5,8 @@
 // module of its own, plain TS, so the week view only wires it to commands.
 
 import type { CalendarRangeQuery, CalendarRangeView, CalendarView } from '../contract'
-import { touchesDays } from './layout'
-import type { RangeSource } from './range-load'
+import { touchesDays } from './placement'
+import type { RangeSource } from '../shared/range-load'
 
 export const calendarRange = (deps: {
   listCalendars: () => Promise<CalendarView[]>

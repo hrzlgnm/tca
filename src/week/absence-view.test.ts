@@ -18,8 +18,8 @@ import {
   zoned,
   type FakeCore,
 } from '../testing/fake-core'
-import { absenceDateText, absenceSpanText } from './absence'
-import { columns, weekDays } from './layout'
+import { absenceDateText, absenceSpanText } from '../time-tracking/absence'
+import { columns, weekDays } from '../shared/layout'
 import WeekView from './WeekView.svelte'
 
 const calendars = [aCalendar({ id: 1, name: 'Work' })]

@@ -41,9 +41,9 @@
     wallMinutes,
     zonedInstant,
     type WallTime,
-  } from './layout'
-  import Popover from './Popover.svelte'
-  import TimeField from './TimeField.svelte'
+  } from '../shared/layout'
+  import Popover from '../shared/Popover.svelte'
+  import TimeField from '../shared/TimeField.svelte'
   import { spellcheck } from '../spell/spellcheck'
   import {
     allowedServices,

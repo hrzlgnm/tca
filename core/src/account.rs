@@ -191,7 +191,7 @@ impl AccountSetup {
         Self {
             keyring,
             app_id: app_id.to_owned(),
-            client: dav::client(),
+            client: crate::http::client(),
         }
     }
 

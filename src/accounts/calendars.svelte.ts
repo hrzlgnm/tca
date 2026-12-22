@@ -8,7 +8,7 @@
 // Calendar and its failure shows in that row.
 
 import { commands, type CalendarView } from '../contract'
-import { ALL_DAY_REMINDER_OFFSETS, TIMED_REMINDER_OFFSETS } from '../week/reminder-offsets'
+import { ALL_DAY_REMINDER_OFFSETS, TIMED_REMINDER_OFFSETS } from '../calendar/reminder-offsets'
 import { createPending } from './pending.svelte'
 
 /** A Read-only Calendar's own Reminders (#375), as the pickers hold them:

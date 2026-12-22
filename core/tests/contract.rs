@@ -9,13 +9,16 @@ use tca_core::{
     attendees::{AttendeeInput, AttendeesEdit},
     contract::{
         self, ApiError, CalendarRangeQuery, ErrorKind, EventFields, NewEvent, OccurrenceId, Scope,
-        TimeTrackingRangeQuery,
     },
     ical::{
         AttendeeRole, EventClass, Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceFrequency,
     },
     pending,
-    store::{CalendarId, NewAccount, Store, StoredTimeEntry, SubscriptionKind, Target},
+    store::{CalendarId, NewAccount, Store, SubscriptionKind, Target},
+    tracking::{
+        store::StoredTimeEntry,
+        views::{self, TimeTrackingRangeQuery},
+    },
 };
 
 const STANDUP_HREF: &str = "/dav/calendars/me/work/standup.ics";
@@ -1005,7 +1008,7 @@ fn each_range_read_answers_only_for_its_own_domain() {
     let query = week(f.cal, "Europe/Berlin");
     let calendar = json_of(contract::get_calendar_range(&f.store, &query).unwrap());
     let tracking = json_of(
-        contract::get_time_tracking_range(
+        views::get_time_tracking_range(
             &f.store,
             &TimeTrackingRangeQuery {
                 from_date: query.from_date,

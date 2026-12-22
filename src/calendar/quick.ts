@@ -6,7 +6,14 @@
 // Event. Pure, so it is tested without a DOM.
 
 import type { CalendarView } from '../contract'
-import { addDays, shiftWall, wallTime, weekday, type IsoDate, type WallTime } from './layout'
+import {
+  addDays,
+  shiftWall,
+  wallTime,
+  weekday,
+  type IsoDate,
+  type WallTime,
+} from '../shared/layout'
 
 export interface QuickDraft {
   title: string

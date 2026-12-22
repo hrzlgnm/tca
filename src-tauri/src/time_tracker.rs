@@ -13,16 +13,16 @@ use serde::Serialize;
 use tauri::{AppHandle, State, async_runtime::spawn_blocking};
 use tauri_specta::Event;
 use tca_core::{
-    clockodo::{Pickers, Refresh, TrackerError},
-    contract::{
-        self, AbsenceView, ApiError, ErrorKind, TimeCustomerColorView, TimeTrackingRangeQuery,
-        TimeTrackingRangeView,
-    },
+    api::{self, ApiError, ErrorKind},
     mutex::lock,
-    store::StoredTimeTracker,
     tracking::{
         self, AbsenceBooking, Booked, Booking, Choice, CustomerBookingPreference, EntryEdit,
         Suggestion,
+        clockodo::{Pickers, Refresh, TrackerError},
+        store::StoredTimeTracker,
+        views::{
+            self, AbsenceView, TimeCustomerColorView, TimeTrackingRangeQuery, TimeTrackingRangeView,
+        },
     },
 };
 
@@ -45,7 +45,7 @@ pub struct TimeTrackerStatus {
 
 impl From<StoredTimeTracker> for TimeTrackerStatus {
     fn from(tracker: StoredTimeTracker) -> Self {
-        let edit_lock = tca_core::store::effective_edit_lock_of(&tracker);
+        let edit_lock = tracking::store::effective_edit_lock_of(&tracker);
         Self {
             email: tracker.email,
             user_name: tracker.user_name,
@@ -178,7 +178,7 @@ pub async fn refresh_time_entries(
     // prefetch below is best effort and must not light the indicator.
     let sync = Arc::clone(sync.inner());
     let refreshed = blocking(&accounts, move |a| {
-        let window = contract::range_window(&from_date, &to_date, &display_zone)
+        let window = api::range_window(&from_date, &to_date, &display_zone)
             .map_err(|err| ApiError::validation(err.message))?;
         let store = a.store()?;
         let mut refreshed = {
@@ -242,7 +242,7 @@ pub async fn get_time_tracking_range(
     query: TimeTrackingRangeQuery,
 ) -> Result<TimeTrackingRangeView, ApiError> {
     tracking(&app, &accounts, move |a| {
-        contract::get_time_tracking_range(&lock(a.store()?), &query)
+        views::get_time_tracking_range(&lock(a.store()?), &query)
     })
     .await
 }
@@ -359,7 +359,7 @@ pub async fn get_time_customer_colors(
     accounts: Shared<'_>,
 ) -> Result<Vec<TimeCustomerColorView>, ApiError> {
     tracking(&app, &accounts, |a| {
-        contract::get_time_customer_colors(&lock(a.store()?))
+        views::get_time_customer_colors(&lock(a.store()?))
     })
     .await
 }
@@ -373,7 +373,7 @@ pub async fn set_time_customer_color(
     color_code: Option<i64>,
 ) -> Result<(), ApiError> {
     tracking(&app, &accounts, move |a| {
-        contract::set_time_customer_color(&lock(a.store()?), customer_id, color_code)
+        views::set_time_customer_color(&lock(a.store()?), customer_id, color_code)
     })
     .await?;
     let _ = TimeEntriesChangedEvent.emit(&app);

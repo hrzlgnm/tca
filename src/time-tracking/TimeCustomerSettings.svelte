@@ -11,16 +11,16 @@
     type CustomerBookingPreference,
     type Pickers,
     type TimeCustomerColorView,
-  } from './contract'
+  } from '../contract'
   import {
     customTimeCustomerColorCode,
     TIME_CUSTOMER_COLORS,
     timeCustomerColorHex,
     timeCustomerColorName,
-  } from './week/layout'
-  import ListPicker from './week/ListPicker.svelte'
-  import type { Choice } from './week/choice'
-  import Spinner from './Spinner.svelte'
+  } from './colors'
+  import ListPicker from '../shared/ListPicker.svelte'
+  import type { Choice } from '../shared/choice'
+  import Spinner from '../Spinner.svelte'
 
   interface CustomerRow extends CustomerBookingPreference {
     available: boolean

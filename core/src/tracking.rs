@@ -13,16 +13,21 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    clockodo::{
-        ABSENCE_TYPES, Connection, NewAbsence, NewEntry, Pickers, TimeTracker, TrackerError,
-        absence_blocks_work, absence_type_label, allows_sick_note, is_hour_based,
-    },
-    contract::{self, AbsenceView, ApiError, ErrorKind, TimeEntrySnapshot, TimeEntryView},
+    api::{ApiError, ErrorKind},
     mutex::lock,
-    store::{
-        Store, StoredAbsence, StoredCustomerBookingPreference, StoredMapping, StoredTimeEntry,
-    },
+    store::Store,
 };
+
+pub mod clockodo;
+pub mod store;
+pub mod views;
+
+use clockodo::{
+    ABSENCE_TYPES, Connection, NewAbsence, NewEntry, Pickers, TimeTracker, TrackerError,
+    absence_blocks_work, absence_type_label, allows_sick_note, is_hour_based,
+};
+use store::{StoredAbsence, StoredCustomerBookingPreference, StoredMapping, StoredTimeEntry};
+use views::{AbsenceView, TimeEntrySnapshot, TimeEntryView};
 
 /// What to book on: the ids a Tracking mapping stores.
 #[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,7 +359,7 @@ fn require_connection<'a>(
 fn connected<'a>(
     tracker: &'a TimeTracker,
     store: &Mutex<Store>,
-) -> Result<(crate::store::StoredTimeTracker, Connection<'a>), ApiError> {
+) -> Result<(store::StoredTimeTracker, Connection<'a>), ApiError> {
     let store = lock(store);
     let snapshot = store
         .time_tracker()?
@@ -368,7 +373,7 @@ fn connected<'a>(
 fn fresh_preference_pickers<'a>(
     tracker: &'a TimeTracker,
     store: &Mutex<Store>,
-) -> Result<(crate::store::StoredTimeTracker, Connection<'a>, Pickers), ApiError> {
+) -> Result<(store::StoredTimeTracker, Connection<'a>, Pickers), ApiError> {
     let (snapshot, connection) = connected(tracker, store)?;
     let pickers = tracker.fresh_pickers(store)?;
     Ok((snapshot, connection, pickers))
@@ -589,7 +594,7 @@ fn book_locked(
     }
     let color = lock(store).effective_time_customer_color(entry.customer_id)?;
     Ok(Booked {
-        entry: contract::time_entry_view(entry, i64::MIN..i64::MAX, color)?,
+        entry: views::time_entry_view(entry, i64::MIN..i64::MAX, color)?,
     })
 }
 
@@ -1007,7 +1012,7 @@ fn update_time_entry_locked(
     store.record_update(&entry)?;
     let color = store.effective_time_customer_color(entry.customer_id)?;
     Ok(Booked {
-        entry: contract::time_entry_view(entry, i64::MIN..i64::MAX, color)?,
+        entry: views::time_entry_view(entry, i64::MIN..i64::MAX, color)?,
     })
 }
 
@@ -1351,7 +1356,7 @@ fn book_absence_locked(
         .into_iter()
         .find(|one| one.id == made.id)
         .unwrap_or(made);
-    Ok(contract::absence_view(stored))
+    Ok(views::absence_view(stored))
 }
 
 /// `choice` with the names Clockodo lists for it now, or `staleMapping`

@@ -24,7 +24,7 @@ import {
   type FakeCore,
 } from '../testing/fake-core'
 import { forgetSpellModelAvailability } from '../spell/spellcheck'
-import { columns, weekDays } from './layout'
+import { columns, weekDays } from '../shared/layout'
 import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>

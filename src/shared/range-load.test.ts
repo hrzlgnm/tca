@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import type { CalendarView, TimeEntryView, TimeTrackingRangeView } from '../contract'
 import { createRangeLoader, type RangeLoad, type RangeSource } from './range-load'
-import { timeTrackingRange } from './time-tracking-range'
+import { timeTrackingRange } from '../time-tracking/range'
 
 /** A promise the test settles by hand. */
 function deferred<T>() {

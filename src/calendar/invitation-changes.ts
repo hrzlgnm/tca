@@ -4,7 +4,7 @@
 // An organizer's change to an Invitation, in words (issue #567).
 
 import type { InvitationChange, Moment, TimeSpan } from '../contract'
-import { addDays, wallAt } from './layout'
+import { addDays, wallAt } from '../shared/layout'
 
 const dayText = (day: string) =>
   new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', {

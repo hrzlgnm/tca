@@ -10,9 +10,10 @@
 use jiff::{Timestamp, tz::TimeZone};
 
 use crate::{
+    api::display_zone,
     contract::{
         ApiError, ErrorKind, ImportPreview, ImportPreviewEvent, ImportReport, ImportSkipped,
-        ImportedEvent, display_zone, free_href_in, fresh_name, pending_error, writable,
+        ImportedEvent, free_href_in, fresh_name, pending_error, writable,
     },
     ical::When,
     pending,

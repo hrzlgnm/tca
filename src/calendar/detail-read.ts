@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { createSubscribers } from './subscribers'
+import { createSubscribers } from '../shared/subscribers'
 import type { OccurrenceDetail, OccurrenceId } from '../contract'
 
 /** Why the newest detail read failed, and whether it was the read an open
