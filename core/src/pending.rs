@@ -215,12 +215,28 @@ pub fn queue_retitle(
     Ok(store.queue_change(target, kind, &payload)?)
 }
 
+/// Ties an attendee change to the Event `target` holds now, so a replay never
+/// invites anybody to a different one at the same href.
+fn tied_to_event(
+    store: &Store,
+    target: &Target,
+    mut changes: crate::ical::Changes,
+) -> Result<crate::ical::Changes, PendingError> {
+    if !changes.attendees.is_empty()
+        && let Some(row) = store.server_copy(target.calendar, &target.href)?
+    {
+        changes.event_uid = Some(EventResource::parse(&row.raw)?.uid().to_owned());
+    }
+    Ok(changes)
+}
+
 /// Queues the user's edit of an Event's own fields.
 pub fn queue_edit(
     store: &Store,
     target: &Target,
     changes: crate::ical::Changes,
 ) -> Result<ChangeId, PendingError> {
+    let changes = tied_to_event(store, target, changes)?;
     let intent = Intent::Edit(crate::ical::Edit::Update(changes));
     let (kind, payload) = intent.to_stored();
     Ok(store.queue_change(target, kind, &payload)?)
@@ -236,7 +252,7 @@ pub fn queue_override(
 ) -> Result<ChangeId, PendingError> {
     let intent = Intent::Edit(crate::ical::Edit::Occurrence {
         recurrence_id: recurrence_id.into(),
-        changes,
+        changes: tied_to_event(store, target, changes)?,
     });
     let (kind, payload) = intent.to_stored();
     Ok(store.queue_change(target, kind, &payload)?)
@@ -410,7 +426,9 @@ pub fn queue_split(
         uid: uid.into(),
         href: tail_href.into(),
         phase: crate::intent::SplitPhase::None,
-        changes,
+        changes: changes
+            .map(|changes| tied_to_event(store, target, changes))
+            .transpose()?,
     };
     let (kind, payload) = intent.to_stored();
     Ok(store.queue_local_row(target.calendar, tail_href, &tail, target, kind, &payload)?)

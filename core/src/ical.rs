@@ -575,9 +575,19 @@ pub struct Changes {
     pub organizer: Option<String>,
     /// Attendee edits, applied in order; empty leaves the list as written.
     pub attendees: Vec<AttendeeChange>,
+    /// The UID of the Event whose attendees change, recorded when the edit is
+    /// queued: they must never be invited to another one at the same href.
+    pub event_uid: Option<String>,
 }
 
 impl Changes {
+    /// Whether this invites somebody.
+    fn invites(&self) -> bool {
+        self.attendees
+            .iter()
+            .any(|change| matches!(change, AttendeeChange::Add { .. }))
+    }
+
     /// Whether attendees get to see any of it: a change of only the user's
     /// own Reminders or Categories is no update of the meeting.
     fn updates_meeting(&self) -> bool {
@@ -585,6 +595,7 @@ impl Changes {
             categories: self.categories.clone(),
             reminders: self.reminders.clone(),
             all_day: self.all_day,
+            event_uid: self.event_uid.clone(),
             ..Self::default()
         };
         *self != own
@@ -3844,6 +3855,23 @@ impl EventResource {
                 .organizers()
                 .iter()
                 .any(|organizer| !organizer.is_me(me))
+    }
+
+    /// Whether `changes` would invite somebody to an Event that names
+    /// another organizer, even one that has no attendees yet.
+    pub(crate) fn invites_for_another(&self, changes: Option<&Changes>, me: &[String]) -> bool {
+        changes.is_some_and(Changes::invites)
+            && self
+                .organizers()
+                .iter()
+                .any(|organizer| !organizer.is_me(me))
+    }
+
+    /// Whether `changes` name another Event than this one.
+    pub(crate) fn replaced_for(&self, changes: Option<&Changes>) -> bool {
+        changes
+            .and_then(|changes| changes.event_uid.as_deref())
+            .is_some_and(|uid| uid != self.uid())
     }
 
     /// Whether the Event is a meeting the user, known by `me`, organizes.

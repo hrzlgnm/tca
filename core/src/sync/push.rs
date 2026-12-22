@@ -438,9 +438,11 @@ impl Sync {
                 &fresh.raw,
                 None,
             )?;
+            let me = me_in(store, calendar)?;
             if !intent.is_reply()
                 && !intent.only_reminders()
-                && event.organized_by_another(&me_in(store, calendar)?)
+                && (event.organized_by_another(&me)
+                    || event.invites_for_another(intent.changes(), &me))
             {
                 return Ok(Outcome::at(
                     OutcomeKind::Conflict(pending::READ_ONLY.into()),
@@ -1602,13 +1604,21 @@ impl Sync {
             // A head that became another organizer's is not the user's to
             // truncate. One already truncated and confirmed is left alone:
             // only the saved tail, the user's own Series, is still to land.
-            let theirs = event.organized_by_another(&me_in(store, calendar)?);
+            let me = me_in(store, calendar)?;
+            let refusal = if event.replaced_for(split_changes.as_ref()) {
+                Some(pending::EVENT_GONE)
+            } else if event.organized_by_another(&me)
+                || event.invites_for_another(split_changes.as_ref(), &me)
+            {
+                Some(pending::READ_ONLY)
+            } else {
+                None
+            };
             let tail = event.split_tail(at, uid);
-            if theirs && (phase != SplitPhase::Confirmed || tail.is_ok()) {
-                return Ok(Outcome::at(
-                    OutcomeKind::Conflict(pending::READ_ONLY.into()),
-                    revision,
-                ));
+            if let Some(reason) = refusal
+                && (phase != SplitPhase::Confirmed || tail.is_ok())
+            {
+                return Ok(Outcome::at(OutcomeKind::Conflict(reason.into()), revision));
             }
             // Compose the tail from this fresh copy before truncating: once
             // the truncate lands, the cut Occurrence is gone to compose from.

@@ -15,7 +15,7 @@ use crate::{
         Write, card_scope, changes_of, display_zone, editable, find_event, free_href_in,
         fresh_name, pending_error, whole, writable,
     },
-    ical::{AttendeeChange, Changes, Edit, EditError, EventResource, Kind, RecurrenceChange, When},
+    ical::{Changes, Edit, EditError, EventResource, Kind, RecurrenceChange, When},
     pending,
     store::{CalendarId, LocalEvent, Store},
     views,
@@ -179,11 +179,6 @@ fn plan(
         });
     }
     if let Some(edit) = &fields.attendees {
-        let written = id
-            .recurrence_id
-            .as_deref()
-            .and_then(|identity| local.event.written_recurrence_id(identity))
-            .unwrap_or_default();
         // One resource has one organizer: a component that names none takes
         // the one the others name, and another's name there refuses the
         // Invitation.
@@ -193,13 +188,6 @@ fn plan(
             .find(|one| !one.is_me(me))
             .or(organizers.first());
         (changes.organizer, changes.attendees) = attendees::edits(edit, named, me)?;
-        let adds = |change: &AttendeeChange| matches!(change, AttendeeChange::Add { .. });
-        if local.event.people(&written).organizer.is_none()
-            && changes.attendees.iter().any(adds)
-            && let Some(named) = named
-        {
-            changes.organizer = Some(named.address.clone());
-        }
     }
     if !moving && changes == Changes::default() {
         return Err(ApiError::validation("the edit changes nothing"));

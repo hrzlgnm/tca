@@ -5463,6 +5463,136 @@ fn an_organizers_attendee_change_stores_what_the_scheduling_server_made_of_it() 
     );
 }
 
+/// What the server holds by the time an attendee change is sent decides
+/// whether it may still go out.
+#[test]
+fn an_attendee_change_never_reaches_another_event_or_organizer() {
+    let replaced = hosted().replace("UID:invite@tca", "UID:other@tca");
+    // Nobody is invited there yet, so it isn't a meeting of theirs.
+    let theirs: String = INVITATION
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("ATTENDEE"))
+        .collect();
+    for (served, reason) in [
+        (replaced, pending::EVENT_GONE),
+        (theirs, pending::READ_ONLY),
+    ] {
+        let meeting = Meeting::new(
+            &hosted(),
+            vec![answer(
+                "GET",
+                "/cal/a.ics",
+                "200 OK",
+                &served,
+                Some("\"2\""),
+            )],
+        );
+        pending::queue_edit(
+            &lock(&meeting.store),
+            &meeting.target(),
+            Changes {
+                attendees: vec![guest("new@example.org")],
+                ..Changes::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(meeting.push().conflicts, 1, "{reason}");
+        meeting.requests();
+        assert_eq!(meeting.only_state(), ChangeState::Conflict(reason.into()));
+    }
+}
+
+#[test]
+fn a_split_that_invites_never_truncates_another_event_or_organizer() {
+    let series = hosted().replace("SUMMARY:", "RRULE:FREQ=DAILY;COUNT=5\r\nSUMMARY:");
+    let replaced = series.replace("UID:invite@tca", "UID:other@tca");
+    let theirs: String = series
+        .replace(
+            "ORGANIZER:mailto:me@example.com",
+            "ORGANIZER:mailto:boss@example.org",
+        )
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("ATTENDEE"))
+        .collect();
+    for (served, reason) in [
+        (replaced, pending::EVENT_GONE),
+        (theirs, pending::READ_ONLY),
+    ] {
+        let meeting = Meeting::new(
+            &series,
+            vec![answer(
+                "GET",
+                "/cal/a.ics",
+                "200 OK",
+                &served,
+                Some("\"2\""),
+            )],
+        );
+        pending::queue_split(
+            &mut lock(&meeting.store),
+            &meeting.target(),
+            "20261216T090000Z",
+            "tail@tca",
+            "/cal/tail.ics",
+            Some(Changes {
+                attendees: vec![guest("new@example.org")],
+                ..Changes::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(meeting.push().conflicts, 1, "{reason}");
+        meeting.requests();
+        assert_eq!(meeting.only_state(), ChangeState::Conflict(reason.into()));
+    }
+}
+
+#[test]
+fn an_invitation_names_its_organizer_even_if_the_server_lost_it() {
+    let bare: String = hosted()
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("ATTENDEE") && !line.starts_with("ORGANIZER"))
+        .collect();
+    let meeting = Meeting::new(
+        &hosted(),
+        vec![
+            answer("GET", "/cal/a.ics", "200 OK", &bare, Some("\"2\"")),
+            answer("PUT", "/cal/a.ics", "204 No Content", "", Some("\"3\"")),
+            answer("GET", "/cal/a.ics", "200 OK", &hosted(), Some("\"3\"")),
+        ],
+    );
+    let known = tca_core::attendees::AttendeeInput {
+        address: "guest@example.org".into(),
+        name: None,
+        role: tca_core::ical::AttendeeRole::Required,
+    };
+    let new = tca_core::attendees::AttendeeInput {
+        address: "new@example.org".into(),
+        ..known.clone()
+    };
+    contract::update_event(
+        &mut lock(&meeting.store),
+        &contract::OccurrenceId {
+            calendar_id: meeting.cal.raw(),
+            uid: "invite@tca".into(),
+            recurrence_id: None,
+        },
+        &contract::EventFields {
+            attendees: Some(tca_core::attendees::AttendeesEdit {
+                before: vec![known.clone()],
+                after: vec![known, new],
+            }),
+            ..contract::EventFields::default()
+        },
+        contract::Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    assert_eq!(meeting.push().conflicts, 0);
+    let put = meeting.requests()[1].replace("\r\n ", "");
+    assert!(put.contains("mailto:new@example.org"), "{put}");
+    assert!(put.contains("ORGANIZER:mailto:me@example.com"), "{put}");
+}
+
 #[test]
 fn a_reply_survives_the_organizers_update_and_writes_only_its_answer() {
     let updated = INVITATION.replace("SUMMARY:", "SEQUENCE:7\r\nLOCATION:Moved here\r\nSUMMARY:");

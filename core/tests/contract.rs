@@ -7422,8 +7422,10 @@ fn an_attendee_list_queues_only_what_the_user_changed() {
             {"change": "add", "address": "two@example.org", "name": null, "role": "required"},
         ])
     );
-    // The Event has its organizer already.
-    assert_eq!(queued[0].intent.get("organizer"), None);
+    // Sent only for this Event, and with its organizer, whatever the server
+    // holds by then.
+    assert_eq!(queued[0].intent["organizer"], "mailto:me@example.org");
+    assert_eq!(queued[0].intent["event_uid"], hosted.uid.as_str());
 }
 
 #[test]

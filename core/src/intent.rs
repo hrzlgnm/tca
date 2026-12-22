@@ -352,6 +352,15 @@ impl Intent {
         matches!(self, Self::Edit(Edit::SetPartstat { .. }))
     }
 
+    /// The field changes of an edit or a Split.
+    pub(crate) fn changes(&self) -> Option<&Changes> {
+        match self {
+            Self::Edit(Edit::Update(changes) | Edit::Occurrence { changes, .. }) => Some(changes),
+            Self::Split { changes, .. } => changes.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Whether this changes the Reminders and nothing else.
     pub(crate) fn only_reminders(&self) -> bool {
         matches!(
@@ -383,6 +392,9 @@ impl Intent {
                     return Err(ReplayError::Replaced);
                 }
                 event.try_apply(edit).map_err(ReplayError::Edit)
+            }
+            Self::Edit(_) | Self::Split { .. } if event.replaced_for(self.changes()) => {
+                Err(ReplayError::Replaced)
             }
             Self::Edit(edit) => event.try_apply(edit).map_err(ReplayError::Edit),
             Self::Exclude { recurrence_id } => event
@@ -469,6 +481,10 @@ fn changes_in(intent: &Value) -> Option<Changes> {
             Some(attendees) => serde_json::from_value(attendees.clone()).ok()?,
             None => vec![],
         },
+        event_uid: intent
+            .get("event_uid")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     })
 }
 
@@ -530,6 +546,9 @@ fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
         if !changes.attendees.is_empty() {
             payload["attendees"] = json!(changes.attendees);
             version = 7;
+        }
+        if let Some(uid) = &changes.event_uid {
+            payload["event_uid"] = json!(uid);
         }
     }
     payload["v"] = json!(version);

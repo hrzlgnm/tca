@@ -2441,6 +2441,7 @@ pub(crate) fn changes_of(
         recurrence: fields.recurrence.clone(),
         organizer: None,
         attendees: vec![],
+        event_uid: None,
     })
 }
 

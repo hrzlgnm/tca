@@ -112,7 +112,9 @@ pub(crate) fn edits(
     }
     let organizer = match organizer {
         _ if !adds => None,
-        Some(organizer) if organizer.is_me(me) => None,
+        // Named even where the Event has it: the server's copy may have lost
+        // it by the time this is sent.
+        Some(organizer) if organizer.is_me(me) => Some(organizer.address.clone()),
         Some(_) => {
             return Err(ApiError::new(
                 ErrorKind::ReadOnly,
