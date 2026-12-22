@@ -4971,6 +4971,15 @@ test('a moved Invitation is marked, tells old and new, and is settled by “Got 
   expect(popover.contains(document.activeElement)).toBe(true)
 })
 
+test('a marked card tells the changed time or place beside what is unsettled', async () => {
+  serve([standup({ isInvitation: true, readOnly: true, changed: true, conflict: true })])
+  render(WeekView, { zone: 'UTC' })
+  const card = await screen.findByRole('article', { name: /Standup/ })
+  expect(card.title).toBe(
+    'Not synced: a Conflict waits for you. The organizer changed its time or place',
+  )
+})
+
 test('an open popover follows an Invitation that is cancelled meanwhile', async () => {
   const invite = standup({ isInvitation: true, readOnly: true })
   const week = [invite]

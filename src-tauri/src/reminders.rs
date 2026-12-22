@@ -65,6 +65,10 @@ impl ReminderRuntime {
         lock(&self.invitations).get(&id).cloned()
     }
 
+    fn forget_invitation(&self, id: i32) {
+        lock(&self.invitations).remove(&id);
+    }
+
     /// The startup screen's wait: set once the initial catch-up plan has
     /// returned, whatever it did (a missing store, a swallowed error), and
     /// never reset, so the 15-second loop announces nothing again.
@@ -274,6 +278,7 @@ pub fn show_invitation_changes(app: &tauri::AppHandle, store: &Mutex<Store>) {
             .body(notice.body)
             .show();
         if let Err(err) = shown {
+            runtime.forget_invitation(id);
             eprintln!("tca: could not show a changed Invitation: {err}");
         }
     }

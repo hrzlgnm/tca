@@ -1192,7 +1192,7 @@
   /** Why a read-only Occurrence can't change. */
   const readOnlyReason = (occurrence: OccurrenceView) =>
     whyReadOnly(occurrence, calendarGone(occurrence))
-  /** What is unsettled about an Occurrence, for its card's mark. */
+  /** What has not reached the server as it should. */
   const unsettled = (occurrence: OccurrenceView) =>
     occurrence.conflict
       ? 'Not synced: a Conflict waits for you'
@@ -1202,9 +1202,12 @@
           ? occurrence.isInvitation
             ? 'Your Reply could not be delivered'
             : 'An Invitation could not be delivered'
-          : occurrence.changed
-            ? 'The organizer changed its time or place'
-            : undefined
+          : undefined
+  /** What a card's mark stands for, as its tooltip. */
+  const markTitle = (occurrence: OccurrenceView) =>
+    [unsettled(occurrence), occurrence.changed && 'The organizer changed its time or place']
+      .filter(Boolean)
+      .join('. ') || undefined
   /** The same for the end of the card's accessible name, unless the change
    * is merely on its way. */
   const unsettledLabel = (occurrence: OccurrenceView) => {
@@ -4223,7 +4226,7 @@
                 (bar.occurrence.deliveryFailed && !bar.occurrence.pending),
             },
           ]}
-          title={unsettled(bar.occurrence)}
+          title={markTitle(bar.occurrence)}
           data-key={key(bar.occurrence)}
           aria-label="{bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter
             ? ' ›'
@@ -4342,7 +4345,7 @@
                     : ''}{card.occurrence.cancelled ? ', cancelled' : ''}{isTracked(card.occurrence)
                     ? ', tracked'
                     : ''}{unsettledLabel(card.occurrence)}"
-                  title={unsettled(card.occurrence)}
+                  title={markTitle(card.occurrence)}
                   style="top:{card.start * HOUR + 1}px; height:{Math.max(
                     card.end - card.start,
                     MIN_CARD_HOURS,
@@ -5478,6 +5481,7 @@
     background: var(--muted);
   }
   /* Keeps the title and its continuation mark clear of the dot. */
+  .ev.changed,
   .ad.changed,
   .ad.pending,
   .ad.conflict {
