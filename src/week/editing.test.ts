@@ -4593,6 +4593,9 @@ test('the organizer sees every answer and delivery, and can retry a failed one',
       ['retry_invitation', { id: hosted.id, address: 'bob@example.com', displayZone: 'UTC' }],
     ]),
   )
+  expect(document.activeElement).toBe(
+    within(popover).getByRole('textbox', { name: 'Add attendee' }),
+  )
 })
 
 test('the organizer adds and removes attendees by keyboard, keeping the others', async () => {

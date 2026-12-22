@@ -1197,7 +1197,7 @@
           {#each detail.attendees as attendee (attendee.email)}
             <li>
               {attendee.name ?? attendee.email}{attendee.isMe ? ' (you)' : ''}
-              <span class="muted">{PARTSTAT_LABEL[attendee.partstat]}</span>
+              <span class="answer">{PARTSTAT_LABEL[attendee.partstat]}</span>
             </li>
           {/each}
         </ul>
@@ -1595,7 +1595,11 @@
                       type="button"
                       class="pill"
                       aria-label="Send the Invitation to {attendee.address} again"
-                      onclick={() => onresend(state.email)}
+                      onclick={() => {
+                        onresend(state.email)
+                        // The button goes with the failure: keep the focus.
+                        attendeeInputElement?.focus()
+                      }}
                     >
                       Retry
                     </button>
@@ -1876,7 +1880,7 @@
     padding: 2px 7px;
     font-size: 12px;
   }
-  .chip .answer {
+  .answer {
     color: var(--fg);
   }
   /* Known Categories offered under the input, in the chips' own language;
