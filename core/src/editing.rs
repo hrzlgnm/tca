@@ -9,7 +9,7 @@
 use jiff::{Timestamp, tz::TimeZone};
 
 use crate::{
-    attendees,
+    attendees::{self, AttendeesEdit},
     contract::{
         ApiError, EventFields, MutationResult, OccurrenceId, OccurrenceView, Scope, TimeEdit,
         Write, card_scope, changes_of, display_zone, editable, find_event, free_href_in,
@@ -47,6 +47,17 @@ pub fn update(
             Write::Fields
         },
     )?;
+    // The server sees a move as a cancellation and a new Event, and would
+    // tell the attendees so (ADR 0024).
+    let invites = |edit: &AttendeesEdit| !edit.after.is_empty();
+    if moving_to.is_some()
+        && (local.event.organizer_with_attendees()
+            || fields.attendees.as_ref().is_some_and(invites))
+    {
+        return Err(ApiError::validation(
+            "a Meeting can't move to another Calendar: its attendees would be told it is cancelled",
+        ));
+    }
     // A Calendar move is whole-Event: its scope is never narrowed.
     let scope = if moving_to.is_none() {
         card_scope(&local, id, scope, context.is_invitation(&local))

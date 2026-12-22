@@ -5608,131 +5608,6 @@ fn a_refused_new_meeting_stays_and_can_be_discarded() {
     );
 }
 
-fn queue_meeting_move(
-    store: &Mutex<Store>,
-    source: &Target,
-    to: CalendarId,
-    href: &str,
-    title: Option<&str>,
-) {
-    let changes = title.map(|title| Changes {
-        summary: Some(title.into()),
-        ..Changes::default()
-    });
-    pending::queue_move(
-        &mut lock(store),
-        source,
-        to,
-        href,
-        hosted().as_bytes(),
-        hosted().as_bytes(),
-        changes,
-    )
-    .unwrap();
-}
-
-#[test]
-fn a_meeting_moves_whole_on_a_real_server() {
-    for title in [None, Some("Moved")] {
-        let (_dir, store) = rig();
-        let id = account(&store);
-        let source = scratch(&store, id, "replay", "meeting-source");
-        let target_cal = scratch(&store, id, "replay", "meeting-target");
-        let href = seeded(&store, id, &source.href, "a.ics", hosted().as_bytes());
-        // The sync that seeds it reads the rig's own addresses.
-        lock(&store)
-            .set_account_user_addresses(id, &["mailto:me@example.com".into()])
-            .unwrap();
-        let target_href = format!("{}a.ics", target_cal.href);
-        queue_meeting_move(
-            &store,
-            &target(source.cal, &href),
-            target_cal.cal,
-            &target_href,
-            title,
-        );
-        let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
-        assert_eq!(
-            (report.pushed, report.conflicts),
-            (1, 0),
-            "{:?}",
-            lock(&store).pending_changes().unwrap()
-        );
-        assert!(rig_get(&format!("{}{href}", rig_url())).is_none());
-        let on_server = rig_get(&format!("{}{target_href}", rig_url())).unwrap();
-        assert!(on_server.contains("guest@example.org"), "{on_server}");
-        if let Some(title) = title {
-            assert!(on_server.contains(title), "{on_server}");
-        }
-        assert!(lock(&store).pending_changes().unwrap().is_empty());
-    }
-}
-
-#[test]
-fn moving_a_meeting_never_deletes_it_in_front_of_its_attendees() {
-    let rewritten = hosted().replace("SUMMARY:", "X-SERVER:1\r\nSUMMARY:");
-    for answer_lost in [false, true] {
-        let mut script = vec![
-            answer("GET", "/cal/a.ics", "200 OK", &hosted(), Some("\"1\"")),
-            answer(
-                "MOVE",
-                "/cal/a.ics",
-                if answer_lost {
-                    "502 Bad Gateway"
-                } else {
-                    "201 Created"
-                },
-                "",
-                None,
-            ),
-        ];
-        if answer_lost {
-            // The MOVE landed all the same: the retry finds it there.
-            script.extend([
-                answer("GET", "/other/a.ics", "200 OK", &rewritten, Some("\"9\"")),
-                answer("GET", "/cal/a.ics", "404 Not Found", "", None),
-            ]);
-        }
-        script.extend([
-            answer("GET", "/other/a.ics", "200 OK", &rewritten, Some("\"9\"")),
-            answer("GET", "/cal/a.ics", "404 Not Found", "", None),
-        ]);
-        let meeting = Meeting::new(&hosted(), script);
-        let other = lock(&meeting.store)
-            .add_calendar(meeting.creds.account, "/other/", "Other")
-            .unwrap();
-        queue_meeting_move(
-            &meeting.store,
-            &meeting.target(),
-            other,
-            "/other/a.ics",
-            None,
-        );
-        let mut report = meeting.push();
-        if answer_lost {
-            assert_eq!((report.pushed, report.conflicts), (0, 0), "{report:?}");
-            let later = now()
-                .checked_add(jiff::SignedDuration::from_hours(1))
-                .unwrap();
-            report = Sync::new()
-                .push_pending(&meeting.store, &meeting.creds, later)
-                .unwrap();
-        }
-        assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
-        let seen = meeting.requests();
-        let sent = seen[1].to_lowercase();
-        assert!(sent.contains("/other/a.ics\r\n"), "{sent}");
-        assert!(sent.contains("overwrite: f") && sent.contains("if-match: \"1\""));
-        assert!(lock(&meeting.store).pending_changes().unwrap().is_empty());
-        assert!(
-            lock(&meeting.store)
-                .local_event(other, "invite@tca")
-                .unwrap()
-                .is_some()
-        );
-    }
-}
-
 #[test]
 fn a_refused_cancel_or_last_uninvite_reverts_nothing_else() {
     for cancels in [true, false] {
@@ -5772,56 +5647,39 @@ fn a_refused_cancel_or_last_uninvite_reverts_nothing_else() {
 }
 
 #[test]
-fn a_meeting_that_cannot_move_stays_discardable() {
-    let get = |etag| answer("GET", "/cal/a.ics", "200 OK", &hosted(), etag);
-    let moved = |status| answer("MOVE", "/cal/a.ics", status, "", None);
-    let there = |status, body: &str| answer("GET", "/other/a.ics", status, body, None);
-    let conflict = |reason: &str| ChangeState::Conflict(reason.into());
-    for (script, state) in [
-        // No validator: nothing is sent.
-        (vec![get(None)], ChangeState::Pending),
-        // The source changed under the MOVE.
-        (
-            vec![
-                get(Some("\"1\"")),
-                moved("412 Precondition Failed"),
-                there("404 Not Found", ""),
-            ],
-            ChangeState::Pending,
-        ),
-        // The destination is taken.
-        (
-            vec![
-                get(Some("\"1\"")),
-                moved("412 Precondition Failed"),
-                there("200 OK", FAKE_EVENT),
-            ],
-            conflict(pending::MOVE_TARGET_TAKEN),
-        ),
-        (
-            vec![get(Some("\"1\"")), moved("403 Forbidden")],
-            conflict(pending::SCHEDULING_REFUSED),
-        ),
+fn a_move_of_an_event_that_became_a_meeting_is_a_discardable_conflict() {
+    let theirs = INVITATION.replace("invite@tca", "a@tca");
+    let mine = hosted().replace("invite@tca", "a@tca");
+    for (fresh, reason) in [
+        (mine, pending::MEETING_CANNOT_MOVE),
+        (theirs, pending::READ_ONLY),
     ] {
-        let meeting = Meeting::new(&hosted(), script);
+        // Nothing may be written: the script ends with the read.
+        let meeting = Meeting::new(
+            FAKE_EVENT,
+            vec![answer("GET", "/cal/a.ics", "200 OK", &fresh, Some("\"2\""))],
+        );
         let other = lock(&meeting.store)
             .add_calendar(meeting.creds.account, "/other/", "Other")
             .unwrap();
-        queue_meeting_move(
-            &meeting.store,
+        pending::queue_move(
+            &mut lock(&meeting.store),
             &meeting.target(),
             other,
             "/other/a.ics",
+            FAKE_EVENT.as_bytes(),
+            FAKE_EVENT.as_bytes(),
             None,
-        );
-        meeting.push();
+        )
+        .unwrap();
+        assert_eq!(meeting.push().conflicts, 1);
         meeting.requests();
-        assert_eq!(meeting.only_state(), state);
+        assert_eq!(meeting.only_state(), ChangeState::Conflict(reason.into()));
         let change = lock(&meeting.store).pending_changes().unwrap()[0].id;
         pending::discard_change(&mut lock(&meeting.store), change).unwrap();
         assert!(
             lock(&meeting.store)
-                .local_event(meeting.cal, "invite@tca")
+                .local_event(meeting.cal, "a@tca")
                 .unwrap()
                 .is_some()
         );

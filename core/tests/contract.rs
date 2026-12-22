@@ -7656,3 +7656,29 @@ fn inviting_to_one_occurrence_keeps_one_organizer_for_the_series() {
         pending::discard_change(&mut f.store, change.id).unwrap();
     }
 }
+
+#[test]
+fn a_meeting_stays_in_its_calendar() {
+    let mut f = fixture();
+    let hosted = add_meeting(&mut f, "me@example.org", "one@example.org");
+    let standup = id(f.cal, "standup@tca", None);
+    let other = f
+        .store
+        .add_calendar(f.account, "/dav/calendars/me/other/", "Other")
+        .unwrap();
+    let moved = |attendees: Option<AttendeesEdit>| EventFields {
+        calendar_id: Some(other.raw()),
+        attendees,
+        ..EventFields::default()
+    };
+    let invites = inviting(vec![invited("one@example.org")]).attendees;
+    for (event, fields) in [(&hosted, moved(None)), (&standup, moved(invites))] {
+        let err =
+            contract::update_event(&mut f.store, event, &fields, Scope::All, "UTC").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation);
+        assert!(err.message.contains("can't move"), "{}", err.message);
+    }
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+    // Without attendees it moves as before.
+    contract::update_event(&mut f.store, &standup, &moved(None), Scope::All, "UTC").unwrap();
+}

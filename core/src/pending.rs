@@ -37,6 +37,9 @@ pub const REPLY_NOT_STORED: &str = "reply-not-stored";
 /// The server refused this Reply (403, RFC 6638 §3.2.4.4): the Reply fails,
 /// but the Calendar's other changes are not reverted.
 pub const REPLY_REFUSED: &str = "reply-refused";
+/// The Event a Move takes along has become a Meeting on the server: moving
+/// it would cancel it for its attendees.
+pub const MEETING_CANNOT_MOVE: &str = "meeting-cannot-move";
 /// The server refused a change to a meeting the user organizes (403): the
 /// change is kept for the user to settle, and the Calendar's other changes
 /// are not reverted.

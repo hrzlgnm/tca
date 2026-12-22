@@ -838,9 +838,6 @@ impl Sync {
             // after the read: an unreadable source (401, outage) must
             // not trap the move in Attempted.
             let me = me_in(store, calendar)?;
-            // A meeting's source copy, which is relocated instead of being
-            // created anew and deleted.
-            let mut meeting = None;
             let put_raw = match self.read_resource(creds, &source_url) {
                 Ok(Some(fresh)) => {
                     copied_etag = fresh.etag.clone();
@@ -858,22 +855,24 @@ impl Sync {
                                 revision,
                             ));
                         }
-                        Ok(fresh_event) if fresh_event.organized_by_another(&me) => {
-                            // The Event became another organizer's on
-                            // the server after queueing: like an ordinary
-                            // edit replay, leave it untouched.
+                        Ok(fresh_event) if fresh_event.organizer_with_attendees() => {
+                            // The Event became a Meeting on the server
+                            // after queueing. Another organizer's is not
+                            // the user's to change, and one of their own
+                            // can't move (ADR 0024): leave it untouched.
+                            let reason = if fresh_event.organized_by_another(&me) {
+                                pending::READ_ONLY
+                            } else {
+                                pending::MEETING_CANNOT_MOVE
+                            };
                             if phase == SplitPhase::Attempted
                                 && let Some(rev) = release(store, revision)?
                             {
                                 revision = rev;
                             }
-                            return Ok(Outcome::at(
-                                OutcomeKind::Conflict(pending::READ_ONLY.into()),
-                                revision,
-                            ));
+                            return Ok(Outcome::at(OutcomeKind::Conflict(reason.into()), revision));
                         }
                         Ok(mut fresh_event) => {
-                            let relocates = fresh_event.organizer_with_attendees();
                             if let Some(changes) = move_changes
                                 && fresh_event
                                     .try_apply(&crate::ical::Edit::Update(changes.clone()))
@@ -895,11 +894,7 @@ impl Sync {
                                     revision,
                                 ));
                             }
-                            let moved = fresh_event.to_bytes();
-                            if relocates {
-                                meeting = Some(fresh);
-                            }
-                            moved
+                            fresh_event.to_bytes()
                         }
                         Err(_) => {
                             if phase == SplitPhase::Attempted
@@ -915,17 +910,9 @@ impl Sync {
                     }
                 }
                 Ok(None) => match &row {
-                    // An attempted meeting's source is gone because its
-                    // MOVE landed: the destination tells.
-                    Some(row)
-                        if phase != SplitPhase::Attempted
-                            || !EventResource::parse(&row.raw)
-                                .is_ok_and(|event| event.organizer_with_attendees()) =>
-                    {
-                        row.raw.clone()
-                    }
-                    _ => {
-                        // No usable preview and no live source. A
+                    Some(row) => row.raw.clone(),
+                    None => {
+                        // No cached preview and no live source. A
                         // destination write whose response was lost may
                         // still have landed: check before releasing the
                         // claim, or a discard could orphan that copy.
@@ -934,13 +921,6 @@ impl Sync {
                                 if EventResource::parse(&stored.raw)
                                     .is_ok_and(|event| event.uid() == uid.as_str()) =>
                             {
-                                lock(store).record_server_copy_keeping_delete(
-                                    target_calendar.id,
-                                    target_href,
-                                    stored.etag.as_deref(),
-                                    &stored.raw,
-                                    None,
-                                )?;
                                 match persist(store, revision, SplitPhase::Confirmed, base_etag)? {
                                     Some(rev) => revision = rev,
                                     None => {
@@ -974,22 +954,8 @@ impl Sync {
                 }
             }
             let confirmed_etag = copied_etag.clone().or_else(|| base_etag.clone());
-            // Nothing was sent for a meeting that can't be relocated safely,
-            // so the claim goes and the Move can still be discarded.
-            if meeting.as_ref().is_some_and(|source| source.etag.is_none()) {
-                return Ok(match release(store, revision)? {
-                    Some(rev) => Outcome::at(OutcomeKind::NoValidator, rev),
-                    None => Outcome::at(OutcomeKind::Discarded, revision),
-                });
-            }
             wrote.set(true);
-            let written = match &meeting {
-                Some(source) => {
-                    self.relocate_meeting(creds, &source_url, source, &target_url, &put_raw)
-                }
-                None => self.create_resource(creds, &target_url, &put_raw),
-            };
-            match written {
+            match self.create_resource(creds, &target_url, &put_raw) {
                 Ok(stored) => {
                     let landed_uid = EventResource::parse(&stored.raw)
                         .map(|event| event.uid().to_owned())
@@ -1069,23 +1035,6 @@ impl Sync {
                         Err(err) => return settle_failure(err, revision),
                     }
                 }
-                // The meeting did not move: its source changed meanwhile, or
-                // something stands at the destination already.
-                Err(SyncError::PreconditionFailed) if meeting.is_some() => {
-                    let taken = match self.read_resource(creds, &target_url) {
-                        Ok(found) => found.is_some(),
-                        Err(err) => return settle_failure(err, revision),
-                    };
-                    let kind = if taken {
-                        OutcomeKind::Conflict(pending::MOVE_TARGET_TAKEN.into())
-                    } else {
-                        OutcomeKind::RetryLater
-                    };
-                    return Ok(match release(store, revision)? {
-                        Some(rev) => Outcome::at(kind, rev),
-                        None => Outcome::at(OutcomeKind::Discarded, revision),
-                    });
-                }
                 Err(err) => {
                     // A refusal from the *target* Calendar is this
                     // Move's Conflict, never the source Calendar's
@@ -1093,10 +1042,6 @@ impl Sync {
                     // source's unrelated queued work).
                     let kind = settle_failure(err, revision)?.kind;
                     let (kind, definitive) = match kind {
-                        OutcomeKind::ReadOnlyCalendar if meeting.is_some() => (
-                            OutcomeKind::Conflict(pending::SCHEDULING_REFUSED.into()),
-                            true,
-                        ),
                         OutcomeKind::ReadOnlyCalendar => {
                             (OutcomeKind::Conflict(pending::READ_ONLY.into()), true)
                         }
@@ -1205,33 +1150,6 @@ impl Sync {
                 Err(err) => settle_failure(err, revision),
             },
         }
-    }
-
-    /// Moves a meeting to another Calendar without its attendees hearing of
-    /// a cancellation: the Move's own edit goes to the source first, as the
-    /// update it is, and the result is relocated whole.
-    fn relocate_meeting(
-        &self,
-        creds: &Credentials,
-        source_url: &Url,
-        source: &Resource,
-        target_url: &Url,
-        body: &[u8],
-    ) -> Result<Resource, SyncError> {
-        let updated;
-        let source = if source.raw == body {
-            source
-        } else {
-            // Without a validator the write below could overwrite an edit
-            // made meanwhile: PreconditionFailed keeps the Move for later.
-            let etag = source.etag.as_deref();
-            let etag = etag.ok_or(SyncError::PreconditionFailed)?;
-            updated = self.write_resource(creds, source_url, body, Some(etag))?;
-            &updated
-        };
-        let etag = source.etag.as_deref();
-        let etag = etag.ok_or(SyncError::PreconditionFailed)?;
-        self.relocate_resource(creds, source_url, target_url, etag)
     }
 
     fn push_create(
