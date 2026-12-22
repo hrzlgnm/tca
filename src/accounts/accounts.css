@@ -55,7 +55,7 @@
   cursor: pointer;
 }
 :where(.accounts) .calendar input[type='radio']:hover,
-:where(.accounts) .reminder-sound input[type='checkbox']:hover {
+:where(.accounts) .reminder-sound input[type='checkbox']:not([aria-disabled='true']):hover {
   outline: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
   outline-offset: 2px;
 }
@@ -187,6 +187,7 @@
   font-size: 1rem;
 }
 :where(.accounts) .reminder-sound input[type='checkbox'][aria-disabled='true'] {
+  opacity: 0.75;
   cursor: not-allowed;
 }
 :where(.accounts) .category {

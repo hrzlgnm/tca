@@ -15,9 +15,18 @@
   // Whether the stored value has been read: before that, a flip has nothing
   // to save against.
   let ready = $state(false)
+  // The value an in-flight save is writing, so a second click shows that
+  // rather than the older stored value.
+  let saving = $state<boolean | null>(null)
+  let switchInput = $state<HTMLInputElement>()
   const pending = createPending()
   $effect(() => {
     working = pending.working
+  })
+  // Until the stored value is known (and after a failed read), the switch
+  // shows mixed rather than claiming a definite on.
+  $effect(() => {
+    if (switchInput) switchInput.indeterminate = !ready
   })
 
   onMount(() => {
@@ -36,13 +45,14 @@
   })
 
   function toggle(): void {
-    // A read or save still in flight owns the switch: show what will be
-    // stored instead of queueing a flip it would not settle.
+    // A read or save still in flight owns the switch: show the value being
+    // saved (or the stored one before the read), not a flip it would drop.
     if (!ready || pending.busy) {
-      enabled = stored
+      enabled = saving ?? stored
       return
     }
     const wanted = enabled
+    saving = wanted
     void pending.run(async () => {
       try {
         await commands.setReminderSound(wanted)
@@ -55,6 +65,8 @@
         // shows the stored value again, and the error below says why.
         enabled = stored
         throw err
+      } finally {
+        saving = null
       }
       pending.notice = wanted ? 'Reminder sounds are on.' : 'Reminder sounds are off.'
     })
@@ -66,6 +78,7 @@
   <label class="row">
     <input
       type="checkbox"
+      bind:this={switchInput}
       bind:checked={enabled}
       aria-disabled={!ready || pending.busy}
       onchange={toggle}

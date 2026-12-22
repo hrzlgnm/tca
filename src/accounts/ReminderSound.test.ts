@@ -14,7 +14,10 @@ const toggle = () =>
 test('the switch reflects the stored value', async () => {
   serve({ get_reminder_sound: false })
   render(ReminderSound)
+  // Mixed until the read lands: it never claims a definite on up front.
+  expect(toggle().indeterminate).toBe(true)
   await vi.waitFor(() => expect(toggle().checked).toBe(false))
+  expect(toggle().indeterminate).toBe(false)
 })
 
 test('a click saves the new value and announces it', async () => {
@@ -39,6 +42,7 @@ test('a failed read shows the error and keeps the switch from saving blindly', a
   render(ReminderSound)
   expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'the store is busy')
   expect(toggle().getAttribute('aria-disabled')).toBe('true')
+  expect(toggle().indeterminate).toBe(true)
 
   await fireEvent.click(toggle())
   expect(calls.some(([cmd]) => cmd === 'set_reminder_sound')).toBe(false)
@@ -58,9 +62,10 @@ test('a second click during a save settles on what was stored', async () => {
   await vi.waitFor(() => expect(toggle().checked).toBe(false))
 
   await fireEvent.click(toggle())
-  // Discarded while the first save runs: it must not leave the switch on a
-  // value the store never kept.
+  // Discarded while the first save runs: the switch shows the value being
+  // saved, never the older stored one it would drop.
   await fireEvent.click(toggle())
+  expect(toggle().checked).toBe(true)
   release()
 
   await vi.waitFor(() => expect(toggle().checked).toBe(true))
