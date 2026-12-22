@@ -3021,6 +3021,13 @@ fn only_an_organizer_update_moves_the_sequence() {
         location: Some("Here".into()),
         ..Changes::default()
     })));
+    // Nor do the user's own marks beside it make it one.
+    assert!(!sequence(&update(Changes {
+        location: Some("Here".into()),
+        reminders: Some(vec![10]),
+        categories: Some(vec!["Work".into()]),
+        ..Changes::default()
+    })));
     // The user's own marks, and an answer.
     assert!(!sequence(&update(Changes {
         reminders: Some(vec![10]),
@@ -3136,4 +3143,47 @@ fn a_split_meeting_invites_everyone_anew() {
             ("me@example.com".to_owned(), Some("ACCEPTED"), &None),
         ]
     );
+}
+
+#[test]
+fn an_edit_that_changes_nothing_about_an_occurrence_makes_no_override() {
+    let edit = |changes| Edit::Occurrence {
+        recurrence_id: "20270106T080000Z".into(),
+        changes,
+    };
+    let stands = Changes {
+        location: Some("Here".into()),
+        attendees: vec![
+            AttendeeChange::Add {
+                address: "one@example.org".into(),
+                name: None,
+                role: AttendeeRole::Required,
+            },
+            AttendeeChange::Remove {
+                address: "gone@example.org".into(),
+            },
+        ],
+        ..Changes::default()
+    };
+    assert_eq!(edited(MEETING, &edit(stands.clone())), (vec![], vec![]));
+    // One real change among them still makes it.
+    let (_, added) = edited(
+        MEETING,
+        &edit(Changes {
+            summary: Some("Elsewhere".into()),
+            ..stands
+        }),
+    );
+    assert!(added.iter().any(|line| line.starts_with("RECURRENCE-ID")));
+}
+
+#[test]
+fn an_attendee_update_that_already_stands_keeps_the_line_as_written() {
+    let raw = MEETING.replace("ATTENDEE;ROLE=CHAIR", "ATTENDEE;CN=\"Three\";ROLE=chair");
+    let update = attendees(vec![AttendeeChange::Update {
+        address: "three@example.org".into(),
+        name: Some("Three".into()),
+        role: Some(AttendeeRole::Chair),
+    }]);
+    assert_eq!(edited(&raw, &update), (vec![], vec![]));
 }

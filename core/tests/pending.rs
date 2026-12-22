@@ -1315,4 +1315,8 @@ fn attendee_edits_survive_storage() {
     }));
     let (kind, stored) = intent.to_stored();
     assert_eq!(Intent::from_stored(kind, &stored), Some(intent));
+    // An unreadable list is not an empty one.
+    let mut broken = stored;
+    broken["attendees"] = serde_json::json!([{"add": 1}]);
+    assert_eq!(Intent::from_stored(kind, &broken), None);
 }

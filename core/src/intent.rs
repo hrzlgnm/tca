@@ -156,7 +156,7 @@ impl Intent {
                     .unwrap_or(false),
             },
             "retitle" => Self::Edit(Edit::SetSummary(text("summary")?)),
-            "edit" => Self::Edit(Edit::Update(changes_in(intent))),
+            "edit" => Self::Edit(Edit::Update(changes_in(intent)?)),
             "reply" => Self::Edit(Edit::SetPartstat {
                 attendee: text("attendee")?,
                 partstat: text("partstat")?,
@@ -185,7 +185,7 @@ impl Intent {
             },
             "override" => Self::Edit(Edit::Occurrence {
                 recurrence_id: text("recurrence_id")?,
-                changes: changes_in(intent),
+                changes: changes_in(intent)?,
             }),
             "exclude" => Self::Exclude {
                 recurrence_id: text("recurrence_id")?,
@@ -196,7 +196,7 @@ impl Intent {
                 href: text("href")?,
                 uid: text("uid")?,
                 changes: {
-                    let changes = changes_in(intent);
+                    let changes = changes_in(intent)?;
                     (changes != Changes::default()).then_some(changes)
                 },
                 phase: match intent.get("phase").and_then(Value::as_str) {
@@ -215,7 +215,7 @@ impl Intent {
                 uid: text("uid")?,
                 href: text("href")?,
                 changes: {
-                    let changes = changes_in(intent);
+                    let changes = changes_in(intent)?;
                     (changes != Changes::default()).then_some(changes)
                 },
                 phase: match intent.get("phase").and_then(Value::as_str) {
@@ -412,9 +412,11 @@ impl Intent {
 }
 
 /// Reads the [`Changes`] fields of a stored payload; absent ones stay `None`.
-fn changes_in(intent: &Value) -> Changes {
+/// Attendees that don't read make the whole payload unreadable: dropping them
+/// would push the rest as if nobody had been invited.
+fn changes_in(intent: &Value) -> Option<Changes> {
     let instant = |name: &str| intent.get(name).and_then(Value::as_i64);
-    Changes {
+    Some(Changes {
         summary: intent
             .get("summary")
             .and_then(Value::as_str)
@@ -463,11 +465,11 @@ fn changes_in(intent: &Value) -> Changes {
             .get("organizer")
             .and_then(Value::as_str)
             .map(str::to_owned),
-        attendees: intent
-            .get("attendees")
-            .and_then(|value| serde_json::from_value(value.clone()).ok())
-            .unwrap_or_default(),
-    }
+        attendees: match intent.get("attendees") {
+            Some(attendees) => serde_json::from_value(attendees.clone()).ok()?,
+            None => vec![],
+        },
+    })
 }
 
 /// Adds `changes` and the payload version to `payload`. Version 2 marks

@@ -1803,13 +1803,13 @@ impl EventResource {
         if !self.organizer_with_attendees() {
             return edit(self);
         }
-        let before: Vec<_> = self.vevents().map(ToString::to_string).collect();
+        let before: Vec<_> = self.vevents().map(shared_text).collect();
         edit(self)?;
         for component in &mut self.cst.items {
             let IcalItem::Component(component) = component else {
                 continue;
             };
-            if is_vevent(component) && !before.contains(&component.to_string()) {
+            if is_vevent(component) && !before.contains(&shared_text(component)) {
                 let next = prop_line(component, "SEQUENCE")
                     .and_then(|line| line.raw_value_str().trim().parse::<u32>().ok())
                     .unwrap_or(0)
@@ -3374,7 +3374,13 @@ impl EventResource {
             }
             None => {}
         }
+        let plain = component.to_string();
         Self::apply_to_component(&comp_clock, &mut component, changes)?;
+        // An edit that changes nothing about the Occurrence leaves it to the
+        // Series. Without any change, an Override is what was asked for.
+        if *changes != Changes::default() && component.to_string() == plain {
+            return Ok(());
+        }
         self.cst
             .items
             .push(IcalItem::Component(Box::new(component)));
@@ -5686,6 +5692,20 @@ fn people_in(component: &IcalCst<'_>) -> People {
     people
 }
 
+/// A component without the user's own marks (Reminders and Categories): what
+/// its attendees share, and so what decides whether they must hear of an edit.
+fn shared_text(component: &IcalCst<'static>) -> String {
+    let mut shared = component.clone();
+    remove_prop(&mut shared, "CATEGORIES");
+    shared.items.retain(|item| {
+        !matches!(item, IcalItem::Component(child) if child
+            .begin
+            .as_ref()
+            .is_some_and(|begin| begin.raw_value_str().eq_ignore_ascii_case("VALARM")))
+    });
+    shared.to_string()
+}
+
 /// Applies the attendee edits of `changes` to one component, writing its
 /// ORGANIZER first when it has none.
 fn edit_attendees(component: &mut IcalCst<'static>, changes: &Changes) {
@@ -5731,7 +5751,11 @@ fn edit_attendees(component: &mut IcalCst<'static>, changes: &Changes) {
                     if let Some(name) = name {
                         set_param::<CN>(line, name);
                     }
-                    if let Some(role) = role {
+                    if let Some(role) = role
+                        && !line
+                            .param::<ROLE>()
+                            .is_some_and(|now| now.eq_ignore_ascii_case(role.as_ical()))
+                    {
                         set_param::<ROLE>(line, role.as_ical());
                     }
                 }
@@ -5773,6 +5797,10 @@ fn set_param<P>(line: &mut IcalLine<'static>, text: &str)
 where
     P: for<'v> IcalParamLens<Target<'v> = Cow<'v, str>>,
 {
+    // Already so, however it is quoted: rewriting it would be a change.
+    if line.param::<P>().is_some_and(|now| now == text) {
+        return;
+    }
     let param = P::encode(&Cow::from(text), line.value.escaper);
     match line.param_mut::<P>() {
         Some(found) => *found = param,
