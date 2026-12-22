@@ -117,7 +117,8 @@ pub fn query(
 
     let people = asked(attendees);
     let mut view = FreeBusyView {
-        own: periods_view(&own, from_at.as_second()..to_at.as_second(), &display).0,
+        // The own row is local, trusted data: never silently capped.
+        own: periods_view(&own, from_at.as_second()..to_at.as_second(), &display, None).0,
         attendees: vec![],
         from: from.to_owned(),
         to: to.to_owned(),
@@ -193,6 +194,7 @@ pub fn query(
                 &answer.busy,
                 from_at.as_second()..to_at.as_second(),
                 &display,
+                Some(MAX_PERIODS),
             );
             AttendeeAvailability {
                 address: one.address,
@@ -343,13 +345,14 @@ fn merge(mut periods: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
     merged
 }
 
-/// The periods as the UI shows them, clipped to `window`, merged and capped;
-/// the flag says the cap cut some. Capping here, not on the raw answer, keeps
-/// out-of-range noise from hiding a real period.
+/// The periods as the UI shows them, clipped to `window`, merged and capped
+/// at `cap` when one is given; the flag says the cap cut some. Capping here,
+/// not on the raw answer, keeps out-of-range noise from hiding a real period.
 fn periods_view(
     periods: &[(i64, i64)],
     window: Range<i64>,
     display: &TimeZone,
+    cap: Option<usize>,
 ) -> (Vec<BusyPeriod>, bool) {
     let window = Timestamp::from_second(window.start)
         .ok()
@@ -363,16 +366,25 @@ fn periods_view(
         .filter_map(|(start, end)| clip(*start, *end, &window))
         .collect();
     let merged = merge(clipped);
-    let too_many = merged.len() > MAX_PERIODS;
+    let too_many = cap.is_some_and(|cap| merged.len() > cap);
     let shown = merged
         .into_iter()
-        .take(MAX_PERIODS)
+        .take(cap.unwrap_or(usize::MAX))
         .map(|(start, end)| BusyPeriod {
             start: wall(start, display),
             end: wall(end, display),
+            start_utc: instant(start),
+            end_utc: instant(end),
         })
         .collect();
     (shown, too_many)
+}
+
+/// `at` as an RFC 3339 UTC instant.
+fn instant(at: i64) -> String {
+    Timestamp::from_second(at)
+        .map(|at| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_default()
 }
 
 /// `at` as wall clock in `display`: `YYYY-MM-DDTHH:MM`.
@@ -459,11 +471,20 @@ impl Answer {
     }
 }
 
+/// One `VFREEBUSY` component's answer: the attendee addresses it names (empty
+/// when it names none) and the one busy list they share. The list is kept
+/// once, however many attendees the component names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Component {
+    who: Vec<String>,
+    answer: Answer,
+}
+
 /// Reads whatever the server answered, one [`Answer`] per asked address and
 /// in that order. It may be an XML `schedule-response` (RFC 6638 §5.2) or a
 /// bare iCalendar `VFREEBUSY` reply; whatever it is, it is not trusted.
 fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
-    let mut found: Vec<(Option<String>, Answer)> = vec![];
+    let mut found: Vec<Component> = vec![];
     if body.trim_start().starts_with('<')
         && let Ok(document) = roxmltree::Document::parse(body)
     {
@@ -503,29 +524,41 @@ fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
                 .to_owned();
             let data = child("calendar-data");
             if !status.is_empty() && !status.starts_with('2') {
-                found.push((
-                    recipient,
-                    Answer::unknown(format!("the server answered {status}")),
-                ));
+                found.push(Component {
+                    who: recipient.iter().cloned().collect(),
+                    answer: Answer::unknown(format!("the server answered {status}")),
+                });
                 continue;
             }
             match data {
                 Some(data) => {
-                    let parsed = calendar_answers(data);
-                    if parsed.is_empty() {
-                        found.push((recipient, Answer::unknown("the server sent no busy times")));
-                    } else {
-                        found.extend(
-                            parsed
-                                .into_iter()
-                                .map(|(who, answer)| (who.or_else(|| recipient.clone()), answer)),
-                        );
+                    let components = calendar_answers(data);
+                    if components.is_empty() {
+                        found.push(Component {
+                            who: recipient.iter().cloned().collect(),
+                            answer: Answer::unknown("the server sent no busy times"),
+                        });
+                    }
+                    for mut component in components {
+                        if let Some(recipient) = &recipient {
+                            // The status was checked for this recipient: the
+                            // embedded iCalendar may never claim another.
+                            if component.who.is_empty() {
+                                component.who = vec![recipient.clone()];
+                            } else if !component.who.iter().any(|who| same_address(who, recipient))
+                            {
+                                component.who = vec![recipient.clone()];
+                                component.answer =
+                                    Answer::unknown("the server's answer names another attendee");
+                            }
+                        }
+                        found.push(component);
                     }
                 }
-                None => found.push((
-                    recipient,
-                    Answer::unknown("the server sent no calendar data"),
-                )),
+                None => found.push(Component {
+                    who: recipient.iter().cloned().collect(),
+                    answer: Answer::unknown("the server sent no calendar data"),
+                }),
             }
         }
     }
@@ -535,15 +568,15 @@ fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
     asked
         .iter()
         .map(|address| {
-            let explicit: Vec<&(Option<String>, Answer)> = found
+            let explicit: Vec<&Component> = found
                 .iter()
-                .filter(|(who, _)| who.as_deref().is_some_and(|who| same_address(who, address)))
+                .filter(|one| one.who.iter().any(|who| same_address(who, address)))
                 .collect();
-            let entries: Vec<&(Option<String>, Answer)> = if !explicit.is_empty() {
+            let entries: Vec<&Component> = if !explicit.is_empty() {
                 explicit
             } else if asked.len() == 1 {
                 // One unnamed reply can only be about the one address asked.
-                found.iter().filter(|(who, _)| who.is_none()).collect()
+                found.iter().filter(|one| one.who.is_empty()).collect()
             } else {
                 // Several were asked and the reply named none of them:
                 // guessing would put one attendee's busy time on another.
@@ -552,10 +585,10 @@ fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
             let answered = !entries.is_empty();
             let mut busy = vec![];
             let mut unknown = None;
-            for (_, answer) in entries {
-                busy.extend(answer.busy.iter().copied());
+            for one in entries {
+                busy.extend(one.answer.busy.iter().copied());
                 if unknown.is_none() {
-                    unknown.clone_from(&answer.unknown);
+                    unknown.clone_from(&one.answer.unknown);
                 }
             }
             if !answered && busy.is_empty() && unknown.is_none() {
@@ -569,12 +602,14 @@ fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
         .collect()
 }
 
-/// The `FREEBUSY` periods in a VFREEBUSY component, per attendee it names.
-fn calendar_answers(text: &str) -> Vec<(Option<String>, Answer)> {
-    let mut found: Vec<(Option<String>, Answer)> = vec![];
+/// The `VFREEBUSY` components of an iCalendar text, each with the attendees
+/// it names and its busy periods.
+fn calendar_answers(text: &str) -> Vec<Component> {
+    let mut found: Vec<Component> = vec![];
     let mut in_freebusy = false;
     let mut attendees: Vec<String> = vec![];
     let mut periods: Vec<(i64, i64)> = vec![];
+    let mut unreadable = false;
     for line in unfolded(text) {
         let Some((head, value)) = line.split_once(':') else {
             continue;
@@ -584,34 +619,41 @@ fn calendar_answers(text: &str) -> Vec<(Option<String>, Answer)> {
             in_freebusy = true;
             attendees.clear();
             periods.clear();
+            unreadable = false;
         } else if name.eq_ignore_ascii_case("END")
             && value.trim().eq_ignore_ascii_case("VFREEBUSY")
             && in_freebusy
         {
-            let answer = Answer {
-                busy: periods.clone(),
-                unknown: None,
-            };
-            if attendees.is_empty() {
-                found.push((None, answer));
-            } else {
-                for attendee in &attendees {
-                    found.push((Some(attendee.clone()), answer.clone()));
+            let mut who: Vec<String> = vec![];
+            for attendee in &attendees {
+                if !who.iter().any(|seen| same_address(seen, attendee)) {
+                    who.push(attendee.clone());
                 }
             }
+            found.push(Component {
+                who,
+                answer: Answer {
+                    busy: std::mem::take(&mut periods),
+                    unknown: unreadable
+                        .then(|| "the server sent busy times tca can't read".to_owned()),
+                },
+            });
             in_freebusy = false;
         } else if in_freebusy && name.eq_ignore_ascii_case("ATTENDEE") {
             attendees.push(value.trim().to_owned());
         } else if in_freebusy && name.eq_ignore_ascii_case("FREEBUSY") {
-            periods.extend(read_periods(head, value));
+            let (read, failed) = read_periods(head, value);
+            periods.extend(read);
+            unreadable |= failed;
         }
     }
     found
 }
 
 /// One FREEBUSY line's periods, FBTYPE aside: FREE is no busy time, and an
-/// unknown type is busy (the safe reading). Malformed periods are dropped.
-fn read_periods(head: &str, value: &str) -> Vec<(i64, i64)> {
+/// unknown type is busy (the safe reading). The flag says a period was
+/// unreadable, so the answer is not fully known.
+fn read_periods(head: &str, value: &str) -> (Vec<(i64, i64)>, bool) {
     let free = head.split(';').skip(1).any(|param| {
         param.split_once('=').is_some_and(|(name, value)| {
             name.trim().eq_ignore_ascii_case("FBTYPE")
@@ -619,21 +661,31 @@ fn read_periods(head: &str, value: &str) -> Vec<(i64, i64)> {
         })
     });
     if free {
-        return vec![];
+        return (vec![], false);
     }
-    value
-        .split(',')
-        .filter_map(|period| {
-            let (start, end) = period.trim().split_once('/')?;
-            let start = ical_utc(start)?;
-            let end = if end.trim().starts_with('P') {
-                start.checked_add(duration(end)?)?
-            } else {
-                ical_utc(end)?
-            };
-            (end > start).then_some((start, end))
-        })
-        .collect()
+    let mut periods = vec![];
+    let mut failed = false;
+    for period in value.split(',') {
+        let Some((start, end)) = period.trim().split_once('/') else {
+            failed = true;
+            continue;
+        };
+        let Some(start) = ical_utc(start) else {
+            failed = true;
+            continue;
+        };
+        let end = if end.trim().starts_with('P') {
+            duration(end).and_then(|length| start.checked_add(length))
+        } else {
+            ical_utc(end)
+        };
+        match end {
+            Some(end) if end > start => periods.push((start, end)),
+            Some(_) => {}
+            None => failed = true,
+        }
+    }
+    (periods, failed)
 }
 
 /// A UTC iCalendar date-time (`YYYYMMDDTHHMMSSZ`, the `Z` required by
@@ -650,12 +702,17 @@ fn ical_utc(text: &str) -> Option<i64> {
         number(6..8)? as i8,
     )
     .ok()?;
-    let at = date.at(
+    // Fallible: the clock fields are another server's text.
+    let at = jiff::civil::DateTime::new(
+        date.year(),
+        date.month(),
+        date.day(),
         number(9..11)? as i8,
         number(11..13)? as i8,
         number(13..15)? as i8,
         0,
-    );
+    )
+    .ok()?;
     at.to_zoned_datetime(TimeZone::UTC)
         .ok()
         .map(|at| at.timestamp().as_second())
@@ -836,7 +893,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            periods_view(&outside, window.clone(), &display),
+            periods_view(&outside, window.clone(), &display, Some(MAX_PERIODS)),
             (vec![], false)
         );
         // More inside: capped, and said to be.
@@ -846,9 +903,13 @@ mod tests {
                 (start, start + 30)
             })
             .collect();
-        let (shown, too_many) = periods_view(&inside, window, &display);
+        let (shown, too_many) = periods_view(&inside, window.clone(), &display, Some(MAX_PERIODS));
         assert_eq!(shown.len(), MAX_PERIODS);
         assert!(too_many);
+        // The own row asks for no cap: every local period is kept.
+        let (shown, too_many) = periods_view(&inside, window, &display, None);
+        assert_eq!(shown.len(), 300);
+        assert!(!too_many);
     }
 
     #[test]
@@ -1159,6 +1220,8 @@ mod tests {
             [crate::contract::BusyPeriod {
                 start: "2026-12-16T10:00".into(),
                 end: "2026-12-16T11:00".into(),
+                start_utc: "2026-12-16T10:00:00Z".into(),
+                end_utc: "2026-12-16T11:00:00Z".into(),
             }],
             "{view:?}"
         );
@@ -1198,6 +1261,61 @@ mod tests {
             wall(ical_utc("20261025T023000Z").unwrap(), &berlin),
             "2026-10-25T03:30"
         );
+    }
+
+    #[test]
+    fn an_unreadable_period_is_unknown_and_valid_ones_stay() {
+        let body = "BEGIN:VCALENDAR\r\nBEGIN:VFREEBUSY\r\n\
+                    ATTENDEE:mailto:one@example.org\r\n\
+                    FREEBUSY:not a period,20261214T100000Z/20261214T110000Z\r\n\
+                    END:VFREEBUSY\r\nEND:VCALENDAR\r\n";
+        let answers = read_answer(body, &asked(&["one@example.org"]));
+        assert_eq!(
+            answers[0].busy,
+            vec![(
+                ical_utc("20261214T100000Z").unwrap(),
+                ical_utc("20261214T110000Z").unwrap()
+            )]
+        );
+        assert_eq!(
+            answers[0].unknown.as_deref(),
+            Some("the server sent busy times tca can't read")
+        );
+        // A component with no FREEBUSY at all is still a known free answer.
+        let body = "BEGIN:VCALENDAR\r\nBEGIN:VFREEBUSY\r\n\
+                    ATTENDEE:mailto:one@example.org\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n";
+        assert_eq!(
+            read_answer(body, &asked(&["one@example.org"]))[0].unknown,
+            None
+        );
+    }
+
+    #[test]
+    fn an_embedded_attendee_never_overrides_the_recipient() {
+        let body = "<?xml version=\"1.0\"?><D:multistatus xmlns:D=\"DAV:\" \
+                    xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:schedule-response>\
+                    <C:response><C:recipient><D:href>mailto:one@example.org</D:href></C:recipient>\
+                    <C:request-status>2.0;Success</C:request-status>\
+                    <C:calendar-data>BEGIN:VCALENDAR\r\nBEGIN:VFREEBUSY\r\n\
+                    ATTENDEE:mailto:two@example.org\r\n\
+                    FREEBUSY:20261214T100000Z/20261214T110000Z\r\n\
+                    END:VFREEBUSY\r\nEND:VCALENDAR\r\n</C:calendar-data></C:response>\
+                    </C:schedule-response></D:multistatus>";
+        let answers = read_answer(body, &asked(&["one@example.org", "two@example.org"]));
+        // The status was checked for one, so two gets nothing from it.
+        assert!(answers[0].busy.is_empty());
+        assert_eq!(
+            answers[0].unknown.as_deref(),
+            Some("the server's answer names another attendee")
+        );
+        assert!(answers[1].busy.is_empty());
+    }
+
+    #[test]
+    fn a_clock_field_out_of_range_is_no_time_not_a_panic() {
+        assert_eq!(ical_utc("20261216T990000Z"), None);
+        assert_eq!(ical_utc("20261216T106000Z"), None);
+        assert!(ical_utc("20261216T235959Z").is_some());
     }
 
     #[test]

@@ -268,6 +268,15 @@ pub(crate) struct Discovery {
 /// Logs in at `url` and lists the Account's Event Calendars:
 /// current-user-principal → calendar-home-set → its calendar collections,
 /// reading the user's own addresses from the principal on the way.
+/// The principal's schedule outbox, resolved against it; an href tca can't
+/// use is no outbox.
+fn outbox_in(principal: &Url, body: &str) -> Result<Option<String>, DavError> {
+    Ok(hrefs_in(body, CALDAV, "schedule-outbox-URL")?
+        .first()
+        .and_then(|href| join(principal, href).ok())
+        .map(|url| url.to_string()))
+}
+
 pub(crate) fn calendars(
     client: &Client,
     url: &Url,
@@ -293,11 +302,9 @@ pub(crate) fn calendars(
     // and Replies, the outbox delivers them. A server with neither (Radicale)
     // can't carry a Reply, so the UI disables it instead of queueing a write
     // that delivers nothing.
-    let outbox_url = hrefs_in(&body, CALDAV, "schedule-outbox-URL")?
-        .first()
-        .map(|href| join(&principal, href))
-        .transpose()?
-        .map(|url| url.to_string());
+    // An outbox tca can't use (another origin, a bad href) is no
+    // scheduling metadata: it must not fail the whole discovery.
+    let outbox_url = outbox_in(&principal, &body)?;
     let scheduling_available =
         !hrefs_in(&body, CALDAV, "schedule-inbox-URL")?.is_empty() && outbox_url.is_some();
     // RFC 4791 6.2.1: calendar-home-set holds any number of hrefs, e.g. a
@@ -2042,6 +2049,28 @@ mod tests {
             found.outbox_url.as_deref(),
             Some(url.join("/p/outbox/").unwrap().as_str()),
             "the outbox is kept, resolved against the principal"
+        );
+    }
+
+    #[test]
+    fn an_unusable_outbox_is_no_outbox_not_a_discovery_failure() {
+        let principal = Url::parse("https://dav.example.org/p/").unwrap();
+        let body = |href: &str| {
+            format!(
+                "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\" \
+                 xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:response><d:propstat><d:prop>\
+                 <c:schedule-outbox-URL><d:href>{href}</d:href></c:schedule-outbox-URL>\
+                 </d:prop></d:propstat></d:response></d:multistatus>"
+            )
+        };
+        assert_eq!(
+            outbox_in(&principal, &body("/p/outbox/")).unwrap(),
+            Some("https://dav.example.org/p/outbox/".into())
+        );
+        // Another origin is refused as metadata: the calendars still list.
+        assert_eq!(
+            outbox_in(&principal, &body("https://evil.example.net/outbox/")).unwrap(),
+            None
         );
     }
 }

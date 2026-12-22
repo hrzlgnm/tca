@@ -445,8 +445,15 @@ export type Booking = {
  *  zone (`YYYY-MM-DDTHH:MM`).
  */
 export type BusyPeriod = {
+	/**  Wall clock in the Display zone, `YYYY-MM-DDTHH:MM`. */
 	start: string,
 	end: string,
+	/**
+	 *  The same endpoints as RFC 3339 UTC instants: across a DST change the
+	 *  wall clock may read backwards, the instants never do.
+	 */
+	startUtc: string,
+	endUtc: string,
 };
 
 export type CalendarChange = "added" | "renamed" | "removed" | "gone" | "failed";

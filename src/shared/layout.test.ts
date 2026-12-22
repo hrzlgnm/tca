@@ -13,6 +13,7 @@ import {
   shownWeekTitle,
   thursdayInWeek,
   wallAt,
+  wallExists,
   wallTime,
   weekDays,
   weekRuleOf,
@@ -221,6 +222,14 @@ test('a repeated hour returns both exact instants', () => {
     '2026-10-25T01:30:00Z',
   ])
   expect(zonedInstants('2026-10-25T03:30', 'Europe/Berlin')).toEqual(['2026-10-25T02:30:00Z'])
+})
+
+test('a wall time in a spring-forward gap does not exist', () => {
+  expect(wallExists('2026-03-29T02:30', 'Europe/Berlin')).toBe(false)
+  expect(wallExists('2026-03-29T01:30', 'Europe/Berlin')).toBe(true)
+  expect(wallExists('2026-03-29T03:30', 'Europe/Berlin')).toBe(true)
+  // A repeated hour exists on both passes.
+  expect(wallExists('2026-10-25T02:30', 'Europe/Berlin')).toBe(true)
 })
 
 test('a time sits on the quarter-hour grid unless its minutes are off it', () => {

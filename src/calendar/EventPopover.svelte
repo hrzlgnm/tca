@@ -1172,7 +1172,7 @@
     input.select()
   }
   const focusAttendee = (input: HTMLInputElement) => {
-    if (focusOn === 'attendees') input.focus()
+    if (focusOn === 'attendees' || focusOn === 'find-time') input.focus()
   }
   const calendarName = $derived(
     detail?.calendarName ?? calendars.find((calendar) => calendar.id === calendarId)?.name ?? '',
@@ -1816,6 +1816,9 @@
               onclose={closeFinder}
               ontake={(nextStart, nextEnd) => {
                 day = nextStart.slice(0, 10)
+                // The Day field shifts the End date from this anchor: an
+                // applied start is the new anchor.
+                alignedDay = day
                 from = nextStart.slice(11)
                 toDay = nextEnd.slice(0, 10)
                 to = nextEnd.slice(11)

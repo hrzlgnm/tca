@@ -3216,7 +3216,8 @@
                   icon: mdiAccountMultiple,
                   run: () => selected && openPopover(selected, 'attendees'),
                 },
-                ...(selected.allDay
+                ...(selected.allDay ||
+                !calendars.some((one) => one.id === selected.id.calendarId && one.schedules)
                   ? []
                   : [
                       {

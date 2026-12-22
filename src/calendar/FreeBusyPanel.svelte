@@ -15,7 +15,7 @@
     type OccurrenceId,
   } from '../contract'
   import type { WallTime } from '../shared/layout'
-  import { addDays } from '../shared/layout'
+  import { addDays, wallExists } from '../shared/layout'
   import Spinner from '../Spinner.svelte'
 
   let {
@@ -96,19 +96,32 @@
     void load()
   })
 
+  /** One busy block: its instants (for ordering across a DST change),
+   * where it starts on the wall clock and how long it really is. */
+  interface Busy {
+    from: number
+    to: number
+    left: number
+    length: number
+  }
+
   interface Row {
     key: string
     label: string
     detail: string
     required: boolean
-    busy: [number, number][]
+    busy: Busy[]
     unknown: string | null
   }
 
-  const minutes = (periods: { start: string; end: string }[]): [number, number][] =>
+  const minutes = (periods: { start: string; end: string; startUtc: string; endUtc: string }[]) =>
     periods
-      .map((one): [number, number] => [stamp(one.start), stamp(one.end)])
-      .filter(([one, other]) => other > one)
+      .map((one): Busy => {
+        const from = Date.parse(one.startUtc) / 60_000
+        const to = Date.parse(one.endUtc) / 60_000
+        return { from, to, left: stamp(one.start), length: to - from }
+      })
+      .filter((one) => one.to > one.from)
 
   const rows = $derived.by((): Row[] => {
     if (!view) return []
@@ -139,7 +152,7 @@
     const [date, time] = wallOf(at).split('T')
     return date === day ? time : `${date.slice(5)} ${time}`
   }
-  const span = ([from, to]: [number, number]) => `${fromWall(from)}–${fromWall(to)}`
+  const span = ({ left, length }: Busy) => `${fromWall(left)}–${fromWall(left + length)}`
 
   /** A row as one sentence: who, and either their busy times or why nothing
    * is known. Never "free" for an unknown. */
@@ -158,8 +171,8 @@
   const leftOf = (at: number) => ((at - rangeStart) / total) * 100
   const widthOf = (from: number, to: number) =>
     ((Math.min(to, rangeEnd) - Math.max(from, rangeStart)) / total) * 100
-  const position = (busy: [number, number]) =>
-    `left:${leftOf(busy[0])}%;width:${widthOf(busy[0], busy[1])}%`
+  const position = ({ left, length }: Busy) =>
+    `left:${leftOf(left)}%;width:${(Math.max(1, length) / total) * 100}%`
 
   let duration = $state(untrack(() => Math.max(15, stamp(end) - stamp(start))))
   let slot = $state(untrack(() => stamp(start)))
@@ -173,7 +186,11 @@
 
   // Known busy time blocks, even from an attendee whose answer is partly
   // unknown; what is unknown can't be checked and so can't block.
-  const blocking = $derived(rows.filter((row) => row.required).flatMap((row) => row.busy))
+  const blocking = $derived(
+    rows
+      .filter((row) => row.required)
+      .flatMap((row) => row.busy.map(({ from, to }): [number, number] => [from, to])),
+  )
 
   /** Whether `span` minutes from `at` miss every blocking period. */
   const fits = (at: number, span: number) =>
@@ -191,10 +208,17 @@
         ? Math.ceil((slot + step) / step) * step
         : Math.floor((slot - step) / step) * step
     for (let at = edge; at >= rangeStart && at <= last; at += direction * step) {
-      if (fits(at, length)) {
+      // A spring-forward gap skips an hour: the form refuses times that
+      // never happen, so never suggest one.
+      if (
+        fits(at, length) &&
+        wallExists(wallOf(at), zone) &&
+        wallExists(wallOf(at + length), zone)
+      ) {
         slot = at
         duration = length
-        announced = `Free time: ${clockOf(at)}–${clockOf(at + length)}`
+        const unverified = unknown.some((row) => row.required)
+        announced = `${unverified ? 'Possible time (availability unknown)' : 'Free time'}: ${clockOf(at)}–${clockOf(at + length)}`
         return
       }
     }
@@ -257,7 +281,7 @@
             {#if row.unknown}
               <span class="question" aria-hidden="true">?</span>
             {/if}
-            {#each row.busy as busy (busy[0])}
+            {#each row.busy as busy (busy.from)}
               <span class="busy" style={position(busy)} title={span(busy)}></span>
             {/each}
           </span>

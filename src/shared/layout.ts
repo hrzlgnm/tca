@@ -248,6 +248,11 @@ export function wallAt(instant: string | number, zone: string): WallTime {
   return wallTime(day, Math.floor(hours * 60 + 1e-6))
 }
 
+/** Whether `wall` exists in `zone`: a spring-forward gap skips an hour. */
+export function wallExists(wall: WallTime, zone: string): boolean {
+  return zonedInstants(wall, zone).some((instant) => wallAt(Date.parse(instant), zone) === wall)
+}
+
 /** The instant (RFC 3339, UTC) a wall time names in `zone`. In a
  * spring-forward's gap it lands after the gap; across a fall-back's
  * repeated hour, on the first pass. */

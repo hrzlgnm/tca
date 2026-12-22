@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type {
   AttendeeAvailability,
+  BusyPeriod,
   EventFields,
   FreeBusyView,
   MutationResult,
@@ -4804,6 +4805,13 @@ test('an attendee added again with another name or role is a change', async () =
   })
 })
 
+const period = (start: string, end: string): BusyPeriod => ({
+  start,
+  end,
+  startUtc: `${start}:00Z`,
+  endUtc: `${end}:00Z`,
+})
+
 const availability = (
   address: string,
   busy: [string, string][],
@@ -4811,7 +4819,12 @@ const availability = (
 ): AttendeeAvailability => ({
   address,
   name: null,
-  busy: busy.map(([start, end]) => ({ start, end })),
+  busy: busy.map(([start, end]) => ({
+    start,
+    end,
+    startUtc: `${start}:00Z`,
+    endUtc: `${end}:00Z`,
+  })),
   unknown: null,
   required: true,
   ...more,
@@ -4835,7 +4848,7 @@ async function openFinder(view: FreeBusyView) {
 
 test('the finder shows each attendee’s busy time and never shows unknown as free', async () => {
   const { sent, popover } = await openFinder({
-    own: [{ start: '2026-12-16T08:00', end: '2026-12-16T09:00' }],
+    own: [period('2026-12-16T08:00', '2026-12-16T09:00')],
     attendees: [
       availability('ann@example.com', [['2026-12-16T09:00', '2026-12-16T10:00']], {
         name: 'Ann',
@@ -4874,7 +4887,7 @@ test('the finder shows each attendee’s busy time and never shows unknown as fr
 
 test('next free time respects required attendees and the user’s own Events', async () => {
   const { popover } = await openFinder({
-    own: [{ start: '2026-12-16T09:00', end: '2026-12-16T11:00' }],
+    own: [period('2026-12-16T09:00', '2026-12-16T11:00')],
     attendees: [
       availability('ann@example.com', [['2026-12-16T11:00', '2026-12-16T12:00']], {
         name: 'Ann',
@@ -4895,7 +4908,7 @@ test('next free time respects required attendees and the user’s own Events', a
 
 test('taking a time over fills the form and sends nothing until Save', async () => {
   const { sent, popover } = await openFinder({
-    own: [{ start: '2026-12-16T09:00', end: '2026-12-16T11:00' }],
+    own: [period('2026-12-16T09:00', '2026-12-16T11:00')],
     attendees: [availability('bob@example.com', [], { name: 'Bob' })],
     from: '2026-12-16T00:00',
     to: '2026-12-23T00:00',
@@ -4917,6 +4930,36 @@ test('taking a time over fills the form and sends nothing until Save', async () 
   )
 })
 
+test('a busy block that reads backwards on the wall clock still blocks', async () => {
+  // As across a fall-back: the wall clock repeats an hour, so a real period
+  // can read end-before-start. The instants are what it really covers.
+  const { popover } = await openFinder({
+    own: [],
+    attendees: [
+      {
+        address: 'ann@example.com',
+        name: 'Ann',
+        busy: [
+          {
+            start: '2026-12-16T09:45',
+            end: '2026-12-16T09:15',
+            startUtc: '2026-12-16T09:15:00Z',
+            endUtc: '2026-12-16T09:45:00Z',
+          },
+        ],
+        unknown: null,
+        required: true,
+      },
+    ],
+    from: '2026-12-16T00:00',
+    to: '2026-12-23T00:00',
+    unavailable: null,
+  })
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Next free' }))
+  // The block ends at 09:45Z, so the next slot starts there, not at 09:15.
+  expect(within(popover).getByRole('button', { name: 'Use 09:45–10:45' })).toBeTruthy()
+})
+
 test('an unavailable server leaves the finder usable and says what is missing', async () => {
   const { popover } = await openFinder({
     own: [],
@@ -4936,7 +4979,12 @@ test('an unavailable server leaves the finder usable and says what is missing', 
   }
   // Still usable: the buttons are there, and taking the planned time works.
   expect(within(popover).getByRole('button', { name: /^Use / })).toBeTruthy()
-  expect(within(popover).getByRole('button', { name: 'Next free' })).toBeTruthy()
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Next free' }))
+  // Nothing could be checked, so the found time is possible, not free.
+  const finder = within(popover).getByRole('region', { name: 'Find a time' })
+  expect(within(finder).getByRole('status').textContent).toContain(
+    'Possible time (availability unknown)',
+  )
 })
 
 test('a comma in a name is part of it, one after an address ends it', async () => {

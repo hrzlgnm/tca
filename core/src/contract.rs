@@ -205,8 +205,13 @@ pub struct OccurrenceView {
 #[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BusyPeriod {
+    /// Wall clock in the Display zone, `YYYY-MM-DDTHH:MM`.
     pub start: String,
     pub end: String,
+    /// The same endpoints as RFC 3339 UTC instants: across a DST change the
+    /// wall clock may read backwards, the instants never do.
+    pub start_utc: String,
+    pub end_utc: String,
 }
 
 /// One attendee's availability for a meeting being planned.
