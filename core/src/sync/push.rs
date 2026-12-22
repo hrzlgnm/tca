@@ -617,8 +617,12 @@ impl Sync {
                     // stale components.
                     let settled = stored.confirmed
                         || parse_fresh(&raw).is_ok_and(|read_back| {
-                            parse_fresh(&event.to_bytes())
-                                .is_ok_and(|written| written.to_bytes() == read_back.to_bytes())
+                            parse_fresh(&event.to_bytes()).is_ok_and(|written| {
+                                // Its scheduling marks are the server's
+                                // to rewrite, and prove nothing here.
+                                written.bytes_without_delivery()
+                                    == read_back.bytes_without_delivery()
+                            })
                         });
                     if !settled {
                         return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
@@ -639,6 +643,11 @@ impl Sync {
                             })
                         })
                     {
+                        // An unconfirmed write's read-back may be the
+                        // pre-write copy: no verdict yet, try later.
+                        if !stored.confirmed {
+                            return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
+                        }
                         return Ok(Outcome::at(
                             OutcomeKind::Conflict(pending::INVITATION_NOT_RESENT.into()),
                             change.revision,

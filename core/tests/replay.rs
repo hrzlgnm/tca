@@ -5935,3 +5935,43 @@ fn an_ignored_resend_is_a_conflict_not_a_success() {
         );
     }
 }
+
+#[test]
+fn a_resend_behind_a_receipt_settles_once_the_server_reports_it() {
+    let with = |status: &str| {
+        hosted().replace(
+            "RSVP=TRUE:mailto:guest",
+            &format!("RSVP=TRUE;SCHEDULE-STATUS={status}:mailto:guest"),
+        )
+    };
+    // The old failure may be the copy from before the write: no verdict yet.
+    for (stored, pushed, deferred) in [(with("1.1"), 1, 0), (with("5.1"), 0, 1)] {
+        let mut put = answer("PUT", "/cal/a.ics", "303 See Other", "", None);
+        put.headers = vec![("Location", "/receipt")];
+        let meeting = Meeting::new(
+            &with("5.1"),
+            vec![
+                answer("GET", "/cal/a.ics", "200 OK", &with("5.1"), Some("\"1\"")),
+                put,
+                answer("GET", "/receipt", "200 OK", "", None),
+                answer("GET", "/cal/a.ics", "200 OK", &stored, Some("\"2\"")),
+            ],
+        );
+        pending::queue_edit(
+            &lock(&meeting.store),
+            &meeting.target(),
+            Changes {
+                attendees: vec![tca_core::ical::AttendeeChange::Resend {
+                    address: "guest@example.org".into(),
+                }],
+                ..Changes::default()
+            },
+        )
+        .unwrap();
+        let report = meeting.push();
+        assert_eq!(
+            (report.pushed, report.deferred, report.conflicts),
+            (pushed, deferred, 0)
+        );
+    }
+}

@@ -22,7 +22,8 @@ export const DELIVERY_LABEL: Record<DeliveryState, string> = {
   failed: 'not delivered',
 }
 
-export const sameAddress = (one: string, other: string) => one.toLowerCase() === other.toLowerCase()
+export const sameAddress = (one: string, other: string) => asciiLower(one) === asciiLower(other)
+const asciiLower = (text: string) => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
 
 /** Reads a typed `ann@example.com` or `Ann Lee <ann@example.com>`; `null`
  * when it holds no address. The core has the final say on what is one. */

@@ -2536,10 +2536,22 @@ impl EventResource {
         let mut stripped = false;
         for item in &mut self.cst.items {
             if let IcalItem::Component(component) = item {
-                stripped |= strip_force_send(component);
+                stripped |= strip_params(component, &["SCHEDULE-FORCE-SEND"]);
             }
         }
         stripped
+    }
+
+    /// The bytes without what the server and tca tell each other about
+    /// delivery, to compare what an edit wrote with what came back.
+    pub(crate) fn bytes_without_delivery(&self) -> Vec<u8> {
+        let mut copy = self.clone();
+        for item in &mut copy.cst.items {
+            if let IcalItem::Component(component) = item {
+                strip_params(component, &["SCHEDULE-FORCE-SEND", "SCHEDULE-STATUS"]);
+            }
+        }
+        copy.to_bytes()
     }
 
     /// Applies an [`Edit::Update`] to the Primary. New times are written
@@ -5911,19 +5923,22 @@ where
     }
 }
 
-/// Removes every `SCHEDULE-FORCE-SEND` parameter in a component (and its
+/// Removes every parameter called one of `names` in a component (and its
 /// subcomponents), answering whether any was there.
-fn strip_force_send(component: &mut IcalCst<'_>) -> bool {
+fn strip_params(component: &mut IcalCst<'_>, names: &[&str]) -> bool {
     let mut stripped = false;
     for item in &mut component.items {
         match item {
             IcalItem::Prop(line) => {
                 let before = line.params.len();
-                line.params
-                    .retain(|param| !param.name.get().eq_ignore_ascii_case("SCHEDULE-FORCE-SEND"));
+                line.params.retain(|param| {
+                    !names
+                        .iter()
+                        .any(|name| param.name.get().eq_ignore_ascii_case(name))
+                });
                 stripped |= line.params.len() != before;
             }
-            IcalItem::Component(child) => stripped |= strip_force_send(child),
+            IcalItem::Component(child) => stripped |= strip_params(child, names),
             IcalItem::Opaque(_) => {}
         }
     }
