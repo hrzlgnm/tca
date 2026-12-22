@@ -7597,7 +7597,6 @@ fn a_server_without_scheduling_keeps_meetings_read_only_and_says_why() {
     assert_eq!(detail["occurrence"]["unscheduled"], true);
     for err in [
         retitle(&mut f, &hosted).unwrap_err(),
-        contract::delete_event(&mut f.store, &hosted, Scope::All, "UTC").unwrap_err(),
         // Nor can an Event become a meeting there.
         contract::update_event(
             &mut f.store,
@@ -7617,6 +7616,9 @@ fn a_server_without_scheduling_keeps_meetings_read_only_and_says_why() {
         ..EventFields::default()
     };
     contract::update_event(&mut f.store, &hosted, &reminders, Scope::All, "UTC").unwrap();
+    // So is clearing their own Calendar.
+    contract::delete_event(&mut f.store, &hosted, Scope::All, "UTC").unwrap();
+    assert!(f.store.local_event(f.cal, "hosted@tca").unwrap().is_none());
 }
 
 #[test]

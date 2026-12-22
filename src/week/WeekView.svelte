@@ -1199,10 +1199,11 @@
   const calendarPresent = (occurrence: OccurrenceView) =>
     calendars.some((calendar) => calendar.id === occurrence.id.calendarId && !calendar.gone)
   /** Whether the Occurrence can be deleted: a writable Event, or an
-   * incoming Invitation whose Calendar is writable, enabled and present. */
+   * incoming Invitation, or a Meeting of the user's that its server can't
+   * schedule, whose Calendar is writable, enabled and present. */
   const deletable = (occurrence: OccurrenceView) =>
     !occurrence.readOnly ||
-    (occurrence.isInvitation &&
+    ((occurrence.isInvitation || occurrence.unscheduled) &&
       !occurrence.calendarReadOnly &&
       !occurrence.calendarDisabled &&
       calendarPresent(occurrence))

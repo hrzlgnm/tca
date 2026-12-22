@@ -3218,7 +3218,9 @@ pub(crate) fn editable(
             ));
         }
     }
-    if context.unscheduled(&local) && !matches!(write, Write::Reminders) {
+    // Deleting stays possible: the user must be able to clear their own
+    // Calendar, also where nobody else will hear of it.
+    if context.unscheduled(&local) && !matches!(write, Write::Reminders | Write::Delete) {
         return Err(ApiError::new(
             ErrorKind::ReadOnly,
             "this server has no CalDAV scheduling, so the attendees wouldn't hear of a change",

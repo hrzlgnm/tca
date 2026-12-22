@@ -4860,13 +4860,16 @@ test('a Calendar whose server cannot invite says so before anyone is added', asy
   expect(popover.textContent).toContain("server can't send Invitations")
 })
 
-test('a meeting on a server without scheduling explains why it is read-only', async () => {
+test('a Meeting on a server without scheduling is read-only but can be deleted', async () => {
   const hosted = standup({ readOnly: true, unscheduled: true })
-  serve([hosted], { get_occurrence: () => hostedDetail(hosted) })
+  const sent = serve([hosted], { get_occurrence: () => hostedDetail(hosted) })
   render(WeekView, { zone: 'UTC' })
   const popover = await openInvitation('Standup')
   await waitFor(() => expect(popover.textContent).toContain("attendees wouldn't hear of a change"))
-  expect(within(popover).queryByRole('button', { name: 'Delete' })).toBeNull()
+  expect(popover.textContent).toContain('Delete removes it without telling them')
+  expect(within(popover).queryByRole('textbox', { name: 'Title' })).toBeNull()
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Delete' }))
+  await waitFor(() => expect(sent.map(([command]) => command)).toEqual(['delete_event']))
 })
 
 test.each([

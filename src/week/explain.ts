@@ -26,6 +26,8 @@ export function conflictText(reason: string): string {
       return 'The server did not send the Invitation again.'
     case 'read-only':
       return 'The Event is no longer yours to change, so your change was not sent.'
+    case 'meeting-cannot-move':
+      return "It has attendees by now, so it can't move to another Calendar: they would be told it is cancelled."
     case 'event-gone':
       return 'The Event is gone from the server, so your change was not sent.'
     case 'occurrence-gone':

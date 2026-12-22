@@ -1267,7 +1267,11 @@
         </div>
       {/if}
       <p>
-        {occurrence ? readOnlyReason(occurrence) : ''}{deletable ? '; Delete removes it.' : '.'}
+        {occurrence ? readOnlyReason(occurrence) : ''}{!deletable
+          ? '.'
+          : occurrence?.unscheduled
+            ? '. Delete removes it without telling them.'
+            : '; Delete removes it.'}
       </p>
       {#if detail?.meetingUrl}
         <div class="actions">

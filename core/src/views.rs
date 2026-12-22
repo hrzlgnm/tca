@@ -158,7 +158,8 @@ impl Context {
     }
 
     /// Whether the user organizes the Event but its server delivers nothing:
-    /// a change would silently leave the attendees with the old meeting.
+    /// a change would silently leave the attendees with the old meeting, so
+    /// it is read-only, apart from Reminders and its deletion.
     pub(crate) fn unscheduled(&self, local: &LocalEvent) -> bool {
         !self.scheduling(local.calendar) && local.event.organized_by_me(self.me(local.calendar))
     }
