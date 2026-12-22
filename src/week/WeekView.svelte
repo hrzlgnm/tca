@@ -1194,6 +1194,11 @@
             ? 'Your Reply could not be delivered'
             : 'An Invitation could not be delivered'
           : undefined
+  /** The same, for the end of the card's accessible name. */
+  const unsettledLabel = (occurrence: OccurrenceView) => {
+    const text = unsettled(occurrence)
+    return text ? `, ${lowerFirst(text)}` : ''
+  }
   /** Its Calendar is listed and still on the server. */
   const calendarPresent = (occurrence: OccurrenceView) =>
     calendars.some((calendar) => calendar.id === occurrence.id.calendarId && !calendar.gone)
@@ -4159,7 +4164,9 @@
             ? ' ›'
             : ''}, all day{bar.occurrence.categories.length
             ? `, ${bar.occurrence.categories.join(', ')}`
-            : ''}{classOf ? `, ${classOf}` : ''}{bar.occurrence.declined ? ', declined' : ''}"
+            : ''}{classOf ? `, ${classOf}` : ''}{bar.occurrence.declined
+            ? ', declined'
+            : ''}{unsettledLabel(bar.occurrence)}"
           aria-current={key(bar.occurrence) === selectedKey || undefined}
           onclick={() => ghostBar || openPopover(bar.occurrence)}
           style="left:calc({first.left}% + 3px); width:calc({last.left +
@@ -4262,7 +4269,9 @@
                     ? `, ${card.occurrence.categories.join(', ')}`
                     : ''}{classOf ? `, ${classOf}` : ''}{card.occurrence.declined
                     ? ', declined'
-                    : ''}{isTracked(card.occurrence) ? ', tracked' : ''}"
+                    : ''}{isTracked(card.occurrence) ? ', tracked' : ''}{unsettledLabel(
+                    card.occurrence,
+                  )}"
                   title={unsettled(card.occurrence)}
                   style="top:{card.start * HOUR + 1}px; height:{Math.max(
                     card.end - card.start,

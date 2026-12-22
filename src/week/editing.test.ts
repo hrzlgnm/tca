@@ -4819,6 +4819,7 @@ test.each([
   for (const name of [/Standup/, /Offsite/]) {
     const card = await screen.findByRole('article', { name })
     expect(card.title).toBe(says)
+    expect(card.getAttribute('aria-label')?.toLowerCase()).toContain(says.toLowerCase())
     expect(card.matches('.pending, .conflict')).toBe(true)
   }
 })
