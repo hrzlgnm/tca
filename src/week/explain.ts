@@ -24,9 +24,9 @@ export function conflictText(reason: string): string {
     case 'scheduling-refused':
       return 'The server refused to schedule this Meeting, so nobody was told. Your change is kept here only.'
     case 'invitation-not-resent':
-      return 'The server did not send the Invitation again.'
+      return 'The server did not confirm that it sent the Invitation again.'
     case 'read-only':
-      return 'The Event is no longer yours to change, so your change was not sent.'
+      return 'The Event, or the Calendar it was to move to, is not yours to change, so your change was not sent.'
     case 'meeting-cannot-move':
       return "It has attendees by now, so it can't move to another Calendar: they would be told it is cancelled."
     case 'event-gone':

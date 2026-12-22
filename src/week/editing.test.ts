@@ -4835,7 +4835,8 @@ test('a cancelled Invitation says so and offers no Reply', async () => {
       ...hostedDetail(invite),
       organizer: { email: 'boss@example.com', name: 'Boss', isMe: false },
       attendees: [{ ...hostedDetail(invite).attendees[0], isMe: true }],
-      replySupported: false,
+      // Loaded before the cancellation: the Occurrence alone must do.
+      replySupported: true,
     }),
   })
   render(WeekView, { zone: 'UTC' })
@@ -4907,11 +4908,21 @@ test.each([
 test('an open popover follows an Invitation that is cancelled meanwhile', async () => {
   const invite = standup({ isInvitation: true, readOnly: true })
   const week = [invite]
-  serve(week, { get_occurrence: () => hostedDetail(invite) })
+  serve(week, {
+    get_occurrence: () => ({
+      ...hostedDetail(invite),
+      organizer: { email: 'boss@example.com', name: 'Boss', isMe: false },
+      attendees: [{ ...hostedDetail(invite).attendees[0], isMe: true }],
+      replySupported: true,
+    }),
+  })
   render(WeekView, { zone: 'UTC' })
   const popover = await openInvitation('Standup')
+  const accept = await within(popover).findByRole<HTMLButtonElement>('button', { name: /Accept/ })
+  expect(accept.disabled).toBe(false)
   expect(popover.textContent).not.toContain('Cancelled')
   week[0] = { ...invite, cancelled: true }
   await core!.emit('calendarChanged', { calendarIds: [1] })
   await waitFor(() => expect(popover.textContent).toContain('Its organizer cancelled it'))
+  expect(accept.disabled).toBe(true)
 })

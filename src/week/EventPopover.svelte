@@ -601,7 +601,8 @@
       choices.some((calendar) => calendar.id === occurrence?.id.calendarId),
   )
   /** A Reply needs a scheduling server and a Calendar tca may write. */
-  const replyable = $derived(!!detail?.replySupported && calendarWritable)
+  // The Occurrence follows a reload, the details don't: ask it too.
+  const replyable = $derived(!!detail?.replySupported && calendarWritable && !occurrence?.cancelled)
   /** Why answering is disabled, when an Invitation's controls are. */
   const replyBlocked = $derived.by(() => {
     if (!detail || !occurrence?.isInvitation || !myAttendee || replyable) return null
