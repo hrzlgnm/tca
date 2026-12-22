@@ -2735,7 +2735,6 @@ pub fn retry_reply(
     let local = editable(store, &context, id, Scope::All, Write::Reply)?;
     let me = context.me(local.calendar);
     let written = local.event.written_or_whole(id.recurrence_id.as_deref());
-    refuse_cancelled(&local, &written)?;
     // A waiting Reply keeps its exact target and answer, so retrying a
     // whole-Series answer never turns it into an Occurrence one.
     if let Some(change) = store.pending_changes()?.into_iter().rev().find(|change| {
@@ -2756,6 +2755,7 @@ pub fn retry_reply(
         ..
     })) = crate::intent::Intent::from_stored(&change.kind, &change.intent)
     {
+        refuse_cancelled(&local, &change.target.recurrence_id)?;
         // The waiting answer is only re-sent if it may still be delivered:
         // the attendee is still there and asks the server to schedule.
         let people = local.event.people(&change.target.recurrence_id);
@@ -2792,6 +2792,7 @@ pub fn retry_reply(
         && local.event.has_override(&written)
         && local.event.people(&written).me(me).is_some_and(answered);
     let recurrence_id = if scoped { written } else { String::new() };
+    refuse_cancelled(&local, &recurrence_id)?;
     let people = local.event.people(&recurrence_id);
     let mine = people.me(me).ok_or_else(|| {
         ApiError::new(

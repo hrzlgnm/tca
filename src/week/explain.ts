@@ -12,6 +12,7 @@ export function readOnlyReason(occurrence: OccurrenceView): string {
   if (occurrence.unscheduled) {
     return "This server can't send Invitations, so the attendees wouldn't hear of a change"
   }
+  if (occurrence.isInvitation && occurrence.cancelled) return 'Its organizer cancelled it'
   return occurrence.isInvitation ? 'Only a Reply can change it' : 'Only its organizer can change it'
 }
 

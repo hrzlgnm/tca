@@ -753,6 +753,8 @@
           now.categories.join('\u0000') !== open.categories.join('\u0000') ||
           now.isInvitation !== open.isInvitation ||
           now.readOnly !== open.readOnly ||
+          now.cancelled !== open.cancelled ||
+          now.unscheduled !== open.unscheduled ||
           now.calendarReadOnly !== open.calendarReadOnly)
       ) {
         editing = {
@@ -763,6 +765,8 @@
             categories: now.categories,
             isInvitation: now.isInvitation,
             readOnly: now.readOnly,
+            cancelled: now.cancelled,
+            unscheduled: now.unscheduled,
             calendarReadOnly: now.calendarReadOnly,
             calendarDisabled: now.calendarDisabled,
           },
@@ -2037,7 +2041,11 @@
   }
 
   /** Settles a Conflict; the core's announcement re-reads the week. */
+  let settling = false
   async function settle(changeId: number, how: 'retry' | 'discard') {
+    // One decision per Conflict: a second click must not send the other one.
+    if (settling) return
+    settling = true
     try {
       await (how === 'retry'
         ? commands.retryPendingChange(changeId)
@@ -2046,6 +2054,8 @@
       say(how === 'retry' ? 'Sending the change again' : 'Discarded the change')
     } catch (err) {
       fail(err)
+    } finally {
+      settling = false
     }
     reload()
   }

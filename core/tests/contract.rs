@@ -7918,3 +7918,38 @@ fn a_failed_invitation_to_one_occurrence_is_sent_again_for_that_one() {
         Some(("20261215T100000Z", vec!["one@example.org"]))
     );
 }
+
+#[test]
+fn a_cancelled_occurrence_does_not_block_retrying_the_series_reply() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let event =
+        &INVITE[INVITE.find("BEGIN:VEVENT").unwrap()..INVITE.find("END:VCALENDAR").unwrap()];
+    let day = "DTSTART;TZID=America/New_York:20261216T090000\r\n";
+    assert!(event.contains(day));
+    let cancelled = event.replace(
+        "UID:invite@tca\r\n",
+        "UID:invite@tca\r\nSTATUS:CANCELLED\r\n\
+         RECURRENCE-ID;TZID=America/New_York:20261217T090000\r\n",
+    );
+    let raw = INVITE
+        .replace(day, &format!("{day}RRULE:FREQ=DAILY;COUNT=3\r\n"))
+        .replace("END:VCALENDAR", &format!("{cancelled}END:VCALENDAR"));
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), raw.as_bytes())
+        .unwrap();
+    let series = id(f.cal, "invite@tca", None);
+    contract::reply_event(
+        &mut f.store,
+        &series,
+        contract::Partstat::Accepted,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let one = id(f.cal, "invite@tca", Some("20261217T090000"));
+    contract::retry_reply(&mut f.store, &one, "UTC").unwrap();
+    let changes = f.store.pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].target.recurrence_id, "");
+}

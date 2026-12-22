@@ -4843,7 +4843,8 @@ test('a cancelled Invitation says so and offers no Reply', async () => {
   expect(screen.getByRole('article', { name: /Standup.*, cancelled/ })).toBeTruthy()
   const accept = await within(popover).findByRole('button', { name: /Accept/ })
   expect((accept as HTMLButtonElement).disabled).toBe(true)
-  expect(popover.textContent).toContain('Its organizer cancelled it')
+  expect(popover.textContent).toContain('Its organizer cancelled it; Delete removes it.')
+  expect(popover.textContent).not.toContain('Only a Reply')
   expect(within(popover).getByRole('button', { name: 'Delete' })).toBeTruthy()
 })
 
@@ -4856,7 +4857,10 @@ test('a Calendar whose server cannot invite says so before anyone is added', asy
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Standup' })
   const input = await within(popover).findByRole('textbox', { name: 'Add attendee' })
-  expect((input as HTMLInputElement).disabled).toBe(true)
+  expect((input as HTMLInputElement).readOnly).toBe(true)
+  expect(input.getAttribute('aria-disabled')).toBe('true')
+  const why = document.getElementById(input.getAttribute('aria-describedby') ?? '')
+  expect(why?.textContent).toContain('nobody can be invited here')
   expect(popover.textContent).toContain("server can't send Invitations")
 })
 
@@ -4890,7 +4894,24 @@ test.each([
   const popover = await screen.findByRole('dialog', { name: 'Standup' })
   const conflict = await within(popover).findByRole('group', { name: 'Conflict' })
   expect(conflict.textContent).toContain('refused to schedule this Meeting')
-  await fireEvent.click(within(conflict).getByRole('button', { name: button }))
+  const choice = within(conflict).getByRole('button', { name: button })
+  const other = within(conflict)
+    .getAllByRole('button')
+    .find((one) => one !== choice)!
+  // Both at once: only the first counts.
+  await Promise.all([fireEvent.click(choice), fireEvent.click(other)])
   await waitFor(() => expect(sent).toEqual([[command, { changeId: 7 }]]))
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull())
+})
+
+test('an open popover follows an Invitation that is cancelled meanwhile', async () => {
+  const invite = standup({ isInvitation: true, readOnly: true })
+  const week = [invite]
+  serve(week, { get_occurrence: () => hostedDetail(invite) })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Standup')
+  expect(popover.textContent).not.toContain('Cancelled')
+  week[0] = { ...invite, cancelled: true }
+  await core!.emit('calendarChanged', { calendarIds: [1] })
+  await waitFor(() => expect(popover.textContent).toContain('Its organizer cancelled it'))
 })

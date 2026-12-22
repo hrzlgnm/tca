@@ -203,6 +203,8 @@
   /** Enter and comma add the typed attendee, Backspace on an empty input
    * removes the last one, as in the Category field. */
   function onAttendeeKey(event: KeyboardEvent) {
+    // Focusable without scheduling, so its explanation is read out.
+    if (!schedules) return
     if (event.isComposing || event.keyCode === 229) {
       if (event.key === 'Enter') event.preventDefault()
       event.stopPropagation()
@@ -1642,11 +1644,16 @@
           <input
             aria-label="Add attendee"
             aria-invalid={repeatError === 'attendees'}
-            aria-describedby={repeatError === 'attendees' ? errorId : undefined}
+            aria-describedby={[
+              repeatError === 'attendees' ? errorId : null,
+              schedules ? null : 'no-scheduling',
+            ]
+              .filter(Boolean)
+              .join(' ') || undefined}
             placeholder="Add attendee by email address"
             autocomplete="off"
-            aria-describedby={schedules ? undefined : 'no-scheduling'}
-            disabled={!schedules}
+            aria-disabled={!schedules}
+            readonly={!schedules}
             bind:value={attendeeInput}
             bind:this={attendeeInputElement}
             oninput={() => refuse(null)}
