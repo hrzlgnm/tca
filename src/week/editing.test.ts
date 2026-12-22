@@ -1875,6 +1875,20 @@ test("dragging a card's top edge resizes its start, keeping the end (#550)", asy
   expect(sent[0][1].fields).toEqual({ start: '2026-12-16T10:00', end: '2026-12-16T11:00' })
 })
 
+test('a continuation piece of a multi-day Event moves, never resizes the end it does not hold (#550 review)', async () => {
+  const sent = serve([timed('Trip', '2026-12-16T22:00:00Z', '2026-12-17T02:00:00Z')])
+  render(WeekView, { zone: 'UTC' })
+  const pieces = await screen.findAllByRole('article', { name: /Trip/ })
+  sizeGrid()
+  // Thursday's piece runs 00:00–02:00: its top is a continuation, not the
+  // Event's start, so a press there moves the whole Event.
+  const second = pieces[1]
+  second.getBoundingClientRect = () => new DOMRect(0, 0, 50, 2 * HOUR)
+  await drag(second, point(3, 0), point(3, 1))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual({ start: '2026-12-16T23:00', end: '2026-12-17T03:00' })
+})
+
 test('a start drag on an Event shorter than a snap step never lengthens it (#550)', async () => {
   const sent = serve([timed('Standup', '2026-12-16T09:00:00Z', '2026-12-16T09:05:00Z')])
   render(WeekView, { zone: 'UTC' })

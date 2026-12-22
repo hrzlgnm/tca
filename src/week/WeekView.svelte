@@ -2535,8 +2535,10 @@
       origin = { ...times, length: moved.get(key(occurrence))?.length ?? times.length }
       const box = card!.getBoundingClientRect()
       const grabbed = movable(occurrence) ? resizeEdge(box, event.clientY) : null
-      kind = grabbed ? 'resize' : 'move'
-      edge = grabbed
+      // A continuation piece has no strip for the end it does not hold.
+      const allowed = card!.dataset.edges?.split(' ').filter(Boolean) ?? []
+      edge = grabbed && allowed.includes(grabbed) ? grabbed : null
+      kind = edge ? 'resize' : 'move'
     }
     // Days count too: the press may be on a later day's piece of the card.
     const grip = wallMinutes(origin.start, point)
@@ -4185,6 +4187,16 @@
                 {@const to = clockText(card.endLabel)}
                 {@const ghostly = isGhost(card.occurrence)}
                 {@const classOf = classMark(card.occurrence.class)}
+                {@const times = span(card.occurrence)}
+                {@const day = visibleDays[card.day]}
+                <!-- Only the piece holding an end may resize it: a
+                     continuation piece starts at 0 or ends at 24. -->
+                {@const startHere = !!times && splitWall(times.start).day === day}
+                {@const endHere =
+                  !!times &&
+                  (splitWall(times.end).day === day ||
+                    (splitWall(times.end).minutes === 0 &&
+                      addDays(day, 1) === splitWall(times.end).day))}
                 <article
                   class="ev"
                   class:ghost={ghostly}
@@ -4192,6 +4204,7 @@
                   class:selected={key(card.occurrence) === selectedKey}
                   class:movable={movable(card.occurrence)}
                   data-key={ghostly ? 'ghost' : key(card.occurrence)}
+                  data-edges={`${startHere ? 'start' : ''} ${endHere ? 'end' : ''}`.trim()}
                   aria-current={key(card.occurrence) === selectedKey || undefined}
                   class:stacked={card.lane > 0 && card.lanes === 2}
                   class:short={card.end - card.start < 0.5}
@@ -4243,8 +4256,8 @@
                     <div class="d">{card.occurrence.description}</div>
                   {/if}
                   {#if movable(card.occurrence)}
-                    <span class="edge start" aria-hidden="true"></span>
-                    <span class="edge end" aria-hidden="true"></span>
+                    {#if startHere}<span class="edge start" aria-hidden="true"></span>{/if}
+                    {#if endHere}<span class="edge end" aria-hidden="true"></span>{/if}
                   {/if}
                 </article>
               {/each}
