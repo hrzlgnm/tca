@@ -329,7 +329,7 @@
             {#each ABSENCE_TYPES as one (one.type)}
               <button
                 type="button"
-                class:on={one.type === absenceType}
+                class={{ on: one.type === absenceType }}
                 aria-pressed={one.type === absenceType}
                 onclick={() => pickType(one.type)}
               >
@@ -391,7 +391,7 @@
               {#each SICK_NOTE_OPTIONS as option (option.label)}
                 <button
                   type="button"
-                  class:on={option.value === sickNote}
+                  class={{ on: option.value === sickNote }}
                   aria-pressed={option.value === sickNote}
                   onclick={() => pickSickNote(option.value)}
                 >

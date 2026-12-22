@@ -255,8 +255,7 @@
       {/each}
       <input
         type="color"
-        class="custom"
-        class:active={!isPreset(calendar.color)}
+        class={['custom', { active: !isPreset(calendar.color) }]}
         aria-label={`Custom colour for ${calendar.name}`}
         title="Custom colour"
         value={calendar.color}

@@ -98,8 +98,7 @@
             {/each}
             <input
               type="color"
-              class="custom"
-              class:active={colorOf.has(key) && !isPreset(colorOf.get(key))}
+              class={['custom', { active: colorOf.has(key) && !isPreset(colorOf.get(key)) }]}
               aria-label={`Custom colour for ${category}`}
               title="Custom colour"
               value={colorOf.get(key) ?? NEUTRAL_COLOR}
