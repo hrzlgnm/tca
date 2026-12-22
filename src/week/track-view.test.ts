@@ -19,6 +19,7 @@ import {
   anOccurrence,
   aTimeEntry,
   fakeCore,
+  rangeReads,
   zoned,
   type FakeCore,
 } from '../testing/fake-core'
@@ -94,6 +95,8 @@ interface Served {
   suggestionGate?: Promise<void>
   /** What `get_last_used_choice` answers (#126). */
   lastUsed?: unknown
+  /** Whether the Time tracking range read fails right now. */
+  failTrackingRange?: () => boolean
   /** How many initial `get_clockodo_status` reads fail (#126 review). */
   statusFailures?: number
   /** What `get_clockodo_pickers` answers, instead of the booking lists: the
@@ -158,13 +161,14 @@ function serve(served: Served) {
   }
   core = fakeCore({
     list_calendars: calendars,
-    get_range: () =>
+    ...rangeReads(() =>
       served.rangeGate
         ? served.rangeGate.then(() => ({
             occurrences: served.occurrences ?? [],
             timeEntries: live,
           }))
         : { occurrences: served.occurrences ?? [], timeEntries: live },
+    ),
     spell_model_enabled: () => served.spellModel ?? false,
     check_spelling: (args: Args) => served.spellAnswer?.((args as { text: string }).text) ?? null,
     get_clockodo_status: () => {
@@ -174,6 +178,12 @@ function serve(served: Served) {
       }
       return served.tracker ?? null
     },
+    ...(served.failTrackingRange && {
+      get_time_tracking_range: () => {
+        if (served.failTrackingRange!()) throw { kind: 'internal', message: 'range boom' }
+        return { timeEntries: live, absences: [] }
+      },
+    }),
     refresh_time_entries: () => (served.refreshGate ? served.refreshGate.then(() => null) : null),
     get_occurrence: (args: Args) => {
       const { id } = args as { id: OccurrenceView['id'] }
@@ -1263,6 +1273,23 @@ test('navigating during the Calendar refresh re-reads the shown week (#218)', as
   expect(calls.filter(([cmd]) => cmd === 'refresh_time_entries')).toHaveLength(2)
 })
 
+test('a failed range read says so instead of booking on old data in the Calendar view', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  let failing = false
+  serve({ tracker: ada, failTrackingRange: () => failing })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: 'Time tracking' })
+
+  failing = true
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect((await screen.findByRole('alert')).textContent).toContain('range boom')
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  failing = false
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect(await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeTruthy()
+})
+
 test('an Absence dialog opened during the Calendar read is not stacked on (#218)', async () => {
   localStorage.setItem('tca.weekView', 'calendar')
   const served: Served = { tracker: ada }
@@ -1371,10 +1398,12 @@ test('a booking in flight is drawn at once, marked, and replaced by Clockodo’s
 
     // A range refresh while it is in flight neither drops it nor doubles it:
     // the projection reconciles by its own identity.
-    const reads = calls.filter(([cmd]) => cmd === 'get_range').length
+    const reads = calls.filter(([cmd]) => cmd === 'get_time_tracking_range').length
     await core!.emit('timeEntriesChanged', null)
     await waitFor(() =>
-      expect(calls.filter(([cmd]) => cmd === 'get_range').length).toBeGreaterThan(reads),
+      expect(calls.filter(([cmd]) => cmd === 'get_time_tracking_range').length).toBeGreaterThan(
+        reads,
+      ),
     )
     expect(screen.getAllByRole('button', { name: /Acme, Meetings, 10:30/ })).toHaveLength(1)
   } finally {
@@ -1417,10 +1446,12 @@ test('a range that already lists the booking draws it once, not beside its proje
     await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
     await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
 
-    const reads = calls.filter(([cmd]) => cmd === 'get_range').length
+    const reads = calls.filter(([cmd]) => cmd === 'get_time_tracking_range').length
     await core!.emit('timeEntriesChanged', null)
     await waitFor(() =>
-      expect(calls.filter(([cmd]) => cmd === 'get_range').length).toBeGreaterThan(reads),
+      expect(calls.filter(([cmd]) => cmd === 'get_time_tracking_range').length).toBeGreaterThan(
+        reads,
+      ),
     )
     // The range is authoritative: one entry, the confirmed one, drawn as
     // such rather than twice beside the temporary projection.
@@ -1474,10 +1505,12 @@ test('a pre-existing overlapping entry does not swallow the in-flight projection
   // A refresh whose range holds the earlier entry: it was there before the
   // booking, so it is not this booking's confirmation — the projection
   // stays visible beside it, still marked in flight.
-  const reads = calls.filter(([cmd]) => cmd === 'get_range').length
+  const reads = calls.filter(([cmd]) => cmd === 'get_time_tracking_range').length
   await core!.emit('timeEntriesChanged', null)
   await waitFor(() =>
-    expect(calls.filter(([cmd]) => cmd === 'get_range').length).toBeGreaterThan(reads),
+    expect(calls.filter(([cmd]) => cmd === 'get_time_tracking_range').length).toBeGreaterThan(
+      reads,
+    ),
   )
   const temporary = screen.getByRole('button', { name: /^Acme, Meetings, 10:30/ })
   expect(temporary.getAttribute('aria-busy')).toBe('true')
@@ -1960,7 +1993,7 @@ test('a failed drop resyncs from Clockodo before reloading (#126 review)', async
     expect(failed).toBeGreaterThan(-1)
     const refreshed = cmds.indexOf('refresh_time_entries', failed + 1)
     expect(refreshed).toBeGreaterThan(failed)
-    expect(cmds.indexOf('get_range', refreshed + 1)).toBeGreaterThan(refreshed)
+    expect(cmds.indexOf('get_time_tracking_range', refreshed + 1)).toBeGreaterThan(refreshed)
   })
 })
 
@@ -1989,12 +2022,14 @@ test('a week switch while a failed drop resyncs does not paint the stale rows', 
     expect(failed).toBeGreaterThan(-1)
     expect(cmds.indexOf('refresh_time_entries', failed + 1)).toBeGreaterThan(failed)
   })
-  const reads = calls.filter(([cmd]) => cmd === 'get_range').length
+  const reads = calls.filter(([cmd]) => cmd === 'get_time_tracking_range').length
   await fireEvent.keyDown(window, { key: 'l' })
   await screen.findByRole('button', { name: /W52/ })
   // The preload was dropped before the refresh, so the switch reads again.
   await waitFor(() =>
-    expect(calls.filter(([cmd]) => cmd === 'get_range').length).toBeGreaterThan(reads),
+    expect(calls.filter(([cmd]) => cmd === 'get_time_tracking_range').length).toBeGreaterThan(
+      reads,
+    ),
   )
   releaseRefresh()
 })
@@ -2928,7 +2963,7 @@ test('a booking dialog closed by a refresh hands focus to the view switch', asyn
   await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
 
   occurrences.splice(0, 1, { ...planning, class: 'private' })
-  await core!.emit('timeEntriesChanged', null)
+  await core!.emit('calendarChanged', null)
 
   await waitFor(() => expect(screen.queryByRole('dialog', { name: /Track “Planning”/ })).toBeNull())
   const modes = screen.getByRole('group', { name: 'Week view' })
@@ -2954,7 +2989,7 @@ test('an open Event that turns private loses its marker on refresh', async () =>
   await screen.findByRole('dialog', { name: 'Planning' })
 
   occurrences.splice(0, 1, { ...planning, class: 'private' })
-  await core!.emit('timeEntriesChanged', null)
+  await core!.emit('calendarChanged', null)
 
   await waitFor(() =>
     expect(

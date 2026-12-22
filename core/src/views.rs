@@ -203,7 +203,7 @@ pub(crate) fn find_placed(
     let window = match id.recurrence_id.as_deref() {
         Some(identity) => reach(identity)?,
         // Every Occurrence of a Series has an identity; a one-off has a
-        // single Occurrence, wherever get_range found it.
+        // single Occurrence, wherever get_calendar_range found it.
         None if local.event.is_series() => return None,
         None => Timestamp::MIN..Timestamp::MAX,
     };

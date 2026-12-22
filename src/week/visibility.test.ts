@@ -7,7 +7,14 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { CalendarView, OccurrenceView, TimeEntryView } from '../contract'
-import { aCalendar, anOccurrence, fakeCore, zoned, type FakeCore } from '../testing/fake-core'
+import {
+  aCalendar,
+  anOccurrence,
+  fakeCore,
+  rangeReads,
+  zoned,
+  type FakeCore,
+} from '../testing/fake-core'
 import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
 
@@ -52,7 +59,10 @@ function serve(served: Served) {
   let calendars = served.calendars
   core = fakeCore({
     list_calendars: () => (served.listed ?? Promise.resolve()).then(() => calendars),
-    get_range: () => ({ occurrences: served.occurrences ?? [], timeEntries: served.entries ?? [] }),
+    ...rangeReads(() => ({
+      occurrences: served.occurrences ?? [],
+      timeEntries: served.entries ?? [],
+    })),
     set_calendar_hidden: (args: Record<string, unknown>) => {
       const { calendarId, hidden } = args as { calendarId: number; hidden: boolean }
       if (served.refuse?.includes(calendarId)) throw { kind: 'internal', message: 'disk full' }

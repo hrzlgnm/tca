@@ -131,15 +131,13 @@
           // the authority on what sits on these dates.
           await commands.refreshTimeEntries(from, to, readZone)
           if (cancelled) return
-          const range = await commands.getRange({
+          const range = await commands.getTimeTrackingRange({
             fromDate: from,
             toDate: to,
-            calendarIds: [],
             displayZone: readZone,
-            includeTimeEntries: true,
           })
           if (cancelled) return
-          spanEntries = range.timeEntries ?? []
+          spanEntries = range.timeEntries
           spanRead = 'ready'
         } catch (err) {
           if (cancelled) return

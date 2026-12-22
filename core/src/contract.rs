@@ -39,7 +39,8 @@ use crate::{
     views,
 };
 
-/// The longest range [`get_range`] answers, in days: a leap year.
+/// The longest range either domain's range read answers, in days: a leap
+/// year.
 const MAX_RANGE_DAYS: i32 = 366;
 
 /// `calendarChanged`'s payload: the Calendars whose Occurrences changed.
@@ -376,18 +377,28 @@ pub struct ReminderView {
     pub end_at: Option<String>,
 }
 
-/// [`get_range`]'s question. Dates are in the Display zone; both ends are
-/// included.
+/// [`get_calendar_range`]'s question. Dates are in the Display zone; both
+/// ends are included.
 #[derive(specta::Type, Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RangeQuery {
+pub struct CalendarRangeQuery {
     pub from_date: String,
     pub to_date: String,
     /// The Calendars to show; empty means none.
     pub calendar_ids: Vec<i64>,
     /// An IANA zone name, from `Intl`.
     pub display_zone: String,
-    pub include_time_entries: bool,
+}
+
+/// [`get_time_tracking_range`]'s question. Dates are in the Display zone;
+/// both ends are included.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeTrackingRangeQuery {
+    pub from_date: String,
+    pub to_date: String,
+    /// An IANA zone name, from `Intl`.
+    pub display_zone: String,
 }
 
 /// A Time entry in the lane, read-only: a span of work in the Time
@@ -529,18 +540,20 @@ pub(crate) fn absence_view(absence: StoredAbsence) -> AbsenceView {
     }
 }
 
-/// [`get_range`]'s answer.
+/// [`get_calendar_range`]'s answer.
 #[derive(specta::Type, Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RangeView {
+pub struct CalendarRangeView {
     pub occurrences: Vec<OccurrenceView>,
-    /// Left out when the lane wasn't asked for.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub time_entries: Option<Vec<TimeEntryView>>,
+}
+
+/// [`get_time_tracking_range`]'s answer.
+#[derive(specta::Type, Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeTrackingRangeView {
+    pub time_entries: Vec<TimeEntryView>,
     /// The connected login's Absences overlapping the range (#128).
-    /// Left out with the Time entries, when tracking wasn't asked for.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub absences: Option<Vec<AbsenceView>>,
+    pub absences: Vec<AbsenceView>,
 }
 
 /// An organizer, as the popover shows them.
@@ -1827,7 +1840,10 @@ pub fn dismiss_reminder(
 
 /// Every Occurrence in the Calendars asked for, from `fromDate` to
 /// `toDate` in the Display zone, in time order.
-pub fn get_range(store: &Store, query: &RangeQuery) -> Result<RangeView, ApiError> {
+pub fn get_calendar_range(
+    store: &Store,
+    query: &CalendarRangeQuery,
+) -> Result<CalendarRangeView, ApiError> {
     let display = display_zone(&query.display_zone)?;
     let window = range_window(&query.from_date, &query.to_date, &query.display_zone)?;
 
@@ -1841,28 +1857,26 @@ pub fn get_range(store: &Store, query: &RangeQuery) -> Result<RangeView, ApiErro
     let mut placed: Vec<(Timestamp, OccurrenceView)> =
         views::expand_events(&events, &context, &window, &display);
     placed.sort_by_key(|(at, _)| *at);
-    let time_entries = if query.include_time_entries {
-        Some(time_entries(store, &window)?)
-    } else {
-        None
-    };
-    // Absences ride along with the tracking ask (#128) and overlap by
-    // plain calendar date: the range's own dates, lexicographically.
-    let absences = if query.include_time_entries {
-        Some(
-            store
-                .absences_overlapping(&query.from_date, &query.to_date)?
-                .into_iter()
-                .map(absence_view)
-                .collect(),
-        )
-    } else {
-        None
-    };
-    Ok(RangeView {
+    Ok(CalendarRangeView {
         occurrences: placed.into_iter().map(|(_, view)| view).collect(),
-        time_entries,
-        absences,
+    })
+}
+
+/// The cached Time entries and Absences from `fromDate` to `toDate` in the
+/// Display zone. Entries are clipped to the range; Absences (#128) overlap
+/// it by plain calendar date.
+pub fn get_time_tracking_range(
+    store: &Store,
+    query: &TimeTrackingRangeQuery,
+) -> Result<TimeTrackingRangeView, ApiError> {
+    let window = range_window(&query.from_date, &query.to_date, &query.display_zone)?;
+    Ok(TimeTrackingRangeView {
+        time_entries: time_entries(store, &window)?,
+        absences: store
+            .absences_overlapping(&query.from_date, &query.to_date)?
+            .into_iter()
+            .map(absence_view)
+            .collect(),
     })
 }
 
@@ -2980,7 +2994,7 @@ pub fn list_pending_changes(store: &Store) -> Result<Vec<PendingChangeView>, Api
                 calendar_id: change.target.calendar.raw(),
                 uid,
                 // Stored as the resource writes it; the UI addresses by
-                // identity, as get_range hands it out.
+                // identity, as get_calendar_range hands it out.
                 recurrence_id: if change.target.recurrence_id.is_empty() {
                     None
                 } else {

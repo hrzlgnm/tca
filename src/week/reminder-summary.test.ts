@@ -3,7 +3,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { OccurrenceView, RangeQuery, ReminderView } from '../contract'
+import type { OccurrenceView, CalendarRangeQuery, ReminderView } from '../contract'
 import {
   aCalendar,
   aDetail,
@@ -31,12 +31,15 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
 /** The fake serving the current test, closed after it. */
 let core: FakeCore | undefined
 
-function serve(occurrences: (query: RangeQuery) => OccurrenceView[], more: FakeOverrides = {}) {
+function serve(
+  occurrences: (query: CalendarRangeQuery) => OccurrenceView[],
+  more: FakeOverrides = {},
+) {
   core = fakeCore({
     ...more,
     list_calendars: calendars,
-    get_range: (args: Args) => {
-      const query = (args as { query: RangeQuery }).query
+    get_calendar_range: (args: Args) => {
+      const query = (args as { query: CalendarRangeQuery }).query
       return { occurrences: occurrences(query) }
     },
   })

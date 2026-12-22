@@ -173,7 +173,8 @@ const pickers = () => ({ customers: [], projects: [], subprojects: [], services:
 const defaults = (): FakeOverrides => ({
   list_accounts: [],
   list_calendars: [],
-  get_range: { occurrences: [], timeEntries: [], absences: [] },
+  get_calendar_range: { occurrences: [] },
+  get_time_tracking_range: { timeEntries: [], absences: [] },
   sync_activity: { ...idleSyncActivity, calendarIds: [] },
   get_autostart: false,
   get_reminder_sound: true,
@@ -200,6 +201,28 @@ const defaults = (): FakeOverrides => ({
   get_clockodo_booking_pickers: pickers,
   get_occurrence: (args: Args) => aDetail(anOccurrence({ id: args.id as OccurrenceId })),
 })
+
+/** One week's data served to both domains' range reads. */
+export function rangeReads(
+  answer: (args: Args) => ServedRange | Promise<ServedRange>,
+): FakeOverrides {
+  return {
+    get_calendar_range: async (args: Args) => {
+      const { occurrences = [] } = await answer(args)
+      return { occurrences }
+    },
+    get_time_tracking_range: async (args: Args) => {
+      const { timeEntries = [], absences = [] } = await answer(args)
+      return { timeEntries, absences }
+    },
+  }
+}
+
+interface ServedRange {
+  occurrences?: OccurrenceView[]
+  timeEntries?: TimeEntryView[]
+  absences?: AbsenceView[]
+}
 
 /**
  * Fakes the core over IPC for one test: `overrides` win over the defaults,
