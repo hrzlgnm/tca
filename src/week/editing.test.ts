@@ -4583,10 +4583,10 @@ test('the organizer sees every answer and delivery, and can retry a failed one',
   )
   expect(ann.textContent).toContain('Ann <ann@example.com>')
   expect(ann.textContent).toContain('accepted, delivered')
-  expect(within(ann).queryByRole('button', { name: /Send the Invitation/ })).toBeNull()
+  expect(within(ann).queryByRole('button', { name: /Retry the Invitation/ })).toBeNull()
   expect(bob.textContent).toContain('no answer yet, not delivered')
   await fireEvent.click(
-    within(bob).getByRole('button', { name: 'Send the Invitation to bob@example.com again' }),
+    within(bob).getByRole('button', { name: 'Retry the Invitation to bob@example.com' }),
   )
   await waitFor(() =>
     expect(sent).toEqual([

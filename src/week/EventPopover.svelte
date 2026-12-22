@@ -1605,7 +1605,7 @@
                     <button
                       type="button"
                       class="pill"
-                      aria-label="Send the Invitation to {attendee.address} again"
+                      aria-label="Retry the Invitation to {attendee.address}"
                       onclick={() => {
                         onresend(state.email)
                         // The button goes with the failure: keep the focus.
