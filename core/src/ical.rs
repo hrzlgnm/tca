@@ -589,13 +589,20 @@ impl Changes {
     }
 
     /// Whether attendees get to see any of it: a change of only the user's
-    /// own Reminders or Categories is no update of the meeting.
+    /// own Reminders or Categories is no update of the meeting, nor is
+    /// sending the same Invitation again.
     fn updates_meeting(&self) -> bool {
+        let resends = |change: &AttendeeChange| matches!(change, AttendeeChange::Resend { .. });
         let own = Self {
             categories: self.categories.clone(),
             reminders: self.reminders.clone(),
             all_day: self.all_day,
             event_uid: self.event_uid.clone(),
+            attendees: if self.attendees.iter().all(resends) {
+                self.attendees.clone()
+            } else {
+                vec![]
+            },
             ..Self::default()
         };
         *self != own
@@ -652,6 +659,11 @@ pub enum AttendeeChange {
         address: String,
         name: Option<String>,
         role: Option<AttendeeRole>,
+    },
+    /// Asks the server to send the Invitation again, although nothing about
+    /// the meeting changed (RFC 6638 §7.2).
+    Resend {
+        address: String,
     },
 }
 
@@ -5799,7 +5811,8 @@ fn edit_attendees(component: &mut IcalCst<'static>, changes: &Changes) {
     for change in &changes.attendees {
         let (AttendeeChange::Add { address, .. }
         | AttendeeChange::Remove { address }
-        | AttendeeChange::Update { address, .. }) = change;
+        | AttendeeChange::Update { address, .. }
+        | AttendeeChange::Resend { address }) = change;
         let names = |item: &IcalItem<'_>| {
             matches!(item, IcalItem::Prop(line)
                 if line.name.get().eq_ignore_ascii_case("ATTENDEE")
@@ -5840,6 +5853,14 @@ fn edit_attendees(component: &mut IcalCst<'static>, changes: &Changes) {
                     {
                         set_param::<ROLE>(line, role.as_ical());
                     }
+                }
+            }
+            (AttendeeChange::Resend { .. }, Some(at)) => {
+                if let IcalItem::Prop(line) = &mut component.items[at] {
+                    // The failure is history once a new attempt is asked for.
+                    line.params
+                        .retain(|param| !param.name.get().eq_ignore_ascii_case("SCHEDULE-STATUS"));
+                    set_param::<SCHEDULE_FORCE_SEND>(line, "REQUEST");
                 }
             }
             // Already there, or already gone.

@@ -7532,6 +7532,32 @@ fn each_attendees_delivery_reads_from_the_resource() {
 }
 
 #[test]
+fn only_a_failed_invitation_is_sent_again() {
+    let mut f = fixture();
+    let hosted = add_meeting(&mut f, "me@example.org", "one@example.org");
+    let href = "/dav/calendars/me/work/hosted.ics";
+    let err =
+        contract::retry_invitation(&mut f.store, &hosted, "one@example.org", "UTC").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+
+    let raw = f.store.server_copy(f.cal, href).unwrap().unwrap().raw;
+    let raw = String::from_utf8(raw).unwrap().replace(
+        "PARTSTAT=ACCEPTED",
+        "SCHEDULE-STATUS=\"5.1\";PARTSTAT=ACCEPTED",
+    );
+    f.store
+        .record_server_copy(f.cal, href, Some("\"2\""), raw.as_bytes())
+        .unwrap();
+    assert_eq!(detail_of(&f, &hosted)["attendees"][0]["delivery"], "failed");
+    contract::retry_invitation(&mut f.store, &hosted, "one@example.org", "UTC").unwrap();
+    // On its way again, and not to be asked for twice.
+    let detail = detail_of(&f, &hosted);
+    assert_eq!(detail["attendees"][0]["delivery"], Value::Null);
+    assert_eq!(detail["occurrence"]["pending"], true);
+    contract::retry_invitation(&mut f.store, &hosted, "one@example.org", "UTC").unwrap_err();
+}
+
+#[test]
 fn an_attendee_edit_leaves_alone_who_the_user_did_not_see() {
     let mut f = fixture();
     // A room without an email address, and someone a sync brought in while

@@ -50,6 +50,7 @@ export const commands = {
 	updateEvent: (id: OccurrenceId, fields: EventFields, scope: Scope, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("update_event", { id, fields, scope, displayZone }, options),
 	replyEvent: (id: OccurrenceId, partstat: Partstat, scope: Scope, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("reply_event", { id, partstat, scope, displayZone }, options),
 	retryReply: (id: OccurrenceId, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("retry_reply", { id, displayZone }, options),
+	retryInvitation: (id: OccurrenceId, address: string, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("retry_invitation", { id, address, displayZone }, options),
 	deleteEvent: (id: OccurrenceId, scope: Scope, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("delete_event", { id, scope, displayZone }, options),
 	listPendingChanges: (options?: InvokeOptions) => __TAURI_INVOKE<PendingChangeView[]>("list_pending_changes", undefined, options),
 	discardPendingChange: (changeId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_pending_change", { changeId }, options),

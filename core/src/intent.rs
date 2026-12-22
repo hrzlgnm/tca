@@ -10,7 +10,8 @@
 use serde_json::{Value, json};
 
 use crate::ical::{
-    Changes, Edit, EditError, EventClass, EventResource, Kind, RecurrenceChange, SplitError,
+    AttendeeChange, Changes, Edit, EditError, EventClass, EventResource, Kind, RecurrenceChange,
+    SplitError,
 };
 
 /// Why an intent could not be replayed over a copy.
@@ -350,6 +351,21 @@ impl Intent {
     /// needs no answer.
     pub fn is_reply(&self) -> bool {
         matches!(self, Self::Edit(Edit::SetPartstat { .. }))
+    }
+
+    /// Whose Invitations this asks the server to send again.
+    pub fn resent_invitations(&self) -> Vec<&str> {
+        let Self::Edit(Edit::Update(changes)) = self else {
+            return vec![];
+        };
+        changes
+            .attendees
+            .iter()
+            .filter_map(|change| match change {
+                AttendeeChange::Resend { address } => Some(address.as_str()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The field changes of an edit or a Split.

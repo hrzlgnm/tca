@@ -536,8 +536,7 @@ impl Sync {
                     // of the canonical copy: a server that echoes it back does
                     // not get it stored (RFC 6638 §7.2).
                     let mut raw = stored.raw;
-                    if resend
-                        && let Ok(mut copy) = parse_fresh(&raw)
+                    if let Ok(mut copy) = parse_fresh(&raw)
                         && copy.strip_schedule_force_send()
                     {
                         raw = copy.to_bytes();
@@ -623,6 +622,28 @@ impl Sync {
                         });
                     if !settled {
                         return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
+                    }
+                    // As for a Reply: without a new delivery attempt on the
+                    // stored copy, the Invitation was not sent again.
+                    let resent = intent.resent_invitations();
+                    if !resent.is_empty()
+                        && !parse_fresh(&raw).is_ok_and(|copy| {
+                            let people = copy.people("");
+                            resent.iter().all(|address| {
+                                people
+                                    .attendees
+                                    .iter()
+                                    .find(|one| one.email().eq_ignore_ascii_case(address))
+                                    .is_none_or(|one| {
+                                        resend_delivered(one.schedule_status.as_deref())
+                                    })
+                            })
+                        })
+                    {
+                        return Ok(Outcome::at(
+                            OutcomeKind::Conflict(pending::INVITATION_NOT_RESENT.into()),
+                            change.revision,
+                        ));
                     }
                     lock(store).remove_change_at_revision(change.id, change.revision)?;
                     return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));

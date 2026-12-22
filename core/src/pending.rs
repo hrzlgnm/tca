@@ -49,6 +49,10 @@ pub const SCHEDULING_REFUSED: &str = "scheduling-refused";
 /// status, so the Reply cannot be confirmed as resent.
 pub const REPLY_NOT_RESENT: &str = "reply-not-resent";
 
+/// As [`REPLY_NOT_RESENT`], for an attendee's Invitation the user asked to
+/// have sent again.
+pub const INVITATION_NOT_RESENT: &str = "invitation-not-resent";
+
 /// A `Rejected by server: ⟨status⟩` Conflict, by the status the server
 /// answered with.
 pub fn rejected(status: u16) -> String {

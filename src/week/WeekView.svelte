@@ -115,6 +115,7 @@
   import { CLASS_LABEL, CLASS_ICON, classMark } from './event-class'
   import { calendarEntry } from './trackable'
   import {
+    mdiAccountMultiple,
     mdiAirplaneTakeoff,
     mdiAlarm,
     mdiArrowLeft,
@@ -1746,6 +1747,7 @@
     occurrence: OccurrenceView | null
     detail: OccurrenceDetail | null
     draft: Draft
+    focusOn?: 'title' | 'attendees'
   } | null>(null)
   let anchorOf = $state<Element | null>(null)
   // A core refusal of the last save, shown in the popover it kept open.
@@ -1800,7 +1802,7 @@
     }
   })
 
-  function openPopover(occurrence: OccurrenceView) {
+  function openPopover(occurrence: OccurrenceView, focusOn: 'title' | 'attendees' = 'title') {
     select(occurrence)
     const times = span(occurrence) ?? {
       start: `${occurrence.start}T00:00`,
@@ -1817,7 +1819,7 @@
     }
     anchorOf = cardElement(occurrence)
     saveError = null
-    editing = { occurrence, detail: null, draft }
+    editing = { occurrence, detail: null, draft, focusOn }
     return detailReader.open(occurrence.id, zone)
   }
 
@@ -1893,6 +1895,7 @@
         end: savedEnd,
         reminders,
         recurrence,
+        attendees,
       } = saved.fields
       const title = savedTitle ?? ''
       const start = savedStart ?? ''
@@ -1908,6 +1911,7 @@
         ...(location ? { location } : {}),
         ...(description ? { description } : {}),
         ...(categories?.length ? { categories } : {}),
+        ...(attendees?.after.length ? { attendees: attendees.after } : {}),
         ...(eventClass && eventClass !== 'public' ? { class: eventClass } : {}),
       }
       // The card is there the moment Create is pressed: a preview of its
@@ -2004,6 +2008,14 @@
       change(`Retried the Reply to “${occurrence.title}”`, () =>
         commands.retryReply(occurrence.id, zone),
       ),
+    )
+    if (result) await refreshDetail()
+  }
+
+  /** Asks the server to send an attendee's failed Invitation again. */
+  async function resend(occurrence: OccurrenceView, address: string) {
+    const result = await change(`Sending the Invitation to ${address} again`, () =>
+      commands.retryInvitation(occurrence.id, address, zone),
     )
     if (result) await refreshDetail()
   }
@@ -3164,6 +3176,11 @@
                   label: 'Move to calendar…',
                   icon: mdiCalendar,
                   run: () => selected && openPopover(selected),
+                },
+                {
+                  label: `Attendees of “${selected.title}”…`,
+                  icon: mdiAccountMultiple,
+                  run: () => selected && openPopover(selected, 'attendees'),
                 },
                 ...(selected.allDay
                   ? []
@@ -4582,6 +4599,7 @@
         {categorySuggestions}
         categoryColors={categoryColorOf}
         {saveError}
+        focusOn={editing.focusOn}
         deletable={editing.occurrence ? deletable(editing.occurrence) : false}
         onsave={saveEdit}
         ondelete={() => editing?.occurrence && remove(editing.occurrence)}
@@ -4595,6 +4613,7 @@
         onretry={editing.occurrence?.isInvitation
           ? () => editing?.occurrence && retry(editing.occurrence)
           : undefined}
+        onresend={(address) => editing?.occurrence && resend(editing.occurrence, address)}
       />
     {/key}
   {/if}

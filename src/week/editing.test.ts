@@ -82,6 +82,7 @@ function serve(occurrences: OccurrenceView[], more: FakeOverrides = {}) {
           'delete_event',
           'reply_event',
           'retry_reply',
+          'retry_invitation',
           'discard_pending_change',
           'retry_pending_change',
         ].map((cmd) => [cmd, result()]),
@@ -4005,7 +4006,9 @@ async function choose(popover: HTMLElement, label: string, option: string) {
 test('a new Event can repeat weekly, and the rule goes into the create call', async () => {
   const sent = serve([])
   render(WeekView, { zone: 'UTC' })
-  const popover = await openNewEvent()
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14.5))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
   const repeat = within(popover).getByRole('combobox', { name: 'Repeat' })
   expect(repeat.textContent).toContain('Does not repeat')
   await choose(popover, 'Repeat', 'Weekly')
@@ -4334,7 +4337,9 @@ test('an Invitation shows its repeat as details, with no Repeat controls', async
 test('an end date before the start keeps the popover open and says so', async () => {
   const sent = serve([])
   render(WeekView, { zone: 'UTC' })
-  const popover = await openNewEvent()
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14.5))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
   await choose(popover, 'Repeat', 'Weekly')
   await choose(popover, 'Ends', 'On a date')
   await fireEvent.input(within(popover).getByLabelText('Repeat until'), {
@@ -4533,4 +4538,159 @@ test("a read-only Event lists the Reminders that will fire, marking its Calendar
   expect(within(list).getByText('from Calendar')).toBeTruthy()
   // Nothing is editable from here.
   expect(within(popover).queryByRole('button', { name: 'Save reminders' })).toBeNull()
+})
+
+/** A meeting the user runs, with one failed and one answered Invitation. */
+const hostedDetail = (occurrence: OccurrenceView) =>
+  aDetail(occurrence, {
+    organizer: { email: 'me@example.com', name: 'Me', isMe: true },
+    attendees: [
+      {
+        email: 'ann@example.com',
+        name: 'Ann',
+        role: 'optional',
+        partstat: 'accepted',
+        delivery: 'delivered',
+        isMe: false,
+      },
+      {
+        email: 'bob@example.com',
+        name: null,
+        role: 'required',
+        partstat: 'needsAction',
+        delivery: 'failed',
+        isMe: false,
+      },
+    ],
+  })
+
+async function openHosted(more: Partial<OccurrenceView> = {}) {
+  const hosted = standup(more)
+  const sent = serve([hosted], { get_occurrence: () => hostedDetail(hosted) })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  await within(popover).findByRole('list', { name: 'Attendees' })
+  return { hosted, sent, popover }
+}
+
+test('the organizer sees every answer and delivery, and can retry a failed one', async () => {
+  const { hosted, sent, popover } = await openHosted()
+  const [ann, bob] = within(within(popover).getByRole('list', { name: 'Attendees' })).getAllByRole(
+    'listitem',
+  )
+  expect(ann.textContent).toContain('Ann <ann@example.com>')
+  expect(ann.textContent).toContain('accepted, delivered')
+  expect(within(ann).queryByRole('button', { name: /Send the Invitation/ })).toBeNull()
+  expect(bob.textContent).toContain('no answer yet, not delivered')
+  await fireEvent.click(
+    within(bob).getByRole('button', { name: 'Send the Invitation to bob@example.com again' }),
+  )
+  await waitFor(() =>
+    expect(sent).toEqual([
+      ['retry_invitation', { id: hosted.id, address: 'bob@example.com', displayZone: 'UTC' }],
+    ]),
+  )
+})
+
+test('the organizer adds and removes attendees by keyboard, keeping the others', async () => {
+  const { sent, popover } = await openHosted()
+  const input = within(popover).getByRole('textbox', { name: 'Add attendee' })
+  // Backspace on the empty field removes the last one.
+  await fireEvent.keyDown(input, { key: 'Backspace' })
+  await fireEvent.input(input, { target: { value: 'Cy Lee <cy@example.com>' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  // The same person twice is one attendee.
+  await fireEvent.input(input, { target: { value: 'ANN@example.com' } })
+  await fireEvent.keyDown(input, { key: ',' })
+  // What is typed when saving counts too.
+  await fireEvent.input(input, { target: { value: 'dee@example.com' } })
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][0]).toBe('update_event')
+  expect(sent[0][1].fields).toEqual({
+    attendees: {
+      before: [
+        { address: 'ann@example.com', name: 'Ann', role: 'optional' },
+        { address: 'bob@example.com', name: null, role: 'required' },
+      ],
+      after: [
+        { address: 'ann@example.com', name: 'Ann', role: 'optional' },
+        { address: 'cy@example.com', name: 'Cy Lee', role: 'required' },
+        { address: 'dee@example.com', name: null, role: 'required' },
+      ],
+    },
+  })
+})
+
+test('a removed attendee leaves the focus in the field', async () => {
+  const { popover } = await openHosted()
+  await fireEvent.click(
+    within(popover).getByRole('button', { name: 'Remove attendee ann@example.com' }),
+  )
+  expect(document.activeElement).toBe(
+    within(popover).getByRole('textbox', { name: 'Add attendee' }),
+  )
+  expect(within(popover).queryByText(/ann@example.com/)).toBeNull()
+})
+
+test('something that is no address keeps the popover open and says so', async () => {
+  const { sent, popover } = await openHosted()
+  const input = within(popover).getByRole('textbox', { name: 'Add attendee' })
+  await fireEvent.input(input, { target: { value: 'the whole team' } })
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
+  expect(within(popover).getByRole('alert').textContent).toContain('is not an email address')
+  expect((input as HTMLInputElement).value).toBe('the whole team')
+  expect(sent).toEqual([])
+})
+
+test('changing the attendees of a Series asks for the scope', async () => {
+  const { sent, popover } = await openHosted({
+    isSeries: true,
+    id: { calendarId: 1, uid: 'Standup', recurrenceId: '20261216T090000Z' },
+  })
+  await fireEvent.click(
+    within(popover).getByRole('button', { name: 'Remove attendee bob@example.com' }),
+  )
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
+  await fireEvent.click(await screen.findByRole('option', { name: /^This one/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1]).toMatchObject({
+    scope: 'thisOne',
+    fields: { attendees: { after: [{ address: 'ann@example.com' }] } },
+  })
+})
+
+test('the palette opens an Event at its attendees', async () => {
+  const hosted = standup()
+  serve([hosted], { get_occurrence: () => hostedDetail(hosted) })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.click(await screen.findByRole('option', { name: /Attendees of “Standup”/ }))
+  const input = await screen.findByRole('textbox', { name: 'Add attendee' })
+  await waitFor(() => expect(document.activeElement).toBe(input))
+})
+
+test('a new Event invites the attendees typed for it', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14.5))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Kick-off' },
+  })
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Add attendee' }), {
+    target: { value: 'ann@example.com' },
+  })
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Create/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0]).toMatchObject([
+    'create_event',
+    { event: { attendees: [{ address: 'ann@example.com', name: null, role: 'required' }] } },
+  ])
 })

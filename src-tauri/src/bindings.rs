@@ -102,6 +102,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::calendar::update_event,
             crate::calendar::reply_event,
             crate::calendar::retry_reply,
+            crate::calendar::retry_invitation,
             crate::calendar::delete_event,
             crate::calendar::list_pending_changes,
             crate::calendar::discard_pending_change,
