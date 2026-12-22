@@ -2041,7 +2041,7 @@
   }
 
   /** Settles a Conflict; the core's announcement re-reads the week. */
-  let settling = false
+  let settling = $state(false)
   async function settle(changeId: number, how: 'retry' | 'discard') {
     // One decision per Conflict: a second click must not send the other one.
     if (settling) return
@@ -4673,6 +4673,7 @@
           ? () => editing?.occurrence && retry(editing.occurrence)
           : undefined}
         onsettle={settle}
+        {settling}
         onresend={(address) => editing?.occurrence && resend(editing.occurrence, address)}
       />
     {/key}

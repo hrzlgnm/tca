@@ -4894,13 +4894,17 @@ test.each([
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Standup' })
   const conflict = await within(popover).findByRole('group', { name: 'Conflict' })
-  expect(conflict.textContent).toContain('refused to schedule this Meeting')
+  const why = document.getElementById(conflict.getAttribute('aria-describedby') ?? '')
+  expect(why?.textContent).toContain('refused to schedule this Meeting')
+  expect(why?.closest('[role=status]')).toBeTruthy()
   const choice = within(conflict).getByRole('button', { name: button })
   const other = within(conflict)
     .getAllByRole('button')
     .find((one) => one !== choice)!
-  // Both at once: only the first counts.
-  await Promise.all([fireEvent.click(choice), fireEvent.click(other)])
+  // Both at once: only the first counts, and both say they wait.
+  const clicks = Promise.all([fireEvent.click(choice), fireEvent.click(other)])
+  await waitFor(() => expect(other.getAttribute('aria-disabled')).toBe('true'))
+  await clicks
   await waitFor(() => expect(sent).toEqual([[command, { changeId: 7 }]]))
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull())
 })

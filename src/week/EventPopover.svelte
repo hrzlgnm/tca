@@ -98,6 +98,7 @@
     onretry,
     onresend,
     onsettle,
+    settling = false,
   }: {
     anchor: Element | null
     /** `null` for an Event not created yet. */
@@ -129,6 +130,8 @@
     onresend?: (address: string) => void
     /** Settles the Conflict on the Event: sends the change again, or drops it. */
     onsettle?: (changeId: number, how: 'retry' | 'discard') => void
+    /** The decision is on its way: the buttons wait. */
+    settling?: boolean
   } = $props()
 
   const time = (wall: WallTime) => wall.slice(11, 16)
@@ -1127,16 +1130,25 @@
 </script>
 
 {#snippet conflictNote()}
+  <!-- There before the reason has loaded, so that it is read out. -->
+  {#if occurrence?.conflict || detail?.conflict}
+    <div class="conflict-note" role="status">
+      {#if detail?.conflict}<p id="conflict-text">{conflictText(detail.conflict.reason)}</p>{/if}
+    </div>
+  {/if}
   {#if detail?.conflict}
-    {@const { changeId, reason } = detail.conflict}
-    <div class="conflict" role="group" aria-label="Conflict">
-      <p>{conflictText(reason)}</p>
-      <div class="actions">
-        <button type="button" onclick={() => onsettle?.(changeId, 'discard')}>
-          Discard my change
-        </button>
-        <button type="button" onclick={() => onsettle?.(changeId, 'retry')}>Try again</button>
-      </div>
+    {@const { changeId } = detail.conflict}
+    <div class="actions" role="group" aria-label="Conflict" aria-describedby="conflict-text">
+      <button
+        type="button"
+        aria-disabled={settling}
+        onclick={() => onsettle?.(changeId, 'discard')}
+      >
+        Discard my change
+      </button>
+      <button type="button" aria-disabled={settling} onclick={() => onsettle?.(changeId, 'retry')}>
+        Try again
+      </button>
     </div>
   {/if}
 {/snippet}
@@ -1921,12 +1933,14 @@
   .answer {
     color: var(--fg);
   }
-  .conflict {
-    display: grid;
-    gap: 6px;
+  .conflict-note p {
     border-left: 3px solid var(--danger);
     padding-left: 8px;
     font-size: 12.5px;
+  }
+  .actions button[aria-disabled='true'] {
+    opacity: 0.6;
+    cursor: default;
   }
   /* Known Categories offered under the input, in the chips' own language;
    * the arrow-highlighted one takes the accent. */
