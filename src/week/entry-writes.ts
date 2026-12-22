@@ -14,9 +14,6 @@ import type { PendingFailure, RequestedEntry } from './track'
 export interface EntryWritesSnapshot {
   /** The entries Clockodo listed, patched by the answers since. */
   entries: TimeEntryView[]
-  /** Entries still in the lane: none whose deletion has started. The
-   * tracked marker reads only these. */
-  confirmed: TimeEntryView[]
   /** What the lane draws: the confirmed entries and pending projections. */
   shown: TimeEntryView[]
   /** Entries for offers and advisories (#241 review): a deletion still in
@@ -111,7 +108,6 @@ export function createEntryWrites(deps: {
     const confirmed = entries.filter((entry) => !deletions.has(entry.id))
     return {
       entries,
-      confirmed,
       shown: [...confirmed, ...pending],
       advisory: [...entries, ...pending],
       projectedIds: new Set(pending.map((one) => one.id)),

@@ -4,8 +4,8 @@
 //! Booking Time entries (decisions #17, #18, #26, #27), and the
 //! Tracking mappings kept per Category. Unlike Calendar edits these are awaited remote calls, not
 //! Pending changes, because Clockodo's POST is not idempotent (ADR 0007).
-//! Tracking mappings live in the local store only, and the tracked marker
-//! is derived from the lane's Time entries, never stored (ADR 0019).
+//! Tracking mappings live in the local store only, and nothing links a Time
+//! entry to an Occurrence (ADR 0019).
 
 use std::sync::Mutex;
 
@@ -1031,8 +1031,7 @@ fn matches_snapshot(
 }
 
 /// Deletes Time entry `entry_id` from the Time tracker and the lane
-/// (#126). Multi-day and locked entries refuse here as they do edits;
-/// the tracked marker is derived from the lane, so it goes with it.
+/// (#126). Multi-day and locked entries refuse here as they do edits.
 pub fn delete_time_entry(
     tracker: &TimeTracker,
     store: &Mutex<Store>,

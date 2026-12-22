@@ -933,7 +933,7 @@ test('switching to Time tracking closes an open Event Track dialog (#568)', asyn
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
-test('the Calendar view has no Event tracking actions, but keeps the tracked check and Time entry booking (#134, #218)', async () => {
+test('the Calendar view has no Event tracking actions or markers, but keeps Time entry booking (#134, #218)', async () => {
   localStorage.setItem('tca.weekView', 'calendar')
   const calls = serve({
     tracker: ada,
@@ -942,7 +942,7 @@ test('the Calendar view has no Event tracking actions, but keeps the tracked che
   })
   render(WeekView, { zone: 'UTC' })
   const card = await screen.findByRole('article', { name: /Planning/ })
-  expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
+  expect(card.textContent).not.toContain('✓')
   expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull()
   expect(refreshes(calls)).toEqual([])
 

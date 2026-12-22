@@ -120,24 +120,6 @@ function planned(occurrence: OccurrenceView): Span | null {
   return [Date.parse(start.instantUtc), Date.parse(end.instantUtc)]
 }
 
-/** Whether the lane's entries fully cover `occurrence`'s planned span,
- * alone or together (ADR 0019). An All-day, declined or untrackable
- * Occurrence is never covered. */
-export function covered(
-  occurrence: OccurrenceView,
-  entries: TimeEntryView[],
-  clip?: [number, number],
-): boolean {
-  const span = planned(occurrence)
-  if (!span) return false
-  // A range read clips Time entries to itself, so only the part of the
-  // Occurrence inside that range can be established from them.
-  const start = clip ? Math.max(span[0], clip[0]) : span[0]
-  const end = clip ? Math.min(span[1], clip[1]) : span[1]
-  if (start >= end) return false
-  return union(entries.map(entrySpan)).some(([from, to]) => from <= start && end <= to)
-}
-
 /** The lane's runs: each entry cut at midnight, back-to-back pieces of
  * one kind on one day merged. */
 export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: string): LaneRun[] {

@@ -158,12 +158,11 @@ describe('entry writes', () => {
   })
 
   describe('deletion race', () => {
-    it('hides an entry being deleted from the lane, but keeps it covering its span', () => {
+    it('hides an entry being deleted from the lane, but keeps it in the overlap advice', () => {
       const writes = createEntryWrites(fakeCore())
       writes.load([entry({ id: 3 })])
       writes.deleting(3)
       expect(ids(writes.snapshot().shown)).toEqual([])
-      expect(ids(writes.snapshot().confirmed)).toEqual([])
       expect(ids(writes.snapshot().advisory)).toEqual([3])
     })
 
