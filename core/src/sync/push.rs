@@ -439,8 +439,11 @@ impl Sync {
                 None,
             )?;
             let me = me_in(store, calendar)?;
+            // Another Event at this href is the replay's to refuse: whose it is
+            // says nothing about the one the user changed.
             if !intent.is_reply()
                 && !intent.only_reminders()
+                && !event.replaced_for(intent.changes())
                 && (event.organized_by_another(&me)
                     || event.invites_for_another(intent.changes(), &me))
             {

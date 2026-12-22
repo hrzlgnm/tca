@@ -5473,8 +5473,10 @@ fn an_attendee_change_never_reaches_another_event_or_organizer() {
         .split_inclusive("\r\n")
         .filter(|line| !line.starts_with("ATTENDEE"))
         .collect();
+    let replaced_by_theirs = INVITATION.replace("UID:invite@tca", "UID:other@tca");
     for (served, reason) in [
         (replaced, pending::EVENT_GONE),
+        (replaced_by_theirs, pending::EVENT_GONE),
         (theirs, pending::READ_ONLY),
     ] {
         let meeting = Meeting::new(
