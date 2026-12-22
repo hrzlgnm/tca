@@ -50,6 +50,8 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     calendarDisabled: false,
     declined: false,
     pending: false,
+    cancelled: false,
+    unscheduled: false,
     deliveryFailed: false,
     conflict: false,
   }

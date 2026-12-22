@@ -31,6 +31,7 @@ const subscribed = (over: Partial<CalendarView> = {}): CalendarView => ({
   gone: false,
   disabled: false,
   readOnly: true,
+  schedules: false,
   color: '#0b8fd6',
   hidden: false,
   isDefault: false,

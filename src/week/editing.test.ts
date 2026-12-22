@@ -4827,3 +4827,67 @@ test.each([
     expect(card.classList.contains('pending')).toBe(says === 'Not synced yet')
   }
 })
+
+test('a cancelled Invitation says so and offers no Reply', async () => {
+  const invite = standup({ isInvitation: true, readOnly: true, cancelled: true })
+  serve([invite], {
+    get_occurrence: () => ({
+      ...hostedDetail(invite),
+      organizer: { email: 'boss@example.com', name: 'Boss', isMe: false },
+      attendees: [{ ...hostedDetail(invite).attendees[0], isMe: true }],
+      replySupported: false,
+    }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Standup')
+  expect(screen.getByRole('article', { name: /Standup.*, cancelled/ })).toBeTruthy()
+  const accept = await within(popover).findByRole('button', { name: /Accept/ })
+  expect((accept as HTMLButtonElement).disabled).toBe(true)
+  expect(popover.textContent).toContain('Its organizer cancelled it')
+  expect(within(popover).getByRole('button', { name: 'Delete' })).toBeTruthy()
+})
+
+test('a Calendar whose server cannot invite says so before anyone is added', async () => {
+  const mine = standup()
+  serve([mine], { list_calendars: [aCalendar({ id: 1, name: 'Work', schedules: false })] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  const input = await within(popover).findByRole('textbox', { name: 'Add attendee' })
+  expect((input as HTMLInputElement).disabled).toBe(true)
+  expect(popover.textContent).toContain("server can't send Invitations")
+})
+
+test('a meeting on a server without scheduling explains why it is read-only', async () => {
+  const hosted = standup({ readOnly: true, unscheduled: true })
+  serve([hosted], { get_occurrence: () => hostedDetail(hosted) })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Standup')
+  await waitFor(() => expect(popover.textContent).toContain("attendees wouldn't hear of a change"))
+  expect(within(popover).queryByRole('button', { name: 'Delete' })).toBeNull()
+})
+
+test.each([
+  { button: 'Try again', command: 'retry_pending_change' },
+  { button: 'Discard my change', command: 'discard_pending_change' },
+])('a refused meeting explains itself, and “$button” settles it', async ({ button, command }) => {
+  const hosted = standup({ conflict: true })
+  const sent = serve([hosted], {
+    get_occurrence: () => ({
+      ...hostedDetail(hosted),
+      conflict: { changeId: 7, reason: 'scheduling-refused' },
+    }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  const conflict = await within(popover).findByRole('group', { name: 'Conflict' })
+  expect(conflict.textContent).toContain('refused to schedule this Meeting')
+  await fireEvent.click(within(conflict).getByRole('button', { name: button }))
+  await waitFor(() => expect(sent).toEqual([[command, { changeId: 7 }]]))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull())
+})

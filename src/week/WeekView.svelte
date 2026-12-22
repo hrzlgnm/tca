@@ -81,6 +81,7 @@
     type WeekStartChoice,
   } from './layout'
   import EventPopover, { type Draft, type Saved } from './EventPopover.svelte'
+  import { readOnlyReason as whyReadOnly } from './explain'
   import {
     LANE_SHARE,
     clearOfRuns,
@@ -1113,6 +1114,8 @@
       calendarDisabled: false,
       declined: false,
       pending: true,
+      cancelled: false,
+      unscheduled: false,
       deliveryFailed: false,
       conflict: false,
     }
@@ -1174,15 +1177,7 @@
   const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1)
   /** Why a read-only Occurrence can't change. */
   const readOnlyReason = (occurrence: OccurrenceView) =>
-    calendarGone(occurrence)
-      ? 'Its Calendar is gone from the server'
-      : occurrence.calendarDisabled
-        ? 'Its Calendar is disabled'
-        : occurrence.calendarReadOnly
-          ? 'Its Calendar is read-only'
-          : occurrence.isInvitation
-            ? 'Only a Reply can change it'
-            : 'Only its organizer can change it'
+    calendarGone(occurrence) ? 'Its Calendar is gone from the server' : whyReadOnly(occurrence)
   /** What is unsettled about an Occurrence, for its card's mark. */
   const unsettled = (occurrence: OccurrenceView) =>
     occurrence.conflict
@@ -2038,6 +2033,20 @@
       commands.retryInvitation(occurrence.id, address, zone),
     )
     if (result) await refreshDetail()
+  }
+
+  /** Settles a Conflict; the core's announcement re-reads the week. */
+  async function settle(changeId: number, how: 'retry' | 'discard') {
+    try {
+      await (how === 'retry'
+        ? commands.retryPendingChange(changeId)
+        : commands.discardPendingChange(changeId))
+      closePopover()
+      say(how === 'retry' ? 'Sending the change again' : 'Discarded the change')
+    } catch (err) {
+      fail(err)
+    }
+    reload()
   }
 
   // Scope asked at a card before a Series is deleted.
@@ -3213,6 +3222,15 @@
                     ]),
               ]
             : []),
+          ...(selected.isInvitation && !selected.cancelled
+            ? [
+                {
+                  label: `Reply to “${selected.title}”…`,
+                  icon: mdiAccountMultiple,
+                  run: () => selected && openPopover(selected),
+                },
+              ]
+            : []),
           ...(deletable(selected)
             ? [
                 {
@@ -4155,6 +4173,7 @@
               ghost: ghostBar,
               declined: bar.occurrence.declined,
               selected: key(bar.occurrence) === selectedKey,
+              cancelled: bar.occurrence.cancelled,
               pending: bar.occurrence.pending,
               conflict:
                 bar.occurrence.conflict ||
@@ -4167,8 +4186,9 @@
             ? ' ›'
             : ''}, all day{bar.occurrence.categories.length
             ? `, ${bar.occurrence.categories.join(', ')}`
-            : ''}{classOf ? `, ${classOf}` : ''}{bar.occurrence.declined
-            ? ', declined'
+            : ''}{classOf ? `, ${classOf}` : ''}{bar.occurrence.declined ? ', declined' : ''}{bar
+            .occurrence.cancelled
+            ? ', cancelled'
             : ''}{unsettledLabel(bar.occurrence)}"
           aria-current={key(bar.occurrence) === selectedKey || undefined}
           onclick={() => ghostBar || openPopover(bar.occurrence)}
@@ -4261,6 +4281,7 @@
                       movable: movable(card.occurrence),
                       stacked: card.lane > 0 && card.lanes === 2,
                       short: card.end - card.start < 0.5,
+                      cancelled: card.occurrence.cancelled,
                       pending: card.occurrence.pending,
                       conflict:
                         card.occurrence.conflict ||
@@ -4274,9 +4295,9 @@
                     ? `, ${card.occurrence.categories.join(', ')}`
                     : ''}{classOf ? `, ${classOf}` : ''}{card.occurrence.declined
                     ? ', declined'
-                    : ''}{isTracked(card.occurrence) ? ', tracked' : ''}{unsettledLabel(
-                    card.occurrence,
-                  )}"
+                    : ''}{card.occurrence.cancelled ? ', cancelled' : ''}{isTracked(card.occurrence)
+                    ? ', tracked'
+                    : ''}{unsettledLabel(card.occurrence)}"
                   title={unsettled(card.occurrence)}
                   style="top:{card.start * HOUR + 1}px; height:{Math.max(
                     card.end - card.start,
@@ -4640,6 +4661,7 @@
         onretry={editing.occurrence?.isInvitation
           ? () => editing?.occurrence && retry(editing.occurrence)
           : undefined}
+        onsettle={settle}
         onresend={(address) => editing?.occurrence && resend(editing.occurrence, address)}
       />
     {/key}
@@ -5252,6 +5274,10 @@
   .ev:hover {
     transform: translateY(-1px);
     box-shadow: 0 6px 16px rgb(0 0 0 / 0.12);
+  }
+  .ev.cancelled,
+  .ad.cancelled {
+    text-decoration: line-through;
   }
   /* A declined Invitation stays visible, muted: still there to re-answer.
    * Its colours are mixed down instead of the whole element's opacity, so

@@ -12,7 +12,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
 use crate::{
     account::account_addresses,
-    attendees,
+    attendees::{self, Inviter},
     contract::{
         ApiError, CalendarView, Moment, OccurrenceId, OccurrenceView, Partstat, SubscriptionView,
         ZonedTime, find_event,
@@ -44,6 +44,8 @@ pub(crate) struct Context {
 pub(crate) struct Facts {
     series: bool,
     pub(crate) invitation: bool,
+    /// See [`Context::unscheduled`].
+    pub(crate) unscheduled: bool,
     read_only: bool,
     /// Its Calendar is Read-only or Disabled, so it can't be edited.
     calendar_read_only: bool,
@@ -118,6 +120,14 @@ impl Context {
             .unwrap_or_default()
     }
 
+    /// Who invites from `calendar`.
+    pub(crate) fn inviter(&self, calendar: CalendarId) -> Inviter<'_> {
+        Inviter {
+            me: self.me(calendar),
+            schedules: self.scheduling(calendar),
+        }
+    }
+
     /// The Calendar's name as the UI shows it.
     pub(crate) fn calendar_name(&self, calendar: CalendarId) -> String {
         self.calendar_names
@@ -147,6 +157,12 @@ impl Context {
         local.event.is_invitation(self.me(local.calendar))
     }
 
+    /// Whether the user organizes the Event but its server delivers nothing:
+    /// a change would silently leave the attendees with the old meeting.
+    pub(crate) fn unscheduled(&self, local: &LocalEvent) -> bool {
+        !self.scheduling(local.calendar) && local.event.organized_by_me(self.me(local.calendar))
+    }
+
     pub(crate) fn facts(&self, local: &LocalEvent) -> Facts {
         let me = self.me(local.calendar);
         let calendar_read_only = self.unwritable_calendars.contains(&local.calendar.raw());
@@ -154,7 +170,9 @@ impl Context {
             me: me.to_vec(),
             series: local.event.is_series(),
             invitation: self.is_invitation(local),
+            unscheduled: self.unscheduled(local),
             read_only: local.event.organized_by_another(me)
+                || self.unscheduled(local)
                 || self.gone_calendars.contains(&local.calendar.raw())
                 || calendar_read_only,
             calendar_read_only,
@@ -281,11 +299,7 @@ pub(crate) fn view(
             )
         }
     };
-    let written = one
-        .recurrence_id
-        .as_deref()
-        .and_then(|identity| local.event.written_recurrence_id(identity))
-        .unwrap_or_default();
+    let written = local.event.written_or_whole(one.recurrence_id.as_deref());
     OccurrenceView {
         id: OccurrenceId {
             calendar_id: local.calendar.raw(),
@@ -313,6 +327,8 @@ pub(crate) fn view(
         calendar_read_only: facts.calendar_read_only,
         calendar_disabled: facts.calendar_disabled,
         declined: facts.invitation && declined(local, one, &facts.me),
+        unscheduled: facts.unscheduled,
+        cancelled: local.event.occurrence_cancelled(&written),
         delivery_failed: attendees::delivery_failed(&local.event.people(&written), &facts.me),
         pending: local.pending,
         conflict: local.conflict,
@@ -346,11 +362,7 @@ fn sort_key(one: &Placed, display: &TimeZone) -> Timestamp {
 /// Whether the user declined this Occurrence: its Override's attendees
 /// when it has one, the Series' otherwise.
 fn declined(local: &LocalEvent, one: &Placed, me: &[String]) -> bool {
-    let written = one
-        .recurrence_id
-        .as_deref()
-        .and_then(|identity| local.event.written_recurrence_id(identity))
-        .unwrap_or_default();
+    let written = local.event.written_or_whole(one.recurrence_id.as_deref());
     local
         .event
         .people(&written)
@@ -373,8 +385,9 @@ pub(crate) fn partstat(written: Option<&str>) -> Partstat {
 }
 
 /// A Calendar as the UI lists it.
-pub(crate) fn calendar_view(calendar: StoredCalendar) -> CalendarView {
+pub(crate) fn calendar_view(calendar: StoredCalendar, context: &Context) -> CalendarView {
     CalendarView {
+        schedules: context.scheduling(calendar.id),
         id: calendar.id.raw(),
         account_id: calendar.account.map(AccountId::raw),
         subscription: calendar

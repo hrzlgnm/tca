@@ -9,7 +9,7 @@
 use jiff::{Timestamp, tz::TimeZone};
 
 use crate::{
-    attendees::{self, AttendeesEdit},
+    attendees::{self, AttendeesEdit, Inviter},
     contract::{
         ApiError, EventFields, MutationResult, OccurrenceId, OccurrenceView, Scope, TimeEdit,
         Write, card_scope, changes_of, display_zone, editable, find_event, free_href_in,
@@ -64,8 +64,16 @@ pub fn update(
     } else {
         scope
     };
-    let me = context.me(local.calendar);
-    let plan = plan(&local, id, fields, scope, &display, moving_to.is_some(), me)?;
+    let inviter = context.inviter(local.calendar);
+    let plan = plan(
+        &local,
+        id,
+        fields,
+        scope,
+        &display,
+        moving_to.is_some(),
+        &inviter,
+    )?;
     if moving_to.is_none() {
         preflight(&local, scope, &plan)?;
     }
@@ -142,7 +150,7 @@ fn plan(
     scope: Scope,
     display: &TimeZone,
     moving: bool,
-    me: &[String],
+    inviter: &Inviter<'_>,
 ) -> Result<Plan, ApiError> {
     let was_all_day = local.event.is_all_day();
     let all_day = fields.all_day.unwrap_or(was_all_day);
@@ -185,9 +193,9 @@ fn plan(
         let organizers = local.event.organizers();
         let named = organizers
             .iter()
-            .find(|one| !one.is_me(me))
+            .find(|one| !one.is_me(inviter.me))
             .or(organizers.first());
-        (changes.organizer, changes.attendees) = attendees::edits(edit, named, me)?;
+        (changes.organizer, changes.attendees) = attendees::edits(edit, named, inviter)?;
     }
     if !moving && changes == Changes::default() {
         return Err(ApiError::validation("the edit changes nothing"));
@@ -665,6 +673,11 @@ END:VCALENDAR\r\n";
         elsewhere: CalendarId,
     }
 
+    const NOBODY: Inviter<'_> = Inviter {
+        me: &[],
+        schedules: false,
+    };
+
     fn fixture() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("tca.db")).unwrap();
@@ -987,7 +1000,7 @@ END:VCALENDAR\r\n";
             Scope::All,
             &TimeZone::get(ZONE).unwrap(),
             false,
-            &[],
+            &NOBODY,
         )
         .unwrap_err();
         assert!(err.message.contains("invert the Series"), "{err}");
@@ -1010,7 +1023,7 @@ END:VCALENDAR\r\n";
             Scope::All,
             &TimeZone::get(ZONE).unwrap(),
             false,
-            &[],
+            &NOBODY,
         )
         .unwrap();
         assert_eq!(
@@ -1050,7 +1063,7 @@ END:VCALENDAR\r\n";
             Scope::All,
             &TimeZone::get(ZONE).unwrap(),
             false,
-            &[],
+            &NOBODY,
         )
         .unwrap();
         // The Primary is 10:00–11:00Z, the Override 11:00–12:00Z: keeping the

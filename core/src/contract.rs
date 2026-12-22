@@ -27,6 +27,7 @@ use crate::{
         Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceProblem, RecurrenceView, When,
     },
     import,
+    intent::Intent,
     pending::{self, PendingError},
     preferences,
     store::{
@@ -273,6 +274,11 @@ pub struct OccurrenceView {
     pub calendar_disabled: bool,
     /// An Invitation the user declined: not planned time.
     pub declined: bool,
+    /// Its organizer called it off (`STATUS:CANCELLED`).
+    pub cancelled: bool,
+    /// The user organizes it, but its server can't tell the attendees of a
+    /// change: why it is read-only.
+    pub unscheduled: bool,
     /// The server could not deliver the user's Reply, or an Invitation to
     /// an Event they organize.
     pub delivery_failed: bool,
@@ -606,6 +612,18 @@ pub struct OccurrenceDetail {
     /// per scope.
     pub recurrence: RecurrenceView,
     pub meeting_url: Option<String>,
+    /// The change the server did not take, other than a Reply, which has
+    /// its own state.
+    pub conflict: Option<ConflictView>,
+}
+
+/// A Conflict on the shown Event, as the popover explains and settles it.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictView {
+    pub change_id: i64,
+    /// As in [`PendingChangeView::conflict_reason`].
+    pub reason: String,
 }
 
 /// One Reminder in an Occurrence's plan.
@@ -713,6 +731,8 @@ pub struct CalendarView {
     pub disabled: bool,
     /// The server grants the user no write to it.
     pub read_only: bool,
+    /// Its server delivers Invitations and Replies (RFC 6638).
+    pub schedules: bool,
     /// The Calendar's stored colour, one of the picker's swatches.
     pub color: String,
     /// The user hid it from the week view.
@@ -1952,11 +1972,7 @@ pub fn get_occurrence(
     let context = views::Context::of(store)?;
     let facts = context.facts(&local);
     let me = context.me(local.calendar);
-    let written = one
-        .recurrence_id
-        .as_deref()
-        .and_then(|identity| local.event.written_recurrence_id(identity))
-        .unwrap_or_default();
+    let written = local.event.written_or_whole(one.recurrence_id.as_deref());
     let people = local.event.people(&written);
     let reply_state = facts
         .invitation
@@ -1974,6 +1990,7 @@ pub fn get_occurrence(
         .flatten();
     let reply_supported = facts.invitation
         && context.scheduling(local.calendar)
+        && !local.event.occurrence_cancelled(&written)
         && organizer_blocks_scheduling(&people).is_none()
         && people
             .me(me)
@@ -2047,7 +2064,34 @@ pub fn get_occurrence(
         reminder_plan,
         recurrence: local.event.recurrence_view(one.recurrence_id.as_deref()),
         meeting_url: meeting_url(&local.event.to_bytes()),
+        conflict: conflict_on(store, &local)?,
     })
+}
+
+/// The Conflict that holds up `local`, a Reply's aside: of a change to its
+/// resource, or of the Move or Split that is still to create it.
+fn conflict_on(store: &Store, local: &LocalEvent) -> Result<Option<ConflictView>, ApiError> {
+    Ok(store.pending_changes()?.into_iter().find_map(|change| {
+        let ChangeState::Conflict(reason) = change.state else {
+            return None;
+        };
+        let intent = Intent::from_stored(&change.kind, &change.intent);
+        let source = change.target.calendar == local.calendar;
+        let shown = match &intent {
+            Some(intent) if intent.is_reply() => false,
+            Some(Intent::Move {
+                calendar_id, href, ..
+            }) => *calendar_id == local.calendar.raw() && *href == local.href,
+            Some(Intent::Split { href, .. }) => {
+                source && (*href == local.href || change.target.href == local.href)
+            }
+            _ => source && change.target.href == local.href,
+        };
+        shown.then_some(ConflictView {
+            change_id: change.id.raw(),
+            reason,
+        })
+    }))
 }
 
 /// The fields the popover (or a move) sets. Times are wall clock in the
@@ -2233,7 +2277,7 @@ pub fn create_event(
             after: new.attendees.clone(),
         },
         None,
-        context.me(calendar.id),
+        &context.inviter(calendar.id),
     )?;
     let name = fresh_name();
     let uid = format!("{name}@tca");
@@ -2558,17 +2602,17 @@ pub fn reply_event(
     };
     let context = views::Context::of(store)?;
     let local = editable(store, &context, id, scope, Write::Reply)?;
+    // An Override that stands alone is the whole Invitation the user has:
+    // the answer goes to it, not to a Primary that isn't theirs.
+    let scope = card_scope(&local, id, scope, false);
     let me = context.me(local.calendar);
     // The component this answer belongs on: "all" answers the Primary, "this
     // one" the Occurrence's Override (its lines as the resource writes them).
     let written = match scope {
         Scope::All => String::new(),
-        _ => id
-            .recurrence_id
-            .as_deref()
-            .and_then(|identity| local.event.written_recurrence_id(identity))
-            .unwrap_or_default(),
+        _ => local.event.written_or_whole(id.recurrence_id.as_deref()),
     };
+    refuse_cancelled(&local, &written)?;
     let people = local.event.people(&written);
     let mine = people
         .attendees
@@ -2626,6 +2670,17 @@ pub fn reply_event(
     })
 }
 
+/// A cancelled Invitation has nothing left to answer.
+fn refuse_cancelled(local: &LocalEvent, written: &str) -> Result<(), ApiError> {
+    if local.event.occurrence_cancelled(written) {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            "its organizer cancelled this Event, so there is nothing to answer",
+        ));
+    }
+    Ok(())
+}
+
 /// Asks the server to send an attendee's Invitation again, after it
 /// reported that the last one failed.
 pub fn retry_invitation(
@@ -2637,11 +2692,7 @@ pub fn retry_invitation(
     let display = self::display_zone(display_zone)?;
     let context = views::Context::of(store)?;
     let local = editable(store, &context, id, Scope::All, Write::Fields)?;
-    let written = id
-        .recurrence_id
-        .as_deref()
-        .and_then(|identity| local.event.written_recurrence_id(identity))
-        .unwrap_or_default();
+    let written = local.event.written_or_whole(id.recurrence_id.as_deref());
     let people = local.event.people(&written);
     let failed = people.attendees.iter().any(|party| {
         party.email().eq_ignore_ascii_case(address)
@@ -2683,11 +2734,8 @@ pub fn retry_reply(
     let context = views::Context::of(store)?;
     let local = editable(store, &context, id, Scope::All, Write::Reply)?;
     let me = context.me(local.calendar);
-    let written = id
-        .recurrence_id
-        .as_deref()
-        .and_then(|identity| local.event.written_recurrence_id(identity))
-        .unwrap_or_default();
+    let written = local.event.written_or_whole(id.recurrence_id.as_deref());
+    refuse_cancelled(&local, &written)?;
     // A waiting Reply keeps its exact target and answer, so retrying a
     // whole-Series answer never turns it into an Occurrence one.
     if let Some(change) = store.pending_changes()?.into_iter().rev().find(|change| {
@@ -3073,10 +3121,11 @@ pub fn remove_calendar(store: &mut Store, calendar_id: i64) -> Result<(), ApiErr
 }
 
 pub fn list_calendars(store: &Store) -> Result<Vec<CalendarView>, ApiError> {
+    let context = views::Context::of(store)?;
     Ok(store
         .all_calendars()?
         .into_iter()
-        .map(views::calendar_view)
+        .map(|calendar| views::calendar_view(calendar, &context))
         .collect())
 }
 
@@ -3168,6 +3217,12 @@ pub(crate) fn editable(
                 "only its organizer can change an Event with attendees",
             ));
         }
+    }
+    if context.unscheduled(&local) && !matches!(write, Write::Reminders) {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            "this server has no CalDAV scheduling, so the attendees wouldn't hear of a change",
+        ));
     }
     if scope != Scope::All && id.recurrence_id.is_none() {
         return Err(ApiError::validation(

@@ -68,6 +68,8 @@ function event(start: string, end: string, more: Partial<OccurrenceView> = {}): 
     calendarDisabled: false,
     declined: false,
     pending: false,
+    cancelled: false,
+    unscheduled: false,
     deliveryFailed: false,
     conflict: false,
     ...more,

@@ -1,0 +1,42 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+// Why something about an Event is not possible or did not work, in words.
+
+import type { OccurrenceView } from '../contract'
+
+/** Why a read-only Occurrence can't change, without a closing full stop. */
+export function readOnlyReason(occurrence: OccurrenceView): string {
+  if (occurrence.calendarDisabled) return 'Its Calendar is disabled'
+  if (occurrence.calendarReadOnly) return 'Its Calendar is read-only'
+  if (occurrence.unscheduled) {
+    return "This server can't send Invitations, so the attendees wouldn't hear of a change"
+  }
+  return occurrence.isInvitation ? 'Only a Reply can change it' : 'Only its organizer can change it'
+}
+
+/** Why the server did not take a change: the reasons in core/src/pending.rs. */
+export function conflictText(reason: string): string {
+  const status = /^rejected-(\d+)$/.exec(reason)?.[1]
+  if (status) return `The server rejected your change (${status}).`
+  switch (reason) {
+    case 'scheduling-refused':
+      return 'The server refused to schedule this Meeting, so nobody was told. Your change is kept here only.'
+    case 'invitation-not-resent':
+      return 'The server did not send the Invitation again.'
+    case 'read-only':
+      return 'The Event is no longer yours to change, so your change was not sent.'
+    case 'event-gone':
+      return 'The Event is gone from the server, so your change was not sent.'
+    case 'occurrence-gone':
+      return 'That Occurrence is gone from the server, so your change was not sent.'
+    case 'calendar-gone':
+      return 'Its Calendar is gone from the server, so your change was not sent.'
+    case 'delete-races-edit':
+      return 'The Event changed on the server since you deleted or moved it, so it was not removed there.'
+    case 'move-target-taken':
+      return 'Another Event already stands where this one was to move.'
+    default:
+      return "Your change doesn't fit the version on the server, so it was not sent."
+  }
+}
