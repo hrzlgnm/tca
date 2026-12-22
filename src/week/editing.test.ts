@@ -4770,7 +4770,8 @@ test('a chair or informed attendee shows its role but cannot be switched', async
   await screen.findByRole('article', { name: /Standup/ })
   const popover = await openFirst('Standup')
   const list = await within(popover).findByRole('list', { name: 'Attendees' })
-  expect(list.textContent).toContain('chair')
+  // The role itself, not just the address that happens to contain it.
+  expect(within(list).getByText('chair')).toBeTruthy()
   expect(
     within(list).queryByRole('button', { name: /chair@example.com: (required|optional)/ }),
   ).toBeNull()
