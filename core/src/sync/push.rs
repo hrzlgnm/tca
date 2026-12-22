@@ -435,7 +435,10 @@ impl Sync {
                 &fresh.raw,
                 None,
             )?;
-            if !intent.is_reply() && event.organized_by_another(&me_in(store, calendar)?) {
+            if !intent.is_reply()
+                && !intent.only_reminders()
+                && event.organized_by_another(&me_in(store, calendar)?)
+            {
                 return Ok(Outcome::at(
                     OutcomeKind::Conflict(pending::READ_ONLY.into()),
                     change.revision,
@@ -1567,7 +1570,12 @@ impl Sync {
                 }
                 Fresh::Unavailable => return Ok(Outcome::at(OutcomeKind::RetryLater, revision)),
             };
-            if event.organized_by_another(&me_in(store, calendar)?) {
+            // A head that became another organizer's is not the user's to
+            // truncate. One already truncated and confirmed is left alone:
+            // only the saved tail, the user's own Series, is still to land.
+            let theirs = event.organized_by_another(&me_in(store, calendar)?);
+            let tail = event.split_tail(at, uid);
+            if theirs && (phase != SplitPhase::Confirmed || tail.is_ok()) {
                 return Ok(Outcome::at(
                     OutcomeKind::Conflict(pending::READ_ONLY.into()),
                     revision,
@@ -1575,7 +1583,7 @@ impl Sync {
             }
             // Compose the tail from this fresh copy before truncating: once
             // the truncate lands, the cut Occurrence is gone to compose from.
-            match event.split_tail(at, uid) {
+            match tail {
                 Ok(tail) => {
                     let mut tail = tail;
                     if let Some(changes) = split_changes {

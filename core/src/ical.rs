@@ -569,6 +569,19 @@ pub struct Changes {
     pub recurrence: Option<RecurrenceChange>,
 }
 
+impl Changes {
+    /// Whether this sets the Reminders and nothing else: those are the
+    /// user's own, whoever organizes the Event.
+    pub(crate) fn only_reminders(&self) -> bool {
+        self.reminders.is_some()
+            && *self
+                == Self {
+                    reminders: self.reminders.clone(),
+                    ..Self::default()
+                }
+    }
+}
+
 /// The kind of endpoints a [`Changes::kind`] switch writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
