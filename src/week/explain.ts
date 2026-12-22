@@ -39,6 +39,12 @@ export function conflictText(reason: string): string {
       return 'The Event changed on the server since you deleted or moved it, so it was not removed there.'
     case 'move-target-taken':
       return 'Another Event already stands where this one was to move.'
+    case 'split-raced':
+      return 'The Series kept changing on the server while it was being split, so it was not split.'
+    case 'unreadable-copy':
+      return "tca can't read the version on the server, so your change was not sent."
+    case 'unreadable-intent':
+      return "tca can't read the change it had stored, so it was not sent."
     default:
       return "Your change doesn't fit the version on the server, so it was not sent."
   }
