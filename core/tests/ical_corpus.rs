@@ -3047,6 +3047,30 @@ END:VCALENDAR\r\n";
         event.transparency("20270106T120000Z"),
         EventTransparency::Busy
     );
+
+    // A Primary that writes no TRANSP (implicitly busy) reaches no Override
+    // that wrote its own: only a written value is mirrored, as for CLASS.
+    let mut event = EventResource::parse(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:u@tca.test\r\n\
+         DTSTAMP:20270101T000000Z\r\nDTSTART:20270104T120000Z\r\n\
+         DTEND:20270104T130000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Lunch\r\n\
+         END:VEVENT\r\nBEGIN:VEVENT\r\nUID:u@tca.test\r\nDTSTAMP:20270101T000000Z\r\n\
+         RECURRENCE-ID:20270105T120000Z\r\nDTSTART:20270105T120000Z\r\n\
+         DTEND:20270105T130000Z\r\nSUMMARY:Lunch\r\nTRANSP:OPAQUE\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n",
+    )
+    .unwrap();
+    event
+        .try_apply(&Edit::Update(Changes {
+            transparency: Some(EventTransparency::Free),
+            ..Changes::default()
+        }))
+        .unwrap();
+    assert_eq!(event.transparency(""), EventTransparency::Free);
+    assert_eq!(
+        event.transparency("20270105T120000Z"),
+        EventTransparency::Busy
+    );
 }
 
 #[test]

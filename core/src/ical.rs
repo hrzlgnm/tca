@@ -3022,16 +3022,14 @@ impl EventResource {
                 set_class(component, class);
             }
             // Same rule for TRANSP: an Override that writes its own choice
-            // keeps it, one that mirrors the Series' old value follows.
-            // Omission and OPAQUE mean the same (busy).
-            if let Some(transparency) = changes.transparency {
-                let follows = prop_line(component, "TRANSP").is_some_and(|line| {
-                    EventTransparency::parse(Some(line.raw_value_str().as_ref()))
-                        == EventTransparency::parse(was.transparency.as_deref())
-                });
-                if follows {
-                    set_transparency(component, transparency);
-                }
+            // keeps it, one that mirrors the Series' written value follows.
+            if let Some(transparency) = changes.transparency
+                && let Some(old) = &was.transparency
+                && prop_line(component, "TRANSP").is_some_and(|line| {
+                    line.raw_value_str().trim().eq_ignore_ascii_case(old.trim())
+                })
+            {
+                set_transparency(component, transparency);
             }
             let (Some((_, delta_dur)), Some(clock)) = (shift, &clock) else {
                 continue;

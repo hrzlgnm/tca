@@ -1885,6 +1885,7 @@
         description,
         categories,
         class: eventClass,
+        transparency,
         start: savedStart,
         end: savedEnd,
         reminders,
@@ -1907,6 +1908,7 @@
         ...(categories?.length ? { categories } : {}),
         ...(attendees?.after.length ? { attendees: attendees.after } : {}),
         ...(eventClass && eventClass !== 'public' ? { class: eventClass } : {}),
+        ...(transparency && transparency !== 'busy' ? { transparency } : {}),
       }
       // The card is there the moment Create is pressed: a preview of its
       // own, held until the core answers, then the real Occurrence replaces

@@ -574,11 +574,11 @@ fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
         }
         if let Some(organizer) = &changes.organizer {
             payload["organizer"] = json!(organizer);
-            version = 7;
+            version = version.max(7);
         }
         if !changes.attendees.is_empty() {
             payload["attendees"] = json!(changes.attendees);
-            version = 7;
+            version = version.max(7);
         }
         if let Some(uid) = &changes.event_uid {
             payload["event_uid"] = json!(uid);
