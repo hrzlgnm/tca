@@ -1,0 +1,47 @@
+/* Copyright 2026 hrzlgnm
+   SPDX-License-Identifier: MIT */
+
+/* The app's field style for native text entry (ADR 0013), one module so every
+   screen dresses its fields the same way. `:where()` keeps each rule as weak
+   as a bare selector, so a component's own scoped rule still wins.
+   Checkboxes, radios and colour wells already wear app treatments of their
+   own; the ListPicker trigger owns its field style too. */
+:where(
+  input[type='text'],
+  input[type='number'],
+  input[type='url'],
+  input[type='email'],
+  input[type='password'],
+  input[type='date'],
+  input[type='time'],
+  input[type='search'],
+  input[type='file'],
+  input:not([type]),
+  textarea
+) {
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid var(--muted);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+}
+
+/* A solid accent ring, meeting ADR 0014's 3:1 against the surface. */
+:where(
+  input[type='text'],
+  input[type='number'],
+  input[type='url'],
+  input[type='email'],
+  input[type='password'],
+  input[type='date'],
+  input[type='time'],
+  input[type='search'],
+  input[type='file'],
+  input:not([type]),
+  textarea
+):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

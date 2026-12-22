@@ -1442,16 +1442,6 @@
     opacity: 0.5;
     cursor: default;
   }
-  input:not([type='checkbox']),
-  textarea {
-    box-sizing: border-box;
-    padding: 5px 8px;
-    border-radius: 8px;
-    border: 1px solid var(--muted);
-    background: transparent;
-    color: var(--fg);
-    font: inherit;
-  }
   ul {
     list-style: none;
     margin: 0;

@@ -21,6 +21,8 @@
     choices,
     value = $bindable(),
     label,
+    disabled = false,
+    onchange,
   }: {
     /** The choices to offer, in order. */
     choices: Choice<T>[]
@@ -28,6 +30,12 @@
     value: T
     /** The accessible name of the picker. */
     label: string
+    /** Whether the picker is unavailable: it keeps showing its value but
+     * cannot be opened, like a disabled select. */
+    disabled?: boolean
+    /** Called with the new value after the user changes it, like a
+     * select's change event. */
+    onchange?: (value: T) => void
   } = $props()
 
   const uid = ++count
@@ -45,6 +53,11 @@
   // read-only): the active row must stay on one that is still there.
   $effect(() => {
     if (active >= choices.length) setActive(choices.length - 1)
+  })
+  // A picker that becomes unavailable while its list is open (its host
+  // started loading or saving) closes it, so no stale option can be picked.
+  $effect(() => {
+    if (disabled) hide()
   })
 
   // The list is fixed to the window, so the popover's own scrolling
@@ -79,6 +92,7 @@
   }
 
   function show() {
+    if (disabled) return
     open = true
     setActive(Math.max(chosenIndex, 0), false)
     measure()
@@ -94,10 +108,21 @@
     layout = undefined
   }
 
+  /** Sets the value the user chose, telling the host when it changed. */
+  function choose(next: T) {
+    if (next === value) return
+    value = next
+    onchange?.(next)
+  }
+
   function pick(index: number) {
+    if (disabled) {
+      hide()
+      return
+    }
     const choice = choices[index]
     if (!choice) return
-    value = choice.value
+    choose(choice.value)
     hide()
   }
 
@@ -105,7 +130,7 @@
     if (choices.length === 0) return
     const from = chosenIndex >= 0 ? chosenIndex : 0
     const next = (from + by + choices.length) % choices.length
-    value = choices[next].value
+    choose(choices[next].value)
   }
 
   function scrollActive() {
@@ -142,10 +167,11 @@
       matches(typed.toLowerCase()) ?? (typed.length > 1 ? matches(key.toLowerCase()) : undefined)
     if (!found) return
     if (open) setActive(choices.findIndex((choice) => choice.value === found.value))
-    else value = found.value
+    else choose(found.value)
   }
 
   function onkeydown(event: KeyboardEvent) {
+    if (disabled) return
     const { key, altKey } = event
     const typeahead = key.length === 1 && key !== ' '
     if (open) {
@@ -257,9 +283,14 @@
     aria-label={label}
     aria-haspopup="listbox"
     aria-expanded={open}
+    aria-disabled={disabled || undefined}
     aria-controls={open ? listId : undefined}
     aria-activedescendant={open && choices[active] ? optionId(active) : undefined}
-    onclick={() => (open ? hide() : show())}
+    {disabled}
+    onclick={() => {
+      if (disabled) return
+      open ? hide() : show()
+    }}
     {onkeydown}
   >
     {#if chosen?.color !== undefined}
@@ -323,6 +354,10 @@
   }
   .field:hover {
     border-color: color-mix(in srgb, var(--accent) 40%, var(--muted));
+  }
+  .field:disabled {
+    opacity: 0.75;
+    cursor: not-allowed;
   }
   .field:focus-visible {
     outline: 2px solid var(--accent);

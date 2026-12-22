@@ -3,6 +3,7 @@
 
 import { mount } from 'svelte'
 import './tokens.css'
+import './fields.css'
 import App from './App.svelte'
 import { installDragGuard } from './drag-guard'
 import { preloadDictionaries } from './spell/check'
