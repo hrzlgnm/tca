@@ -5685,3 +5685,38 @@ fn a_move_of_an_event_that_became_a_meeting_is_a_discardable_conflict() {
         );
     }
 }
+
+#[test]
+fn an_answer_amended_while_the_cancellation_arrives_is_not_counted_as_sent() {
+    use std::{sync::Arc, thread};
+
+    let cancelled = INVITATION.replace("SUMMARY:", "STATUS:CANCELLED\r\nSUMMARY:");
+    let server = Http::serve([Route::new("GET", "/cal/a.ics", 200, cancelled)
+        .header("ETag", "\"2\"")
+        .held()]);
+    let (_dir, store, creds, cal) = fake_store(&server.url());
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), INVITATION.as_bytes())
+        .unwrap();
+    let reply = |store: &Mutex<Store>, answer: &str| {
+        pending::queue_reply(
+            &lock(store),
+            &target(cal, "/cal/a.ics"),
+            "invite@tca",
+            "mailto:me@example.com",
+            answer,
+        )
+        .unwrap()
+    };
+    reply(&store, "ACCEPTED");
+    let store = Arc::new(store);
+    let pushing = Arc::clone(&store);
+    let pusher = thread::spawn(move || Sync::new().push_pending(&pushing, &creds, now()));
+    server
+        .arrival_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let amended = reply(&store, "TENTATIVE");
+    server.release();
+    assert_eq!(pusher.join().unwrap().unwrap().pushed, 0);
+    assert_eq!(lock(&store).pending_changes().unwrap()[0].id, amended);
+}

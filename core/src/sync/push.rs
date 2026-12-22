@@ -450,8 +450,13 @@ impl Sync {
             // A cancelled Invitation needs no answer: the Reply drops
             // silently, as a deleted one's does.
             if intent.is_reply() && event.occurrence_cancelled(&change.target.recurrence_id) {
-                lock(store).remove_change_at_revision(change.id, change.revision)?;
-                return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
+                // Amended meanwhile: the newer answer gets its own push.
+                let kind = if lock(store).remove_change_at_revision(change.id, change.revision)? {
+                    OutcomeKind::Pushed
+                } else {
+                    OutcomeKind::Discarded
+                };
+                return Ok(Outcome::at(kind, change.revision));
             }
             // An edit that can't apply over the fresh copy must not PUT
             // that copy unchanged: it is the user's Conflict to settle.
