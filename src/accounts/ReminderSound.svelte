@@ -47,6 +47,9 @@
       try {
         await commands.setReminderSound(wanted)
         stored = wanted
+        // A second click during the save was discarded: settle the switch
+        // on what was actually stored, never on the flip it dropped.
+        enabled = wanted
       } catch (err) {
         // The switch never lies about what will happen: a refused save
         // shows the stored value again, and the error below says why.

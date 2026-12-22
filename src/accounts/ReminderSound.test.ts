@@ -44,6 +44,29 @@ test('a failed read shows the error and keeps the switch from saving blindly', a
   expect(calls.some(([cmd]) => cmd === 'set_reminder_sound')).toBe(false)
 })
 
+test('a second click during a save settles on what was stored', async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  serve({
+    get_reminder_sound: false,
+    set_reminder_sound: async () => {
+      await gate
+      return null
+    },
+  })
+  render(ReminderSound)
+  await vi.waitFor(() => expect(toggle().checked).toBe(false))
+
+  await fireEvent.click(toggle())
+  // Discarded while the first save runs: it must not leave the switch on a
+  // value the store never kept.
+  await fireEvent.click(toggle())
+  release()
+
+  await vi.waitFor(() => expect(toggle().checked).toBe(true))
+  expect(await screen.findByRole('status')).toHaveProperty('textContent', 'Reminder sounds are on.')
+})
+
 test('a rejected save puts the stored value back and shows the error', async () => {
   serve({
     get_reminder_sound: false,
