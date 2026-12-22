@@ -1136,6 +1136,26 @@ impl Sync {
         )?)
     }
 
+    /// Moves a resource to a fresh href, unchanged since `etag`, and returns
+    /// what then stands there.
+    pub(crate) fn relocate_resource(
+        &self,
+        creds: &Credentials,
+        from: &Url,
+        to: &Url,
+        etag: &str,
+    ) -> Result<Resource, SyncError> {
+        check_origin(creds, from)?;
+        check_origin(creds, to)?;
+        Ok(dav::relocate_then_get(
+            &self.client,
+            from,
+            to,
+            &login(creds),
+            etag,
+        )?)
+    }
+
     /// Deletes a resource and reports what the answer proved: a direct
     /// 2xx confirms; a receipt-chain answer is uncertain until the
     /// target is read back. `etag` is the `If-Match` precondition, but

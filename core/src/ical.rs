@@ -3846,6 +3846,11 @@ impl EventResource {
                 .any(|organizer| !organizer.is_me(me))
     }
 
+    /// Whether the Event is a meeting the user, known by `me`, organizes.
+    pub fn organized_by_me(&self, me: &[String]) -> bool {
+        self.organizer_with_attendees() && !self.organized_by_another(me)
+    }
+
     /// Whether the Event is a meeting: it has an organizer and attendees to
     /// tell, whoever organizes it.
     pub fn organizer_with_attendees(&self) -> bool {

@@ -947,6 +947,50 @@ pub(crate) fn delete(
     }
 }
 
+/// Moves a resource to a URL nothing stands at, as one act (WebDAV MOVE):
+/// a scheduling server sees the meeting relocated, where a PUT and a DELETE
+/// would tell its attendees it was cancelled. Returns what then stands at
+/// the destination.
+pub(crate) fn relocate_then_get(
+    client: &Client,
+    from: &Url,
+    to: &Url,
+    login: &Login<'_>,
+    etag: &str,
+) -> Result<Resource, DavError> {
+    let method = Method::from_bytes(b"MOVE").expect("MOVE is a valid method");
+    let headers = [
+        ("Destination", to.as_str()),
+        ("Overwrite", "F"),
+        ("If-Match", etag),
+    ];
+    let sent = exchange(
+        client,
+        method,
+        from,
+        None,
+        None,
+        None,
+        &headers,
+        Some(login),
+    )?;
+    match sent.response.status() {
+        status if status.is_success() => {}
+        StatusCode::UNAUTHORIZED => return Err(DavError::Unauthorized),
+        StatusCode::FORBIDDEN => return Err(DavError::Forbidden),
+        StatusCode::NOT_FOUND => return Err(DavError::NotFound),
+        StatusCode::PRECONDITION_FAILED => return Err(DavError::PreconditionFailed),
+        status if status.is_client_error() => return Err(DavError::Rejected(status.as_u16())),
+        status => {
+            return Err(DavError::Unexpected(format!(
+                "the server answered {status}"
+            )));
+        }
+    }
+    get(client, to, Some(login))?
+        .ok_or_else(|| DavError::Unexpected("the resource vanished right after its MOVE".into()))
+}
+
 /// What a DELETE established: a direct 2xx proves the deletion; a
 /// receipt-chain answer leaves it uncertain until the target is read.
 /// `resource` is the effective target after redirects (never the
