@@ -101,6 +101,7 @@ pub(crate) fn edits(
         };
         let name = one.name.filter(|name| was.name.as_ref() != Some(name));
         let role = Some(one.role).filter(|role| was.role != *role);
+        check_name(name.as_deref())?;
         if name.is_some() || role.is_some() {
             changes.push(AttendeeChange::Update {
                 address: one.address,
@@ -161,11 +162,12 @@ fn check(one: &AttendeeInput) -> Result<(), ApiError> {
             one.address
         )));
     }
-    if one
-        .name
-        .as_deref()
-        .is_some_and(|name| name.contains(char::is_control))
-    {
+    check_name(one.name.as_deref())
+}
+
+/// Refuses a name iCalendar can't carry, for anyone added or renamed.
+fn check_name(name: Option<&str>) -> Result<(), ApiError> {
+    if name.is_some_and(|name| name.contains(char::is_control)) {
         return Err(ApiError::validation(
             "an attendee's name can't contain control characters",
         ));

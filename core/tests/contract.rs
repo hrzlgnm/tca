@@ -7558,3 +7558,35 @@ fn an_attendee_edit_leaves_alone_who_the_user_did_not_see() {
         ]
     );
 }
+
+#[test]
+fn an_attendees_name_cannot_carry_control_characters() {
+    let mut f = fixture();
+    let hosted = add_meeting(&mut f, "me@example.org", "one@example.org");
+    let named = |address: &str| AttendeeInput {
+        name: Some("One\u{7}Two".into()),
+        ..invited(address)
+    };
+    // Neither for someone added nor for someone renamed.
+    for (before, after) in [
+        (vec![], vec![named("two@example.org")]),
+        (
+            vec![invited("one@example.org")],
+            vec![named("one@example.org")],
+        ),
+    ] {
+        let fields = EventFields {
+            attendees: Some(AttendeesEdit { before, after }),
+            ..EventFields::default()
+        };
+        let err =
+            contract::update_event(&mut f.store, &hosted, &fields, Scope::All, "UTC").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation);
+        assert!(
+            err.message.contains("control characters"),
+            "{}",
+            err.message
+        );
+    }
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}
