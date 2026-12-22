@@ -2816,61 +2816,33 @@ test('a deselected remembered service is replaced by the singleton, keeping the 
   expect(args.booking.choice).toMatchObject({ serviceId: 5, billable: false })
 })
 
-test('a tracked Event shows its check and offers no booking (ADR 0019)', async () => {
-  const planning = {
-    ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
-  }
-  const calls = serve({
-    tracker: ada,
-    occurrences: [planning],
-    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
-  })
-  render(WeekView, { zone: 'UTC' })
-
-  const card = await screen.findByRole('article', { name: /Planning/ })
-  expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
-  await fireEvent.keyDown(window, { key: 'Tab' })
-  await fireEvent.keyDown(window, { key: 'c' })
-  // `c` only books from an Event; a covered one would book twice.
-  expect(screen.queryByRole('dialog')).toBeNull()
-  expect(calls.map(([cmd]) => cmd)).not.toContain('get_clockodo_pickers')
-})
-
-test('c on a tracked Event does nothing in the Calendar view (#134)', async () => {
-  localStorage.setItem('tca.weekView', 'calendar')
-  const planning = {
-    ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
-  }
-  serve({
-    tracker: ada,
-    occurrences: [planning],
-    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
-  })
-  render(WeekView, { zone: 'UTC' })
-
-  const card = await screen.findByRole('article', { name: /Planning/ })
-  expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
-  await fireEvent.keyDown(window, { key: 'Tab' })
-  await fireEvent.keyDown(window, { key: 'c' })
-  expect(screen.queryByRole('dialog')).toBeNull()
-})
-
-test('a partially covered Event still offers booking, not the entry', async () => {
+test('a fully tracked Event looks like any other and still books, with the overlap warning (#569)', async () => {
   serve({
     tracker: ada,
     occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
-    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T10:30:00Z' }],
+    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
+    suggestion: {
+      choice: { customerId: 1, projectId: null, subprojectId: null, serviceId: 5, billable: true },
+      customer: 'Acme',
+      project: null,
+      subproject: null,
+      service: 'Meetings',
+    },
   })
   render(WeekView, { zone: 'UTC' })
 
-  const card = await screen.findByRole('article', { name: /Planning/ })
-  expect(within(card).queryByTitle('Tracked in Clockodo')).toBeNull()
+  await screen.findByRole('button', { name: /Acme · Website/ })
+  const card = screen.getByRole('article', { name: /Planning/ })
+  expect(card.getAttribute('aria-label')).not.toContain('tracked')
+  expect(card.textContent).not.toContain('✓')
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  expect(await screen.findByRole('dialog', { name: /Track “Planning”/ })).toBeTruthy()
+  const dialog = await screen.findByRole('dialog', { name: /Track “Planning”/ })
+  expect(await within(dialog).findByText(/^Overlaps 1h of tracked time/)).toBeTruthy()
+  expect(within(dialog).getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', false)
 })
 
-test('a non-public Event is never tracked nor offered for booking', async () => {
+test('a non-public Event is never offered for booking', async () => {
   serve({
     tracker: ada,
     occurrences: [
@@ -2879,31 +2851,25 @@ test('a non-public Event is never tracked nor offered for booking', async () => 
         class: 'private',
       },
     ],
-    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
   })
   render(WeekView, { zone: 'UTC' })
 
-  const card = await screen.findByRole('article', { name: /Planning/ })
-  expect(within(card).queryByTitle('Tracked in Clockodo')).toBeNull()
+  await screen.findByRole('article', { name: /Planning/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
-test('an Event opened from a hidden Calendar is judged covered too', async () => {
+test('an Event opened from a hidden Calendar offers booking too', async () => {
   const quiet = timed('Quiet', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
-  serve({
-    tracker: ada,
-    hiddenOccurrences: [quiet],
-    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
-  })
+  serve({ tracker: ada, hiddenOccurrences: [quiet] })
   render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('button', { name: /Acme · Website/ })
+  await screen.findByRole('group', { name: 'Week view' })
   expect(screen.queryByRole('article', { name: /Quiet/ })).toBeNull()
 
   await core!.emit('openOccurrence', quiet.id)
   const popover = await screen.findByRole('dialog', { name: 'Quiet' })
-  expect(within(popover).queryByRole('button', { name: 'Track in Clockodo' })).toBeNull()
+  expect(within(popover).getByRole('button', { name: 'Track in Clockodo' })).toBeTruthy()
 })
 
 test('an uncategorised public Event is booked without a mapping (ADR 0020)', async () => {
@@ -2972,34 +2938,24 @@ test('a booking dialog closed by a refresh hands focus to the view switch', asyn
   )
 })
 
-test('an open Event that turns private loses its marker on refresh', async () => {
+test('an open Event that turns private loses its Track action on refresh', async () => {
   const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
   const occurrences = [planning]
-  serve({
-    tracker: ada,
-    occurrences,
-    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
-  })
+  serve({ tracker: ada, occurrences })
   render(WeekView, { zone: 'UTC' })
 
-  const card = await screen.findByRole('article', { name: /^Planning, .*, tracked$/ })
-  expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
+  await screen.findByRole('article', { name: /Planning/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'Enter' })
-  await screen.findByRole('dialog', { name: 'Planning' })
+  const popover = await screen.findByRole('dialog', { name: 'Planning' })
+  expect(within(popover).getByRole('button', { name: 'Track in Clockodo' })).toBeTruthy()
 
   occurrences.splice(0, 1, { ...planning, class: 'private' })
   await core!.emit('calendarChanged', null)
 
   await waitFor(() =>
-    expect(
-      screen.getByRole('article', { name: /Planning/ }).getAttribute('aria-label'),
-    ).not.toContain('tracked'),
+    expect(within(popover).queryByRole('button', { name: 'Track in Clockodo' })).toBeNull(),
   )
-  const refreshed = screen.getByRole('article', { name: /Planning/ })
-  expect(within(refreshed).queryByTitle('Tracked in Clockodo')).toBeNull()
-  const popover = screen.getByRole('dialog', { name: 'Planning' })
-  expect(within(popover).queryByRole('button', { name: 'Track in Clockodo' })).toBeNull()
   // The class picker follows the new class too, not the loaded one.
   expect(within(popover).getByRole('combobox', { name: 'Class' }).textContent).toContain('Private')
 })

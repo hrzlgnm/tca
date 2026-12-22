@@ -86,7 +86,6 @@
   import {
     LANE_SHARE,
     clearOfRuns,
-    covered,
     dayTotals,
     duration,
     laneBox,
@@ -382,7 +381,6 @@
   let lane = $state.raw(entryWrites.snapshot())
   entryWrites.onChange((snapshot) => (lane = snapshot))
   const timeEntries = $derived(lane.entries)
-  const confirmedEntries = $derived(lane.confirmed)
   const shownTimeEntries = $derived(lane.shown)
   const advisoryEntries = $derived(lane.advisory)
   const projectedIds = $derived(lane.projectedIds)
@@ -1032,31 +1030,6 @@
         }),
   )
   const cards = $derived(placeTimed([...shown, ...ghosts], visibleDays, zone))
-  /** The displayed week as instants: a range read clips Time entries to at
-   * least this, so coverage beyond it can't be established from the lane. */
-  const weekSpan = $derived<[number, number]>([
-    Date.parse(zonedInstant(`${days[0]}T00:00`, zone)),
-    Date.parse(zonedInstant(`${addDays(days[6], 1)}T00:00`, zone)),
-  ])
-  /** Whether confirmed Time entries cover each card's span, keyed like
-   * the cards: the ✓ and the booking offer both read this one derivation. */
-  const trackedByKey = $derived(
-    new Map(
-      // A ghost is a preview of an Event not created yet: no entry covers
-      // it, even one that happens to overlap the dragged span.
-      cards
-        .filter((card) => !isGhost(card.occurrence))
-        .map((card) => [
-          key(card.occurrence),
-          covered(card.occurrence, confirmedEntries, weekSpan),
-        ]),
-    ),
-  )
-  /** An Occurrence with no card (opened from a Reminder on a hidden
-   * Calendar, say) is judged the same way, from the same entries. */
-  const isTracked = (occurrence: OccurrenceView): boolean =>
-    trackedByKey.get(key(occurrence)) ??
-    (!isGhost(occurrence) && covered(occurrence, confirmedEntries, weekSpan))
   // The lane: in the combined view only on days with Time entries, which
   // squeeze their Events; in the Time entries view on every day (#134).
   const runs = $derived(
@@ -1599,9 +1572,8 @@
   }
   // Only the combined view tracks from an Event (#134, #568): `c`, the
   // palette's and popover's tracking commands all read this one gate.
-  // A non-working Absence takes the tracking offer away (#128), and so
-  // does coverage: an already tracked Occurrence would only book twice
-  // (ADR 0019; the core books whatever it is sent).
+  // A non-working Absence takes the tracking offer away (#128); entries
+  // already over the span only warn, in the dialog (ADR 0024).
   // `c` books from an Event; it never opens an entry (ADR 0019).
   const offersTracking = (occurrence: OccurrenceView) =>
     view === 'combined' &&
@@ -1610,7 +1582,6 @@
     calendarEntry(occurrence).trackable() &&
     !occurrence.allDay &&
     !isGhost(occurrence) &&
-    !isTracked(occurrence) &&
     !absenceBlocks(occurrence)
 
   /** Opens the booking dialog, at the "not tracked" span it was opened from
@@ -4379,9 +4350,9 @@
                     ? `, ${card.occurrence.categories.join(', ')}`
                     : ''}{classOf ? `, ${classOf}` : ''}{card.occurrence.declined
                     ? ', declined'
-                    : ''}{card.occurrence.cancelled ? ', cancelled' : ''}{isTracked(card.occurrence)
-                    ? ', tracked'
-                    : ''}{unsettledLabel(card.occurrence)}"
+                    : ''}{card.occurrence.cancelled ? ', cancelled' : ''}{unsettledLabel(
+                    card.occurrence,
+                  )}"
                   title={markTitle(card.occurrence)}
                   style="top:{card.start * HOUR + 1}px; height:{Math.max(
                     card.end - card.start,
@@ -4404,13 +4375,7 @@
                   <div class="t">
                     {@render categoryDots(card.occurrence.categories)}
                     {@render classBadge(card.occurrence.class)}
-                    {#if isTracked(card.occurrence)}<span
-                        class="check"
-                        title="Tracked in Clockodo"
-                        aria-hidden="true"
-                      >
-                        ✓
-                      </span>{/if}{card.occurrence.title}
+                    {card.occurrence.title}
                   </div>
                   {#if card.end - card.start >= 0.75}
                     <div class="m">{from} – {to}</div>
@@ -5810,11 +5775,6 @@
       color-mix(in srgb, var(--muted) 7%, transparent) 0 4px,
       transparent 4px 8px
     );
-  }
-  .ev .check {
-    margin-right: 4px;
-    color: var(--accent);
-    font-weight: 700;
   }
   .viewswitch {
     flex: none;

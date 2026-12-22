@@ -5,7 +5,6 @@ import { expect, test } from 'vitest'
 import type { AbsenceView, OccurrenceView, TimeEntryView } from '../contract'
 import {
   clearOfRuns,
-  covered,
   dayTotals,
   duration,
   laneBox,
@@ -289,61 +288,6 @@ test('across the hour a fall-back repeats, a run is drawn its real length and la
     'Europe/Berlin',
   )
   expect(spans).toEqual([{ day: 0, start: 2.5, end: 3.25 }])
-})
-
-test('no entries cover nothing', () => {
-  expect(covered(event('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z'), [])).toBe(false)
-})
-
-test('one entry covering the whole span covers it', () => {
-  const wide = entry('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z')
-  expect(covered(event('2026-12-14T08:15:00Z', '2026-12-14T08:45:00Z'), [wide])).toBe(true)
-})
-
-test('a partial cover is not fully covered', () => {
-  const half = entry('2026-12-14T08:00:00Z', '2026-12-14T08:30:00Z')
-  expect(covered(event('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z'), [half])).toBe(false)
-})
-
-test('several entries can cover together', () => {
-  const first = entry('2026-12-14T08:00:00Z', '2026-12-14T08:30:00Z')
-  const second = entry('2026-12-14T08:30:00Z', '2026-12-14T09:00:00Z')
-  expect(covered(event('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z'), [second, first])).toBe(true)
-})
-
-test('entries outside the span do not cover it', () => {
-  const before = entry('2026-12-14T07:00:00Z', '2026-12-14T08:00:00Z')
-  const after = entry('2026-12-14T09:00:00Z', '2026-12-14T10:00:00Z')
-  expect(covered(event('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z'), [before, after])).toBe(
-    false,
-  )
-})
-
-test('coverage is judged only inside the range the entries were clipped to', () => {
-  // A range read clips an entry at its edge: the Event keeps its full span.
-  const clipped = entry('2026-12-14T00:00:00Z', '2026-12-14T00:30:00Z', { clipped: true })
-  const overnight = event('2026-12-13T23:30:00Z', '2026-12-14T00:30:00Z')
-  expect(covered(overnight, [clipped])).toBe(false)
-  const week: [number, number] = [
-    Date.parse('2026-12-14T00:00:00Z'),
-    Date.parse('2026-12-21T00:00:00Z'),
-  ]
-  expect(covered(overnight, [clipped], week)).toBe(true)
-})
-
-test('a non-public Occurrence is never covered', () => {
-  const wide = entry('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z')
-  const span = ['2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z'] as const
-  expect(covered(event(...span, { class: 'private' }), [wide])).toBe(false)
-  expect(covered(event(...span, { class: 'confidential' }), [wide])).toBe(false)
-  expect(covered(event(...span), [wide])).toBe(true)
-})
-
-test('an all-day or declined Occurrence is never covered', () => {
-  const wide = entry('2026-12-14T00:00:00Z', '2026-12-15T00:00:00Z')
-  const span = ['2026-12-14T00:00:00Z', '2026-12-14T01:00:00Z'] as const
-  expect(covered(event(...span, { allDay: true }), [wide])).toBe(false)
-  expect(covered(event(...span, { declined: true }), [wide])).toBe(false)
 })
 
 test('a move keeps the entry length and may land on another day (#508)', () => {
