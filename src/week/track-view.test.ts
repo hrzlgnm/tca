@@ -1862,6 +1862,7 @@ test('a failed Time entry deletion brings it back from Clockodo (#221)', async (
 })
 
 test('an entry being deleted still counts as overlapping until Clockodo confirms (#241 review)', async () => {
+  let releaseDelete!: () => void
   serve({
     tracker: ada,
     occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
@@ -1874,7 +1875,7 @@ test('an entry being deleted still counts as overlapping until Clockodo confirms
       subproject: null,
       service: 'Meetings',
     },
-    deleteGate: new Promise<void>(() => {}),
+    deleteGate: new Promise<void>((resolve) => (releaseDelete = resolve)),
   })
   render(WeekView, { zone: 'UTC' })
 
@@ -1891,6 +1892,12 @@ test('an entry being deleted still counts as overlapping until Clockodo confirms
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
   expect(await screen.findByText(/^Overlaps 1h of tracked time/)).toBeTruthy()
+
+  releaseDelete()
+  await screen.findByText('Deleted the Time entry')
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(await screen.findByRole('button', { name: /^Book/ })).toBeTruthy()
+  expect(screen.queryByText(/^Overlaps/)).toBeNull()
 })
 
 test('an entry before the edit lock opens read-only, with the reason (#126)', async () => {
