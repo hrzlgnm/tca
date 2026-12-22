@@ -3825,6 +3825,13 @@ impl EventResource {
         organized && has_attendees && names_me
     }
 
+    /// Every ORGANIZER the components name, in their order.
+    pub(crate) fn organizers(&self) -> Vec<Party> {
+        self.vevents()
+            .filter_map(|event| people_in(event).organizer)
+            .collect()
+    }
+
     /// Whether the Event is another organizer's meeting, so its fields are
     /// not the user's to change: it has an organizer and attendees to tell,
     /// and `me` does not organize every component that names an organizer.
@@ -3834,8 +3841,8 @@ impl EventResource {
     pub fn organized_by_another(&self, me: &[String]) -> bool {
         self.organizer_with_attendees()
             && self
-                .vevents()
-                .filter_map(|event| people_in(event).organizer)
+                .organizers()
+                .iter()
                 .any(|organizer| !organizer.is_me(me))
     }
 

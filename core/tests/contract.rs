@@ -7590,3 +7590,69 @@ fn an_attendees_name_cannot_carry_control_characters() {
     }
     assert_eq!(f.store.pending_changes().unwrap(), vec![]);
 }
+
+#[test]
+fn inviting_to_one_occurrence_keeps_one_organizer_for_the_series() {
+    let mut f = fixture();
+    let event = |start: &str, more: &str| {
+        format!(
+            "BEGIN:VEVENT\r\nUID:mixed@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:{start}\r\nDURATION:PT30M\r\n{more}\r\nSUMMARY:Mixed\r\nEND:VEVENT\r\n"
+        )
+    };
+    let one = id(f.cal, "mixed@tca", Some("20261215T100000Z"));
+    f.store
+        .set_account_user_addresses(
+            f.account,
+            &[
+                "mailto:me@example.org".into(),
+                "mailto:alias@example.org".into(),
+            ],
+        )
+        .unwrap();
+    for (organizer, allowed) in [("alias@example.org", true), ("boss@example.org", false)] {
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n{}{}END:VCALENDAR\r\n",
+            event(
+                "20261214T100000Z",
+                &format!("RRULE:FREQ=DAILY;COUNT=3\r\nORGANIZER:mailto:{organizer}"),
+            ),
+            event("20261215T110000Z", "RECURRENCE-ID:20261215T100000Z"),
+        );
+        f.store
+            .record_server_copy(
+                f.cal,
+                "/dav/calendars/me/work/mixed.ics",
+                Some("\"1\""),
+                raw.as_bytes(),
+            )
+            .unwrap();
+        let done = contract::update_event(
+            &mut f.store,
+            &one,
+            &inviting(vec![invited("one@example.org")]),
+            Scope::ThisOne,
+            "UTC",
+        );
+        if !allowed {
+            assert_eq!(done.unwrap_err().kind, ErrorKind::ReadOnly);
+            assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+            continue;
+        }
+        done.unwrap();
+        let local = f.store.local_event(f.cal, "mixed@tca").unwrap().unwrap();
+        let organizers = local
+            .event
+            .people("20261215T100000Z")
+            .organizer
+            .into_iter()
+            .chain(local.event.people("").organizer);
+        assert!(
+            organizers
+                .map(|one| one.email().to_owned())
+                .eq(["alias@example.org"; 2])
+        );
+        let change = f.store.pending_changes().unwrap().remove(0);
+        pending::discard_change(&mut f.store, change.id).unwrap();
+    }
+}
