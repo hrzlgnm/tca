@@ -27,8 +27,9 @@ use ical::{
         cst::{IcalCst, IcalItem},
         line::IcalLine,
         param::{
-            cn::CN, lens::IcalParamLens, partstat::PARTSTAT, schedule_agent::SCHEDULE_AGENT,
-            schedule_force_send::SCHEDULE_FORCE_SEND, schedule_status::SCHEDULE_STATUS, tzid::TZID,
+            cn::CN, lens::IcalParamLens, partstat::PARTSTAT, role::ROLE, rsvp::RSVP,
+            schedule_agent::SCHEDULE_AGENT, schedule_force_send::SCHEDULE_FORCE_SEND,
+            schedule_status::SCHEDULE_STATUS, tzid::TZID,
         },
     },
     tz::IcalTz,
@@ -114,6 +115,8 @@ pub struct Party {
     pub address: String,
     /// The `CN` parameter.
     pub name: Option<String>,
+    /// The `ROLE` parameter, as written.
+    pub role: Option<String>,
     /// The `PARTSTAT` parameter, as written.
     pub partstat: Option<String>,
     /// The `SCHEDULE-STATUS` parameter (RFC 6638): how the server's
@@ -567,6 +570,78 @@ pub struct Changes {
     /// The repeat rule to write on the Primary, replacing any rule, extra
     /// dates and exclusions, or to remove them.
     pub recurrence: Option<RecurrenceChange>,
+    /// The user's address, written as the ORGANIZER of a copy that has none:
+    /// what makes an Event with attendees a meeting of theirs.
+    pub organizer: Option<String>,
+    /// Attendee edits, applied in order; empty leaves the list as written.
+    pub attendees: Vec<AttendeeChange>,
+}
+
+impl Changes {
+    /// Whether attendees get to see any of it: a change of only the user's
+    /// own Reminders or Categories is no update of the meeting.
+    fn updates_meeting(&self) -> bool {
+        let own = Self {
+            categories: self.categories.clone(),
+            reminders: self.reminders.clone(),
+            all_day: self.all_day,
+            ..Self::default()
+        };
+        *self != own
+    }
+}
+
+/// How an attendee takes part (the `ROLE` parameter).
+#[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AttendeeRole {
+    Chair,
+    Required,
+    Optional,
+    /// Copied for information only.
+    Informed,
+}
+
+impl AttendeeRole {
+    fn as_ical(self) -> &'static str {
+        match self {
+            Self::Chair => "CHAIR",
+            Self::Required => "REQ-PARTICIPANT",
+            Self::Optional => "OPT-PARTICIPANT",
+            Self::Informed => "NON-PARTICIPANT",
+        }
+    }
+
+    /// Reads a `ROLE` as written; an absent or unknown one is required
+    /// (RFC 5545 §3.2.16).
+    pub fn parse(text: Option<&str>) -> Self {
+        [Self::Chair, Self::Optional, Self::Informed]
+            .into_iter()
+            .find(|role| text.is_some_and(|text| role.as_ical().eq_ignore_ascii_case(text)))
+            .unwrap_or(Self::Required)
+    }
+}
+
+/// One edit of the attendee list, replayed over whatever list the copy has
+/// (ADR 0005). Attendees it does not name keep their line as written, and an
+/// edit that already stands changes nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "camelCase")]
+pub enum AttendeeChange {
+    Add {
+        address: String,
+        name: Option<String>,
+        role: AttendeeRole,
+    },
+    Remove {
+        address: String,
+    },
+    /// Sets the given fields; `None` leaves one as written.
+    Update {
+        address: String,
+        name: Option<String>,
+        role: Option<AttendeeRole>,
+    },
 }
 
 impl Changes {
@@ -1704,6 +1779,78 @@ impl EventResource {
     /// stays as parsed. A change that cannot apply (an [`EditError`]) leaves
     /// the resource exactly as it was.
     pub fn try_apply(&mut self, edit: &Edit) -> Result<(), EditError> {
+        let updates_meeting = match edit {
+            Edit::SetSummary(_) => true,
+            Edit::Update(changes) | Edit::Occurrence { changes, .. } => changes.updates_meeting(),
+            Edit::SetPartstat { .. } => false,
+        };
+        if updates_meeting {
+            let occurrence = match edit {
+                Edit::Occurrence { recurrence_id, .. } => Some(recurrence_id.as_str()),
+                _ => None,
+            };
+            self.updating_meeting(occurrence, |event| event.apply_edit(edit))
+        } else {
+            self.apply_edit(edit)
+        }
+    }
+
+    /// Runs an organizer's `edit`. On an Event that already was a meeting,
+    /// each component it changed or added gets the next SEQUENCE, which is
+    /// how attendees tell the update from what they have (RFC 5546 §2.1.4).
+    /// An edit that changes nothing, such as a replay of one that already
+    /// landed, bumps nothing.
+    fn updating_meeting<E>(
+        &mut self,
+        occurrence: Option<&str>,
+        edit: impl FnOnce(&mut Self) -> Result<(), E>,
+    ) -> Result<(), E> {
+        // An emptied attendee list leaves the ORGANIZER behind: inviting
+        // somebody again is a later revision too.
+        if !self
+            .vevents()
+            .any(|event| prop_line(event, "ORGANIZER").is_some())
+        {
+            return edit(self);
+        }
+        let was_meeting = self.organizer_with_attendees();
+        let mut before: Vec<_> = self.vevents().map(shared_text).collect();
+        // A new Override is measured against the Occurrence as the Series
+        // gave it. Where none can be made, the edit itself says why.
+        if let Some(recurrence_id) = occurrence {
+            let mut unedited = self.clone();
+            if unedited
+                .apply_override(recurrence_id, &Changes::default())
+                .is_ok()
+            {
+                before.extend(unedited.vevents().map(shared_text));
+            }
+        }
+        edit(self)?;
+        if !was_meeting && !self.organizer_with_attendees() {
+            return Ok(());
+        }
+        for component in &mut self.cst.items {
+            let IcalItem::Component(component) = component else {
+                continue;
+            };
+            if is_vevent(component) && !before.contains(&shared_text(component)) {
+                let next = prop_line(component, "SEQUENCE")
+                    .and_then(|line| line.raw_value_str().trim().parse::<u32>().ok())
+                    .unwrap_or(0)
+                    .saturating_add(1)
+                    .to_string();
+                if prop_line(component, "SEQUENCE").is_none() {
+                    component.push_line(IcalLine::text("SEQUENCE", next));
+                } else {
+                    set_prop(component, "SEQUENCE", &next);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_edit(&mut self, edit: &Edit) -> Result<(), EditError> {
         if let Edit::Update(changes) = edit {
             return self.update(changes);
         }
@@ -1796,6 +1943,10 @@ impl EventResource {
     /// Idempotent, so a replay may find the truncate already landed: a
     /// Series already generating nothing at or after the cut is left as is.
     pub fn truncate_at(&mut self, at: &str) -> Result<(), SplitError> {
+        self.updating_meeting(None, |event| event.truncate_inner(at))
+    }
+
+    fn truncate_inner(&mut self, at: &str) -> Result<(), SplitError> {
         let clock = self.clock_for(at)?;
         if clock.unresolved {
             return Err(SplitError::UnresolvedZone);
@@ -2086,6 +2237,13 @@ impl EventResource {
         // One UID per resource: the Overrides that traveled take the new
         // Series' name too.
         set_uids(&mut tail, uid);
+        for item in &mut tail.items {
+            if let IcalItem::Component(component) = item
+                && is_vevent(component)
+            {
+                forget_answers(component);
+            }
+        }
         Ok(tail.to_bytes())
     }
 
@@ -2563,6 +2721,15 @@ impl EventResource {
         // already told on the new DTSTART, so it must not be shifted again.
         if let Some(recurrence) = &changes.recurrence {
             self.apply_recurrence(recurrence)?;
+        }
+        // The whole Event's list: an Override names its own attendees, and
+        // someone removed from the Series must not stay invited to one.
+        for item in &mut self.cst.items {
+            if let IcalItem::Component(component) = item
+                && is_vevent(component)
+            {
+                edit_attendees(component, changes);
+            }
         }
         Ok(())
     }
@@ -3082,6 +3249,7 @@ impl EventResource {
         if let Some(reminders) = changes.reminders.as_deref() {
             set_reminders(component, reminders);
         }
+        edit_attendees(component, changes);
         if let Some((start, end)) = changes.times {
             let ((start_text, drop_start_zone), end_text) =
                 times_text_on(clock, component, start, end)?;
@@ -3231,7 +3399,13 @@ impl EventResource {
             }
             None => {}
         }
+        let plain = component.to_string();
         Self::apply_to_component(&comp_clock, &mut component, changes)?;
+        // An edit that changes nothing about the Occurrence leaves it to the
+        // Series. Without any change, an Override is what was asked for.
+        if *changes != Changes::default() && component.to_string() == plain {
+            return Ok(());
+        }
         self.cst
             .items
             .push(IcalItem::Component(Box::new(component)));
@@ -3307,6 +3481,10 @@ impl EventResource {
     /// only the Override component goes, leaving the former Primary, and
     /// repeating the delete changes nothing more.
     pub fn exclude_occurrence(&mut self, recurrence_id: &str) -> Result<(), EditError> {
+        self.updating_meeting(None, |event| event.exclude_component(recurrence_id))
+    }
+
+    fn exclude_component(&mut self, recurrence_id: &str) -> Result<(), EditError> {
         if !self.is_series() {
             // A resource that no longer repeats keeps its Overrides as Events
             // of their own: deleting one card removes that component only,
@@ -5521,6 +5699,7 @@ fn people_in(component: &IcalCst<'_>) -> People {
     let party = |line: &IcalLine<'_>| Party {
         address: line.raw_value_str().trim().to_owned(),
         name: line.param::<CN>().map(Cow::into_owned),
+        role: line.param::<ROLE>().map(Cow::into_owned),
         partstat: line.param::<PARTSTAT>().map(Cow::into_owned),
         schedule_status: line.param::<SCHEDULE_STATUS>().map(Cow::into_owned),
         schedule_agent: line.param::<SCHEDULE_AGENT>().map(Cow::into_owned),
@@ -5536,6 +5715,122 @@ fn people_in(component: &IcalCst<'_>) -> People {
         }
     }
     people
+}
+
+/// A component without the user's own marks (Reminders and Categories): what
+/// its attendees share, and so what decides whether they must hear of an edit.
+fn shared_text(component: &IcalCst<'static>) -> String {
+    let mut shared = component.clone();
+    remove_prop(&mut shared, "CATEGORIES");
+    shared.items.retain(|item| {
+        !matches!(item, IcalItem::Component(child) if child
+            .begin
+            .as_ref()
+            .is_some_and(|begin| begin.raw_value_str().eq_ignore_ascii_case("VALARM")))
+    });
+    shared.to_string()
+}
+
+/// Applies the attendee edits of `changes` to one component, writing its
+/// ORGANIZER first when it has none.
+fn edit_attendees(component: &mut IcalCst<'static>, changes: &Changes) {
+    if let Some(organizer) = &changes.organizer
+        && prop_line(component, "ORGANIZER").is_none()
+    {
+        component.push_line(address_line("ORGANIZER", organizer));
+    }
+    for change in &changes.attendees {
+        let (AttendeeChange::Add { address, .. }
+        | AttendeeChange::Remove { address }
+        | AttendeeChange::Update { address, .. }) = change;
+        let names = |item: &IcalItem<'_>| {
+            matches!(item, IcalItem::Prop(line)
+                if line.name.get().eq_ignore_ascii_case("ATTENDEE")
+                    && bare_address(line.raw_value_str().trim())
+                        .eq_ignore_ascii_case(bare_address(address)))
+        };
+        let at = component.items.iter().position(names);
+        match (change, at) {
+            (AttendeeChange::Add { name, role, .. }, None) => {
+                let mut line = address_line("ATTENDEE", address);
+                if let Some(name) = name {
+                    set_param::<CN>(&mut line, name);
+                }
+                set_param::<ROLE>(&mut line, role.as_ical());
+                set_param::<PARTSTAT>(&mut line, "NEEDS-ACTION");
+                set_param::<RSVP>(&mut line, "TRUE");
+                let last = component.items.iter().rposition(|item| {
+                    matches!(item, IcalItem::Prop(line)
+                        if line.name.get().eq_ignore_ascii_case("ATTENDEE"))
+                });
+                match last {
+                    Some(last) => component.items.insert(last + 1, IcalItem::Prop(line)),
+                    None => {
+                        component.push_line(line);
+                    }
+                }
+            }
+            (AttendeeChange::Remove { .. }, Some(_)) => component.items.retain(|one| !names(one)),
+            (AttendeeChange::Update { name, role, .. }, Some(at)) => {
+                if let IcalItem::Prop(line) = &mut component.items[at] {
+                    if let Some(name) = name {
+                        set_param::<CN>(line, name);
+                    }
+                    if let Some(role) = role
+                        && !line
+                            .param::<ROLE>()
+                            .is_some_and(|now| now.eq_ignore_ascii_case(role.as_ical()))
+                    {
+                        set_param::<ROLE>(line, role.as_ical());
+                    }
+                }
+            }
+            // Already there, or already gone.
+            _ => {}
+        }
+    }
+}
+
+/// Makes a copied component's attendees freshly invited: nobody but the
+/// organizer has answered a new Series, nor has the server sent it yet.
+fn forget_answers(component: &mut IcalCst<'static>) {
+    let organizer = prop_line(component, "ORGANIZER")
+        .map(|line| bare_address(line.raw_value_str().trim()).to_owned());
+    for item in &mut component.items {
+        let IcalItem::Prop(line) = item else { continue };
+        if !line.name.get().eq_ignore_ascii_case("ATTENDEE") {
+            continue;
+        }
+        line.params
+            .retain(|param| !param.name.get().eq_ignore_ascii_case("SCHEDULE-STATUS"));
+        let organizes = organizer.as_deref().is_some_and(|organizer| {
+            organizer.eq_ignore_ascii_case(bare_address(line.raw_value_str().trim()))
+        });
+        if !organizes && line.param::<PARTSTAT>().is_some() {
+            set_param::<PARTSTAT>(line, "NEEDS-ACTION");
+        }
+    }
+}
+
+/// A line whose value is a calendar address.
+fn address_line(name: &'static str, address: &str) -> IcalLine<'static> {
+    IcalLine::text(name, format!("mailto:{}", bare_address(address)))
+}
+
+/// Writes one text parameter of a line, in place when it has it already.
+fn set_param<P>(line: &mut IcalLine<'static>, text: &str)
+where
+    P: for<'v> IcalParamLens<Target<'v> = Cow<'v, str>>,
+{
+    // Already so, however it is quoted: rewriting it would be a change.
+    if line.param::<P>().is_some_and(|now| now == text) {
+        return;
+    }
+    let param = P::encode(&Cow::from(text), line.value.escaper);
+    match line.param_mut::<P>() {
+        Some(found) => *found = param,
+        None => line.params.push(param),
+    }
 }
 
 /// Removes every `SCHEDULE-FORCE-SEND` parameter in a component (and its

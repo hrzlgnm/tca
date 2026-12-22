@@ -1288,3 +1288,40 @@ fn a_switch_of_kind_is_stored_as_v2_and_read_back() {
         assert_eq!(Intent::from_stored(name, &payload), Some(intent));
     }
 }
+
+#[test]
+fn attendee_edits_survive_storage() {
+    use tca_core::ical::{AttendeeChange, AttendeeRole, Changes, Edit};
+    use tca_core::intent::Intent;
+
+    let intent = Intent::Edit(Edit::Update(Changes {
+        organizer: Some("mailto:me@example.com".into()),
+        attendees: vec![
+            AttendeeChange::Add {
+                address: "one@example.org".into(),
+                name: Some("One".into()),
+                role: AttendeeRole::Optional,
+            },
+            AttendeeChange::Remove {
+                address: "two@example.org".into(),
+            },
+            AttendeeChange::Update {
+                address: "three@example.org".into(),
+                name: None,
+                role: Some(AttendeeRole::Chair),
+            },
+        ],
+        ..Changes::default()
+    }));
+    let (kind, stored) = intent.to_stored();
+    assert_eq!(Intent::from_stored(kind, &stored), Some(intent));
+    // What doesn't read is not the same as nothing.
+    for (field, value) in [
+        ("attendees", serde_json::json!([{"add": 1}])),
+        ("organizer", serde_json::json!(1)),
+    ] {
+        let mut broken = stored.clone();
+        broken[field] = value;
+        assert_eq!(Intent::from_stored(kind, &broken), None, "{field}");
+    }
+}

@@ -2413,6 +2413,8 @@ pub(crate) fn changes_of(
         all_day: all_day && times.is_some(),
         kind: None,
         recurrence: fields.recurrence.clone(),
+        organizer: None,
+        attendees: vec![],
     })
 }
 

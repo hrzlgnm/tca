@@ -13,8 +13,9 @@ use std::{fs, path::PathBuf};
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use tca_core::ical::{
-    Changes, Edit, EditError, EffectiveWeekdays, EventResource, Occurrence, Recurrence,
-    RecurrenceChange, RecurrenceEnd, RecurrenceFrequency, RecurrenceKind, Reminder, When,
+    AttendeeChange, AttendeeRole, Changes, Edit, EditError, EffectiveWeekdays, EventResource,
+    Occurrence, Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceFrequency, RecurrenceKind,
+    Reminder, When,
 };
 
 /// Asserts `event` serializes canonically: parsing its bytes yields them
@@ -2824,4 +2825,418 @@ fn a_weekly_repeat_reports_the_days_each_scope_resolves_to() {
             this_and_following: vec![2],
         })
     );
+}
+
+/// A Series the user organizes: every attendee parameter tca does not write
+/// itself is on some line, and one Override has a list of its own.
+const MEETING: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//inline//EN\r\n\
+BEGIN:VEVENT\r\nUID:meeting@tca.test\r\nDTSTAMP:20270101T000000Z\r\n\
+DTSTART:20270104T080000Z\r\nDTEND:20270104T090000Z\r\n\
+RRULE:FREQ=DAILY;COUNT=5\r\nSEQUENCE:3\r\nSUMMARY:Sync\r\n\
+ORGANIZER;CN=Me:mailto:me@example.com\r\n\
+ATTENDEE;X-NUM=7;CUTYPE=INDIVIDUAL;PARTSTAT=ACCEPTED:mailto:one@example.org\r\n\
+ATTENDEE;DELEGATED-TO=\"mailto:x@example.org\":mailto:two@example.org\r\n\
+ATTENDEE;ROLE=CHAIR;SCHEDULE-STATUS=1.2;RSVP=TRUE:mailto:three@example.org\r\n\
+LOCATION:Here\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:meeting@tca.test\r\nDTSTAMP:20270101T000000Z\r\n\
+RECURRENCE-ID:20270105T080000Z\r\nDTSTART:20270105T100000Z\r\n\
+DTEND:20270105T110000Z\r\nSUMMARY:Sync later\r\n\
+ORGANIZER;CN=Me:mailto:me@example.com\r\n\
+ATTENDEE;PARTSTAT=DECLINED:mailto:two@example.org\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+fn unfolded(event: &EventResource) -> Vec<String> {
+    String::from_utf8(event.to_bytes())
+        .unwrap()
+        .replace("\r\n ", "")
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The lines `edit` takes from `raw` and the ones it writes, unfolded.
+fn edited(raw: &str, edit: &Edit) -> (Vec<String>, Vec<String>) {
+    let mut event = EventResource::parse(raw).unwrap();
+    let before = unfolded(&event);
+    event.try_apply(edit).unwrap();
+    assert_canonical(&event);
+    let mut added = unfolded(&event);
+    let mut removed = vec![];
+    for line in before {
+        match added.iter().position(|one| *one == line) {
+            Some(at) => drop(added.remove(at)),
+            None => removed.push(line),
+        }
+    }
+    (removed, added)
+}
+
+fn attendees(changes: Vec<AttendeeChange>) -> Edit {
+    Edit::Update(Changes {
+        attendees: changes,
+        ..Changes::default()
+    })
+}
+
+#[test]
+fn adding_an_attendee_leaves_every_other_line_and_the_order_alone() {
+    let add = attendees(vec![AttendeeChange::Add {
+        address: "new@example.org".into(),
+        name: Some("Doe, \"JD\" Jane: x".into()),
+        role: AttendeeRole::Optional,
+    }]);
+    let (removed, added) = edited(MEETING, &add);
+    // The Override has no SEQUENCE yet, which counts as 0.
+    assert_eq!(removed, ["SEQUENCE:3"]);
+    let line = "ATTENDEE;CN=\"Doe, ^'JD^' Jane: x\";ROLE=OPT-PARTICIPANT;\
+                PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:new@example.org";
+    assert_eq!(added, ["SEQUENCE:4", line, line, "SEQUENCE:1"]);
+
+    let mut event = EventResource::parse(MEETING).unwrap();
+    event.try_apply(&add).unwrap();
+    let people = event.people("");
+    let order: Vec<_> = people.attendees.iter().map(|one| one.email()).collect();
+    assert_eq!(
+        order,
+        [
+            "one@example.org",
+            "two@example.org",
+            "three@example.org",
+            "new@example.org"
+        ]
+    );
+    assert_eq!(
+        people.attendees[3].name.as_deref(),
+        Some("Doe, \"JD\" Jane: x")
+    );
+}
+
+#[test]
+fn removing_an_attendee_takes_them_off_every_occurrence() {
+    let (removed, added) = edited(
+        MEETING,
+        &attendees(vec![AttendeeChange::Remove {
+            address: "Two@Example.org".into(),
+        }]),
+    );
+    assert_eq!(
+        removed,
+        [
+            "SEQUENCE:3",
+            "ATTENDEE;DELEGATED-TO=\"mailto:x@example.org\":mailto:two@example.org",
+            "ATTENDEE;PARTSTAT=DECLINED:mailto:two@example.org",
+        ]
+    );
+    assert_eq!(added, ["SEQUENCE:4", "SEQUENCE:1"]);
+}
+
+#[test]
+fn updating_an_attendee_writes_only_the_given_parameters() {
+    let (removed, added) = edited(
+        MEETING,
+        &attendees(vec![AttendeeChange::Update {
+            address: "three@example.org".into(),
+            name: None,
+            role: Some(AttendeeRole::Required),
+        }]),
+    );
+    assert_eq!(
+        removed,
+        [
+            "SEQUENCE:3",
+            "ATTENDEE;ROLE=CHAIR;SCHEDULE-STATUS=1.2;RSVP=TRUE:mailto:three@example.org"
+        ]
+    );
+    // The Override does not name them, so it is no part of the update.
+    assert_eq!(
+        added,
+        [
+            "SEQUENCE:4",
+            "ATTENDEE;ROLE=REQ-PARTICIPANT;SCHEDULE-STATUS=1.2;RSVP=TRUE:mailto:three@example.org"
+        ]
+    );
+}
+
+#[test]
+fn an_attendee_edit_of_one_occurrence_leaves_the_series_alone() {
+    let (removed, added) = edited(
+        MEETING,
+        &Edit::Occurrence {
+            recurrence_id: "20270105T080000Z".into(),
+            changes: Changes {
+                attendees: vec![AttendeeChange::Remove {
+                    address: "two@example.org".into(),
+                }],
+                ..Changes::default()
+            },
+        },
+    );
+    assert_eq!(
+        removed,
+        ["ATTENDEE;PARTSTAT=DECLINED:mailto:two@example.org"]
+    );
+    assert_eq!(added, ["SEQUENCE:1"]);
+}
+
+#[test]
+fn an_attendee_edit_that_already_stands_changes_nothing() {
+    for change in [
+        AttendeeChange::Add {
+            address: "ONE@example.org".into(),
+            name: Some("Other".into()),
+            role: AttendeeRole::Chair,
+        },
+        AttendeeChange::Remove {
+            address: "gone@example.org".into(),
+        },
+        AttendeeChange::Update {
+            address: "gone@example.org".into(),
+            name: Some("Gone".into()),
+            role: None,
+        },
+    ] {
+        let raw = MEETING.replacen(
+            "ATTENDEE;PARTSTAT=DECLINED",
+            "ATTENDEE:mailto:one@example.org\r\nATTENDEE;PARTSTAT=DECLINED",
+            1,
+        );
+        assert_eq!(edited(&raw, &attendees(vec![change])), (vec![], vec![]));
+    }
+}
+
+#[test]
+fn only_an_organizer_update_moves_the_sequence() {
+    let update = |changes| Edit::Update(changes);
+    let sequence = |edit: &Edit| {
+        let (_, added) = edited(MEETING, edit);
+        added.iter().any(|line| line.starts_with("SEQUENCE:"))
+    };
+    assert!(sequence(&Edit::SetSummary("Moved".into())));
+    assert!(sequence(&update(Changes {
+        location: Some("There".into()),
+        ..Changes::default()
+    })));
+    // Already so: a replay of an update that landed is not another one.
+    assert!(!sequence(&update(Changes {
+        location: Some("Here".into()),
+        ..Changes::default()
+    })));
+    // Nor do the user's own marks beside it make it one.
+    assert!(!sequence(&update(Changes {
+        location: Some("Here".into()),
+        reminders: Some(vec![10]),
+        categories: Some(vec!["Work".into()]),
+        ..Changes::default()
+    })));
+    // The user's own marks, and an answer.
+    assert!(!sequence(&update(Changes {
+        reminders: Some(vec![10]),
+        categories: Some(vec!["Work".into()]),
+        ..Changes::default()
+    })));
+    assert!(!sequence(&Edit::SetPartstat {
+        attendee: "mailto:one@example.org".into(),
+        partstat: "DECLINED".into(),
+        recurrence_id: String::new(),
+        resend: false,
+        uid: String::new(),
+    }));
+    // An Event nobody is invited to has no one to tell.
+    let private: String = MEETING
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("ATTENDEE"))
+        .collect();
+    let (removed, _) = edited(&private, &Edit::SetSummary("Moved".into()));
+    assert!(!removed.contains(&"SEQUENCE:3".to_owned()), "{removed:?}");
+
+    let mut cut = EventResource::parse(MEETING).unwrap();
+    cut.exclude_occurrence("20270106T080000Z").unwrap();
+    assert!(unfolded(&cut).contains(&"SEQUENCE:4".to_owned()));
+    cut.truncate_at("20270107T080000Z").unwrap();
+    assert!(unfolded(&cut).contains(&"SEQUENCE:5".to_owned()));
+}
+
+#[test]
+fn a_new_override_moves_the_sequence_only_for_a_meeting_change() {
+    let sequence = |changes| {
+        let mut event = EventResource::parse(MEETING).unwrap();
+        event.apply_override("20270106T080000Z", &changes).unwrap();
+        let mut edited = EventResource::parse(MEETING).unwrap();
+        edited
+            .try_apply(&Edit::Occurrence {
+                recurrence_id: "20270106T080000Z".into(),
+                changes,
+            })
+            .unwrap();
+        // The Override is made either way; only its SEQUENCE differs.
+        assert_eq!(unfolded(&event).len(), unfolded(&edited).len());
+        unfolded(&edited)
+            .into_iter()
+            .filter(|line| line.starts_with("SEQUENCE:"))
+            .collect::<Vec<_>>()
+    };
+    // The location is already so: only the user's own Reminder is new.
+    let own = Changes {
+        location: Some("Here".into()),
+        reminders: Some(vec![10]),
+        ..Changes::default()
+    };
+    assert_eq!(sequence(own.clone()), ["SEQUENCE:3", "SEQUENCE:3"]);
+    assert_eq!(
+        sequence(Changes {
+            location: Some("There".into()),
+            ..own
+        }),
+        ["SEQUENCE:3", "SEQUENCE:4"]
+    );
+}
+
+#[test]
+fn inviting_again_after_everyone_left_is_a_new_revision() {
+    let emptied: String = MEETING
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("ATTENDEE"))
+        .collect();
+    let invite = Edit::Update(Changes {
+        attendees: vec![AttendeeChange::Add {
+            address: "mailto:new@example.org".into(),
+            name: None,
+            role: AttendeeRole::Required,
+        }],
+        ..Changes::default()
+    });
+    let (_, added) = edited(&emptied, &invite);
+    assert!(added.contains(&"SEQUENCE:4".to_owned()), "{added:?}");
+}
+
+#[test]
+fn the_first_attendee_makes_the_user_the_organizer() {
+    let raw = MEETING
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("ATTENDEE") && !line.starts_with("ORGANIZER"))
+        .collect::<String>();
+    let mut event = EventResource::parse(&raw).unwrap();
+    let me = ["mailto:me@example.com".to_owned()];
+    event
+        .try_apply(&Edit::Update(Changes {
+            organizer: Some(me[0].clone()),
+            attendees: vec![AttendeeChange::Add {
+                address: "one@example.org".into(),
+                name: None,
+                role: AttendeeRole::Required,
+            }],
+            ..Changes::default()
+        }))
+        .unwrap();
+    assert!(event.organizer_with_attendees());
+    assert!(!event.organized_by_another(&me));
+    // Nobody was told before, so this is the first version they get.
+    assert!(unfolded(&event).contains(&"SEQUENCE:3".to_owned()));
+}
+
+#[test]
+fn every_corpus_invitation_takes_an_attendee_without_touching_the_rest() {
+    let mut meetings = 0;
+    for (path, raw) in corpus() {
+        if !EventResource::parse(raw.clone())
+            .unwrap()
+            .organizer_with_attendees()
+        {
+            continue;
+        }
+        meetings += 1;
+        let (removed, added) = edited(
+            &raw,
+            &attendees(vec![AttendeeChange::Add {
+                address: "new@example.org".into(),
+                name: None,
+                role: AttendeeRole::Required,
+            }]),
+        );
+        assert!(
+            removed.iter().all(|line| line.starts_with("SEQUENCE:")),
+            "{}: {removed:?}",
+            path.display()
+        );
+        assert!(
+            added
+                .iter()
+                .all(|line| line.starts_with("SEQUENCE:") || line.contains("new@example.org")),
+            "{}: {added:?}",
+            path.display()
+        );
+    }
+    assert!(meetings >= 3, "invitations went missing: {meetings}");
+}
+
+#[test]
+fn a_split_meeting_invites_everyone_anew() {
+    let raw = MEETING.replacen(
+        "LOCATION:Here",
+        "ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.com\r\nLOCATION:Here",
+        1,
+    );
+    let event = EventResource::parse(&raw).unwrap();
+    let tail = event
+        .split_tail("20270106T080000Z", "tail@tca.test")
+        .unwrap();
+    let tail = EventResource::parse(&tail).unwrap();
+    let people = tail.people("");
+    let answers: Vec<_> = people
+        .attendees
+        .iter()
+        .map(|one| (one.email(), one.partstat.as_deref(), &one.schedule_status))
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            ("one@example.org".to_owned(), Some("NEEDS-ACTION"), &None),
+            ("two@example.org".to_owned(), None, &None),
+            ("three@example.org".to_owned(), None, &None),
+            ("me@example.com".to_owned(), Some("ACCEPTED"), &None),
+        ]
+    );
+}
+
+#[test]
+fn an_edit_that_changes_nothing_about_an_occurrence_makes_no_override() {
+    let edit = |changes| Edit::Occurrence {
+        recurrence_id: "20270106T080000Z".into(),
+        changes,
+    };
+    let stands = Changes {
+        location: Some("Here".into()),
+        attendees: vec![
+            AttendeeChange::Add {
+                address: "one@example.org".into(),
+                name: None,
+                role: AttendeeRole::Required,
+            },
+            AttendeeChange::Remove {
+                address: "gone@example.org".into(),
+            },
+        ],
+        ..Changes::default()
+    };
+    assert_eq!(edited(MEETING, &edit(stands.clone())), (vec![], vec![]));
+    // One real change among them still makes it.
+    let (_, added) = edited(
+        MEETING,
+        &edit(Changes {
+            summary: Some("Elsewhere".into()),
+            ..stands
+        }),
+    );
+    assert!(added.iter().any(|line| line.starts_with("RECURRENCE-ID")));
+}
+
+#[test]
+fn an_attendee_update_that_already_stands_keeps_the_line_as_written() {
+    let raw = MEETING.replace("ATTENDEE;ROLE=CHAIR", "ATTENDEE;CN=\"Three\";ROLE=chair");
+    let update = attendees(vec![AttendeeChange::Update {
+        address: "three@example.org".into(),
+        name: Some("Three".into()),
+        role: Some(AttendeeRole::Chair),
+    }]);
+    assert_eq!(edited(&raw, &update), (vec![], vec![]));
 }
