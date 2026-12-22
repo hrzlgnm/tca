@@ -2065,6 +2065,13 @@ test('a Calendar list given as a value is served as-is', async () => {
   expect(await screen.findByRole('button', { name: 'Work' })).toBeTruthy()
 })
 
+/** The opacity of a gradient layer's line: the alpha of its first colour. */
+function lineAlpha(layer: string): number {
+  const rgba = /rgba\(([^)]*)\)/.exec(layer)?.[1].split(',').map(Number)
+  if (rgba) return rgba[3] ?? 1
+  return Number(/color\(srgb [^)]*\/ ([\d.]+)\)/.exec(layer)?.[1])
+}
+
 test('the grid draws the quarter-hour ruler the gestures snap to', async () => {
   serve(() => [])
   render(WeekView, { zone: 'UTC' })
@@ -2078,4 +2085,8 @@ test('the grid draws the quarter-hour ruler the gestures snap to', async () => {
   const layers = getComputedStyle(grid).backgroundImage.split(/,\s*(?=repeating-linear-gradient\()/)
   const periods = layers.map((layer) => Number(/([\d.]+)px\)$/.exec(layer)?.[1]))
   expect(periods).toEqual([60, 30, 15])
+  // Relative opacity, not pinned theme colours: a swap of two tiers fails.
+  const strengths = layers.map(lineAlpha)
+  expect(strengths[0]).toBeGreaterThan(strengths[1])
+  expect(strengths[1]).toBeGreaterThan(strengths[2])
 })
