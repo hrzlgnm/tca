@@ -49,7 +49,7 @@
     type EntryEdit,
     type EventClass,
   } from '../contract'
-  import { absencesInWeek, entriesInWeek, timeTrackingRange } from '../time-tracking/range'
+  import { timeTrackingRange } from '../time-tracking/range'
   import {
     addDays,
     clockText,

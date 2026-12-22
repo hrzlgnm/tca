@@ -5,6 +5,7 @@
 // view, the app shell and the test fakes compose them and are exempt; what both use must
 // itself know neither.
 
+import { parse } from 'svelte/compiler'
 import { expect, test } from 'vitest'
 
 const sources = import.meta.glob<string>('./**/*.{ts,svelte}', {
@@ -39,33 +40,54 @@ const owned: [Domain, RegExp][] = [
 const sharedTypes =
   /^(ApiError|ErrorField|ErrorKind|Moment|SpellingSuggestion|SyncActivity|SyncOutcome|SyncOutcomeEvent|SyncStatus|SyncStatusChangedEvent|TimeSpan|ZonedTime)$/
 
-/** What a source imports: each specifier with the names taken from it. */
-function imports(source: string): { from: string; names: string[] }[] {
-  const found = [
-    ...source.matchAll(
-      /(?:import|export)\s+(?:type\s+)?([\w$*{},\s]*?)\s*from\s*['"]([^'"]+)['"]/g,
-    ),
-    ...source.matchAll(/import\s*()['"]([^'"]+)['"]/g),
-    // A dynamic import takes the whole module, as `import * as` does.
-    ...[...source.matchAll(/import\s*\(\s*['"`]([^'"`]+)['"`]/g)].map(([all, from]) => [
-      all,
-      '*',
-      from,
-    ]),
-  ]
-  return found.map(([, names, from]) => ({
-    from,
-    names: names
-      .replace(/[{}]/g, '')
-      .split(',')
-      .map(
-        (name) =>
-          name
-            .trim()
-            .replace(/^type\s+/, '')
-            .split(/\s+as\s+/)[0],
-      ),
-  }))
+type Node = { type: string; [key: string]: unknown }
+
+/** Every syntax node below `value`, itself included. */
+function* nodes(value: unknown): Generator<Node> {
+  if (!value || typeof value !== 'object') return
+  if ('type' in value && typeof value.type === 'string') yield value as Node
+  for (const child of Object.values(value)) yield* nodes(child)
+}
+
+/** The module a node names: a string, or a template without expressions. */
+function specifier(node: any): string {
+  if (typeof node?.value === 'string') return node.value
+  if (node?.type === 'TemplateLiteral' && !node.expressions.length)
+    return node.quasis[0].value.cooked
+  throw new Error('An import of a computed path cannot be checked')
+}
+
+/** The first name of `A` or `A.B`, as in `import('./a').A.B`. */
+const firstName = (node: any): string => (node.left ? firstName(node.left) : node.name)
+
+/** What a source imports: each specifier with the names taken from it, `*`
+ * for the whole module. Svelte's parser reads scripts and markup alike. */
+function imports(file: string, source: string): { from: string; names: string[] }[] {
+  const component = file.endsWith('.svelte') ? source : `<script lang="ts">\n${source}\n</script>`
+  const found: { from: string; names: string[] }[] = []
+  for (const node of nodes(parse(component, { modern: true })) as Iterable<any>) {
+    if (
+      node.type === 'ImportDeclaration' ||
+      (node.type === 'ExportNamedDeclaration' && node.source)
+    )
+      found.push({
+        from: specifier(node.source),
+        names: node.specifiers.map((one: any) => {
+          if (one.type === 'ImportNamespaceSpecifier') return '*'
+          if (one.type === 'ImportDefaultSpecifier') return 'default'
+          const name = one.type === 'ImportSpecifier' ? one.imported : one.local
+          return name.name ?? name.value
+        }),
+      })
+    else if (node.type === 'ExportAllDeclaration' || node.type === 'ImportExpression')
+      found.push({ from: specifier(node.source), names: ['*'] })
+    else if (node.type === 'TSImportType')
+      found.push({
+        from: specifier(node.argument.literal ?? node.argument),
+        names: [node.qualifier ? firstName(node.qualifier) : '*'],
+      })
+  }
+  return found
 }
 
 /** `from`, imported by `file`, as a path below `src/`. */
@@ -82,7 +104,7 @@ test('neither domain imports the other, nor the view that composes them', () => 
   const crossings: string[] = []
   for (const { file, source } of isolated) {
     const domain = domainOf(file)
-    for (const { from, names } of imports(source)) {
+    for (const { from, names } of imports(file, source)) {
       if (!from.startsWith('.')) continue
       const target = domainOf(resolved(file, from))
       if (target !== domain && target !== 'shared') crossings.push(`${file} imports ${from}`)
@@ -103,17 +125,35 @@ test('neither domain imports the other, nor the view that composes them', () => 
 test('the check sees both domains and every form of import', () => {
   const domains = new Set(isolated.map(({ file }) => domainOf(file)))
   expect(domains).toEqual(new Set(['Calendar', 'Time tracking', 'shared']))
-  expect(
-    imports(
-      `export const n = 1\nimport A, { type B, c as d } from './a'\nimport type { E } from "x"\nimport './b'\nawait import('./c')\nimport(\`./d\`)`,
-    ),
-  ).toEqual([
-    { from: './a', names: ['A', 'B', 'c'] },
+  const script = `
+    export const n = 1
+    import A, { type B, c as d } from './a'
+    import /* x */ type { E } from "x"
+    import * as all from './all'
+    import './b'
+    export { f as g } from './f'
+    export * from './h'
+    // import { no } from './comment'
+    const text = "import { no } from './text'"
+    await import(/* x */ './c')
+    import(\`./d\`)
+    type I = import('./i').I.J`
+  const expected = [
+    { from: './a', names: ['default', 'B', 'c'] },
     { from: 'x', names: ['E'] },
-    { from: './b', names: [''] },
+    { from: './all', names: ['*'] },
+    { from: './b', names: [] },
+    { from: './f', names: ['f'] },
+    { from: './h', names: ['*'] },
     { from: './c', names: ['*'] },
     { from: './d', names: ['*'] },
-  ])
+    { from: './i', names: ['I'] },
+  ]
+  expect(imports('a.ts', script)).toEqual(expected)
+  const markup = `<script lang="ts">${script}</script>{#await import('./m') then m}{m}{/await}`
+  const read = imports('A.svelte', markup)
+  expect(read).toHaveLength(expected.length + 1)
+  expect(read).toEqual(expect.arrayContaining([...expected, { from: './m', names: ['*'] }]))
 })
 
 test('every core type has one owner, or is shared', () => {
