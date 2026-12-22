@@ -29,7 +29,7 @@ const DELIVERY_LABEL: Record<DeliveryState, string> = {
 }
 
 /** How someone takes part, where it is not the plain "required". */
-const ROLE_LABEL: Record<AttendeeRole, string> = {
+export const ROLE_LABEL: Record<AttendeeRole, string> = {
   chair: 'chair',
   required: '',
   optional: 'optional',
