@@ -5905,8 +5905,9 @@ fn an_ignored_resend_is_a_conflict_not_a_success() {
         "RSVP=TRUE:mailto:guest",
         "RSVP=TRUE;SCHEDULE-STATUS=5.1:mailto:guest",
     );
-    // The same failure back, or no word at all.
-    for stored in [failed.clone(), hosted()] {
+    // The same failure back, no word at all, or the attendee gone.
+    let gone = hosted().replace("guest@", "other@");
+    for stored in [failed.clone(), hosted(), gone] {
         let meeting = Meeting::new(
             &failed,
             vec![

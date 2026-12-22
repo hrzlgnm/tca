@@ -38,6 +38,11 @@ export function parseAttendee(text: string): AttendeeInput | null {
 export const inputsOf = (attendees: AttendeeView[]): AttendeeInput[] =>
   attendees.map(({ email, name, role }) => ({ address: email, name, role }))
 
-export const sameAttendees = (one: AttendeeInput[], other: AttendeeInput[]) =>
-  one.length === other.length &&
-  one.every((attendee) => other.some(({ address }) => sameAddress(address, attendee.address)))
+export const sameAttendees = (after: AttendeeInput[], before: AttendeeInput[]) =>
+  after.length === before.length &&
+  after.every(({ address, name, role }) =>
+    before.some(
+      (was) =>
+        sameAddress(was.address, address) && role === was.role && (name ?? was.name) === was.name,
+    ),
+  )

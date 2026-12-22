@@ -183,7 +183,7 @@
     if (!attendeeInput.trim()) return true
     const typed = parseAttendee(attendeeInput)
     if (!typed) {
-      refuse(`“${attendeeInput.trim()}” is not an email address`, null)
+      refuse(`“${attendeeInput.trim()}” is not an email address`, 'attendees')
       return false
     }
     if (!attendees.some(({ address }) => sameAddress(address, typed.address))) {
@@ -524,11 +524,11 @@
   })
   let error = $state<string | null>(null)
   /** Which repeat control the shown refusal is about, when it names one. */
-  let errorField = $state<ErrorField | null>(null)
+  let errorField = $state<ErrorField | 'attendees' | null>(null)
   const errorId = 'popover-error'
   /** Shows a refusal, and marks the control it is about: the field is set
    * where the refusal is made, never read back out of its prose. */
-  function refuse(message: string | null, field: ErrorField | null = null) {
+  function refuse(message: string | null, field: typeof errorField = null) {
     error = message
     errorField = field
   }
@@ -1582,9 +1582,12 @@
                   {attendee.name ? `${attendee.name} <${attendee.address}>` : attendee.address}
                   {#if state}
                     <span class="answer">
-                      {PARTSTAT_LABEL[state.partstat]}{state.delivery
-                        ? `, ${DELIVERY_LABEL[state.delivery]}`
-                        : ''}
+                      {[
+                        PARTSTAT_LABEL[state.partstat],
+                        state.delivery && DELIVERY_LABEL[state.delivery],
+                      ]
+                        .filter(Boolean)
+                        .join(', ')}
                     </span>
                   {/if}
                   {#if state?.delivery === 'failed' && onresend}
@@ -1611,6 +1614,8 @@
           {/if}
           <input
             aria-label="Add attendee"
+            aria-invalid={repeatError === 'attendees'}
+            aria-describedby={repeatError === 'attendees' ? errorId : undefined}
             placeholder="Add attendee by email address"
             autocomplete="off"
             bind:value={attendeeInput}
@@ -1872,7 +1877,7 @@
     font-size: 12px;
   }
   .chip .answer {
-    color: var(--muted);
+    color: var(--fg);
   }
   /* Known Categories offered under the input, in the chips' own language;
    * the arrow-highlighted one takes the accent. */

@@ -625,16 +625,15 @@ impl Sync {
                     }
                     // As for a Reply: without a new delivery attempt on the
                     // stored copy, the Invitation was not sent again.
-                    let resent = intent.resent_invitations();
-                    if !resent.is_empty()
+                    if let Some((recurrence_id, resent)) = intent.resent_invitations()
                         && !parse_fresh(&raw).is_ok_and(|copy| {
-                            let people = copy.people("");
+                            let people = copy.people(recurrence_id);
                             resent.iter().all(|address| {
                                 people
                                     .attendees
                                     .iter()
                                     .find(|one| one.email().eq_ignore_ascii_case(address))
-                                    .is_none_or(|one| {
+                                    .is_some_and(|one| {
                                         resend_delivered(one.schedule_status.as_deref())
                                     })
                             })

@@ -2655,7 +2655,13 @@ pub fn retry_invitation(
         }],
         ..Changes::default()
     };
-    pending::queue_edit(store, &whole(&local), changes).map_err(pending_error)?;
+    // An Override holds its own copy of the Invitation, and its own status.
+    if local.event.has_override(&written) {
+        pending::queue_override(store, &whole(&local), &written, changes)
+    } else {
+        pending::queue_edit(store, &whole(&local), changes)
+    }
+    .map_err(pending_error)?;
     Ok(MutationResult {
         upserted: views::upserted(store, &context, id, &display),
         removed: vec![],

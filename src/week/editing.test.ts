@@ -4625,6 +4625,18 @@ test('the organizer adds and removes attendees by keyboard, keeping the others',
   })
 })
 
+test('an attendee added again with another name or role is a change', async () => {
+  const { sent, popover } = await openHosted()
+  const input = within(popover).getByRole('textbox', { name: 'Add attendee' })
+  await fireEvent.keyDown(input, { key: 'Backspace' })
+  await fireEvent.input(input, { target: { value: 'Bob Ray <bob@example.com>' } })
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toMatchObject({
+    attendees: { after: [{ name: 'Ann' }, { address: 'bob@example.com', name: 'Bob Ray' }] },
+  })
+})
+
 test('a removed attendee leaves the focus in the field', async () => {
   const { popover } = await openHosted()
   await fireEvent.click(
@@ -4643,6 +4655,8 @@ test('something that is no address keeps the popover open and says so', async ()
   await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
   expect(within(popover).getByRole('alert').textContent).toContain('is not an email address')
   expect((input as HTMLInputElement).value).toBe('the whole team')
+  expect(input.getAttribute('aria-invalid')).toBe('true')
+  expect(input.getAttribute('aria-describedby')).toBe(within(popover).getByRole('alert').id)
   expect(sent).toEqual([])
 })
 
