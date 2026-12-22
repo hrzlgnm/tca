@@ -7701,6 +7701,36 @@ fn a_change_the_server_refused_is_explained_on_its_event() {
 }
 
 #[test]
+fn attendees_added_from_one_occurrence_on_join_only_the_rest_of_the_series() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let from = id(f.cal, "weekly@tca", Some("20261222T100000Z"));
+    let result = json_of(
+        contract::update_event(
+            &mut f.store,
+            &from,
+            &inviting(vec![invited("one@example.org")]),
+            Scope::ThisAndFollowing,
+            "UTC",
+        )
+        .unwrap(),
+    );
+    let tail = result["upserted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["id"]["uid"] != "weekly@tca")
+        .unwrap();
+    let tail: OccurrenceId = serde_json::from_value(tail["id"].clone()).unwrap();
+    let detail = detail_of(&f, &tail);
+    assert_eq!(emails(&detail), ["one@example.org"]);
+    assert_eq!(detail["organizer"]["isMe"], true);
+    let before = detail_of(&f, &id(f.cal, "weekly@tca", Some("20261215T100000Z")));
+    assert_eq!(emails(&before), Vec::<String>::new());
+    assert_eq!(before["organizer"], Value::Null);
+}
+
+#[test]
 fn an_attendee_edit_leaves_alone_who_the_user_did_not_see() {
     let mut f = fixture();
     // A room without an email address, and someone a sync brought in while
