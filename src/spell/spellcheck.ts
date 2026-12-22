@@ -74,7 +74,7 @@ function ensureStyles(): void {
   style.textContent = `
 .spell-field { position: relative; display: flex; align-items: flex-start; gap: 4px; width: 100%; }
 .spell-text { position: relative; display: block; flex: 1; min-width: 0; }
-.spell-text > :is(input, textarea) { position: relative; z-index: 1; width: 100%; }
+.spell-text > :is(input, textarea) { position: relative; z-index: 1; display: block; width: 100%; }
 .spell-mirror {
   position: absolute; inset: 0; z-index: 0; overflow: hidden;
   pointer-events: none; white-space: pre; color: transparent;
@@ -218,7 +218,10 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     return [...merged, ...untouched].sort((a, b) => a.start - b.start)
   }
 
-  function styleMirror(): void {
+  /** Lays the mirror's text out exactly as the field lays out its own. Runs
+   * after every change of text too: a new line can bring up a scrollbar or
+   * scroll the field. */
+  function alignMirror(): void {
     const style = getComputedStyle(input)
     mirror.style.font = style.font
     mirror.style.letterSpacing = style.letterSpacing
@@ -240,6 +243,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
       (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0)
     const scrollbar = Math.max(0, input.offsetWidth - input.clientWidth - borders)
     mirror.style.paddingRight = `${(parseFloat(style.paddingRight) || 0) + scrollbar}px`
+    onScroll()
   }
 
   // A bound value can be written without an input event (a late detail
@@ -285,6 +289,11 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
       cursor = flag.end
     }
     if (cursor < characters.length) mirror.append(characters.slice(cursor).join(''))
+    // A trailing line break opens an empty line in the field, but takes no
+    // height in the mirror, which then could not scroll as far. One more
+    // break gives that line its height, and takes none itself.
+    mirror.append('\n')
+    alignMirror()
     updateAi()
   }
 
@@ -574,9 +583,6 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     field.insertBefore(aiButton(), menu)
   })
 
-  const onResize = () => styleMirror()
-
-  styleMirror()
   render()
   // A Known word added or cleared anywhere (Ignore, settings) re-checks this
   // field at once, instead of waiting for its next keystroke.
@@ -593,7 +599,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   input.addEventListener('click', onClick)
   input.addEventListener('keydown', onKeydown)
   input.addEventListener('blur', onBlur)
-  window.addEventListener('resize', onResize)
+  window.addEventListener('resize', alignMirror)
 
   return () => {
     destroyed = true
@@ -603,7 +609,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     input.removeEventListener('click', onClick)
     input.removeEventListener('keydown', onKeydown)
     input.removeEventListener('blur', onBlur)
-    window.removeEventListener('resize', onResize)
+    window.removeEventListener('resize', alignMirror)
     close()
     Reflect.deleteProperty(input, 'value')
     for (const name of ['aria-haspopup', 'aria-autocomplete', 'aria-expanded']) {
