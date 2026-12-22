@@ -861,7 +861,7 @@ test('switching to Time tracking closes an open Event Track dialog (#568)', asyn
   await screen.findByRole('article', { name: /Workshop/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  expect(await screen.findByRole('dialog', { name: /Track “Workshop”/ })).toBeTruthy()
+  expect(await screen.findByRole('dialog', { name: 'Track in Clockodo' })).toBeTruthy()
 
   await fireEvent.click(screen.getByRole('button', { name: 'Time tracking' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())

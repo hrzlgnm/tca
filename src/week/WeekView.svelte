@@ -112,7 +112,7 @@
   import { parseQuick } from './quick'
   import { startingReminders } from './default-reminder'
   import { CLASS_LABEL, CLASS_ICON, classMark } from './event-class'
-  import { calendarEntry } from './trackable'
+  import { calendarEntry, leadingCategory } from './trackable'
   import {
     mdiAccountMultiple,
     mdiAirplaneTakeoff,
@@ -711,7 +711,7 @@
       select(null)
       // Booking from an Event is the combined view's (#568); a booking
       // begun on the lane itself stays open.
-      if (tracking?.target.kind === 'event') tracking = null
+      if (tracking?.occurrence) tracking = null
     }
   }
   async function setView(next: WeekViewMode) {
@@ -808,12 +808,12 @@
         }
       }
     }
-    const trackedTarget = tracking?.target
-    if (trackedTarget?.kind === 'event') {
-      const tracked = fresh.find((one) => key(one) === key(trackedTarget.occurrence))
+    const trackedFrom = tracking?.occurrence
+    if (trackedFrom) {
+      const tracked = fresh.find((one) => key(one) === key(trackedFrom))
       // A Calendar that turns Disabled, or an Event that stops being
       // Trackable, takes the tracking offer away: dormant means not shown,
-      // and a non-public title must not travel to the Time tracker.
+      // and a non-public Event must not reach the Time tracker.
       if (tracked?.calendarDisabled || (tracked && !calendarEntry(tracked).trackable())) {
         // The dialog unmounts under the keyboard: keep its user on a
         // control that remains, as a view switch does.
@@ -1342,9 +1342,14 @@
 
   // Booking a Time entry from an Event (#44): the dialog at its card.
   /** What the tracking dialog books: see `TrackTarget` in TrackDialog. */
-  let tracking = $state<{ target: TrackTarget; anchor: Element | null; opening?: number } | null>(
-    null,
-  )
+  let tracking = $state<{
+    target: TrackTarget
+    anchor: Element | null
+    opening?: number
+    /** The Occurrence it was opened from: the week's own, to close the
+     * dialog with it. The dialog never sees it (ADR 0024). */
+    occurrence?: OccurrenceView
+  } | null>(null)
   /** Numbers each editor opening: an answer belongs to the one that asked. */
   let editorOpening = 0
   /** Entry-editor openings a view leave supersedes: an `openEntry` still
@@ -1524,42 +1529,32 @@
     reloadTracking()
   }
 
-  /** Whether an Occurrence's span overlaps a non-working Absence (#128):
-   * tracking is then not offered. */
-  const absenceBlocks = (occurrence: OccurrenceView): boolean => {
-    if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string') return false
-    return (
-      blockingAbsence(absences, occurrence.start.instantUtc, occurrence.end.instantUtc, zone) !==
-      null
-    )
-  }
   // Only the combined view tracks from an Event (#134, #568): `c`, the
   // palette's and popover's tracking commands all read this one gate.
-  // A non-working Absence takes the tracking offer away (#128); entries
-  // already over the span only warn, in the dialog (ADR 0024).
+  // It asks Calendar facts and whether a tracker is connected; login, edit
+  // lock and Absences are the dialog's to refuse (ADR 0024).
   // `c` books from an Event; it never opens an entry (ADR 0019).
   const offersTracking = (occurrence: OccurrenceView) =>
     view === 'combined' &&
     !!tracker &&
-    !tracker.needsLogin &&
     calendarEntry(occurrence).trackable() &&
     !occurrence.allDay &&
-    !isGhost(occurrence) &&
-    !absenceBlocks(occurrence)
+    !isGhost(occurrence)
 
   /** Opens the booking dialog at the Event's card. */
   async function track(occurrence: OccurrenceView) {
     if (!offersTracking(occurrence)) return
+    if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string') return
     select(occurrence)
     closePopover()
-    const lock = occurrenceLock(occurrence)
-    if (lock) {
-      say(`Entries before ${lock} are locked by the edit lock`)
-      return
-    }
     tracking = {
-      target: { kind: 'event', occurrence },
+      target: {
+        kind: 'mapping',
+        span: { start: occurrence.start.instantUtc, end: occurrence.end.instantUtc },
+        category: leadingCategory(occurrence),
+      },
       anchor: cardElement(occurrence),
+      occurrence,
     }
   }
 
@@ -1584,12 +1579,6 @@
     !tracker?.needsLogin && tracker?.editLock && day < tracker.editLock ? tracker.editLock : null
   const entryLock = (entry: TimeEntryView): string | null =>
     lockFor(splitWall(wallAt(entry.start, zone)).day)
-
-  /** The edit lock refusing a new Time entry for `occurrence`, if any. */
-  const occurrenceLock = (occurrence: OccurrenceView): string | null => {
-    const times = span(occurrence)
-    return times ? lockFor(splitWall(times.start).day) : null
-  }
 
   /** Lane days a new Time entry cannot start on, with the lock that refuses
    * them (#331). The lane's surface there is not-allowed; Time entries drawn
@@ -4618,7 +4607,7 @@
   {/if}
 
   {#if tracking}
-    {#key tracking.target.kind === 'event' ? key(tracking.target.occurrence) : tracking.target.kind === 'manual' ? `${tracking.target.span.start}/${tracking.target.span.end}` : `entry:${tracking.opening}`}
+    {#key tracking.occurrence ? key(tracking.occurrence) : tracking.target.kind !== 'entry' ? `${tracking.target.span.start}/${tracking.target.span.end}` : `entry:${tracking.opening}`}
       <!-- Fixed for this dialog's life, so not a $derived: a late save must
            name the opening that asked, not the one open by then (#517). -->
       <!-- svelte-ignore state_referenced_locally -->
@@ -4628,6 +4617,7 @@
         target={tracking.target}
         entries={advisoryEntries}
         {absences}
+        {tracker}
         {zone}
         choices={choiceCache}
         onpending={entryWrites.project}

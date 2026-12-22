@@ -724,7 +724,7 @@ test('home office is an Absence on a working day: booking stays allowed', async 
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
-test('c is not offered for an Event on a sick day, and does nothing', async () => {
+test('tracking an Event on a sick day is refused by the dialog, until its Day moves off (#569)', async () => {
   const sick: AbsenceView = {
     id: 5,
     startDate: '2026-12-16',
@@ -733,20 +733,37 @@ test('c is not offered for an Event on a sick day, and does nothing', async () =
     status: 'enquired',
     halfDay: false,
   }
-  serve({
+  const calls = serve({
     tracker: ada,
     absences: [sick],
     occurrences: [timed('Planning', '2026-12-16T10:00:00Z', '2026-12-16T11:00:00Z')],
+    pickers: {
+      customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+      projects: [],
+      subprojects: [],
+      services: [{ id: 5, name: 'Meetings' }],
+    },
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Planning/ })
+  await screen.findByRole('button', { name: /Sick day, enquired/ })
 
   await fireEvent.keyDown(window, { key: 'Tab' })
-  // The status line offers no track key for it.
-  expect(screen.queryByText('track')).toBeNull()
   await fireEvent.keyDown(window, { key: 'c' })
-  expect(screen.queryByRole('dialog', { name: /Track “Planning”/ })).toBeNull()
-  expect(screen.queryByRole('alert')).toBeNull()
+  const dialog = await screen.findByRole('dialog', { name: 'Track in Clockodo' })
+  expect(within(dialog).getByRole('alert').textContent).toContain(
+    `Cannot book work on ${absenceDateText('2026-12-16')}: Sick day`,
+  )
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  const book = screen.getByRole('button', { name: /^Book/ })
+  expect(book).toHaveProperty('disabled', true)
+  await fireEvent.keyDown(book.closest('.track')!, { key: 'Enter' })
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
+
+  await fireEvent.input(screen.getByLabelText('Day'), { target: { value: '2026-12-17' } })
+  expect(within(dialog).queryByRole('alert')).toBeNull()
+  expect(book).toHaveProperty('disabled', false)
 })
 
 test('c stays offered for an Event on a home office day', async () => {
@@ -768,7 +785,7 @@ test('c stays offered for an Event on a home office day', async () => {
 
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  expect(await screen.findByRole('dialog', { name: 'Track “Planning” in Clockodo' })).toBeTruthy()
+  expect(await screen.findByRole('dialog', { name: 'Track in Clockodo' })).toBeTruthy()
 })
 
 test('offline, the last fetched Absences stay visible from the cache', async () => {

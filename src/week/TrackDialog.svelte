@@ -1,8 +1,8 @@
 <!-- Copyright 2026 hrzlgnm -->
 <!-- SPDX-License-Identifier: MIT -->
 
-<!-- Booking a Time entry from an Event (#44, variant T3 of decision #18),
-     anchored at its card, or without one (#126): a manual Time entry,
+<!-- Booking a Time entry on a span under a Category's Tracking mapping
+     (#44, variant T3 of decision #18), or without one (#126): a manual one,
      pre-filled from the most recent successful booking's choice (the
      last-used choice), never a Tracking mapping. Either way, with a
      stored choice it opens as a one-line confirm with its text editable:
@@ -22,11 +22,10 @@
     type Booked,
     type Choice,
     type CustomerBookingPreference,
-    type OccurrenceView,
     type Pickers,
     type Suggestion,
     type TimeEntryView,
-    type ZonedTime,
+    type TimeTrackerStatus,
   } from '../contract'
   import Billable from './Billable.svelte'
   import { duration } from './lane'
@@ -60,13 +59,13 @@
     type Step,
     type TrackTarget,
   } from './track'
-  import { leadingCategory, seedText } from './trackable'
 
   let {
     anchor,
     target,
     entries,
     absences = [],
+    tracker,
     zone,
     choices,
     onpending,
@@ -78,13 +77,15 @@
     onclose,
   }: {
     anchor: Element | null
-    /** The Event being tracked, a manual span with no Event, or an
+    /** A span to book under a Category's mapping, a manual span, or an
      * existing Time entry being edited or copied (#126). */
     target: TrackTarget
     /** The lane's Time entries, for the overlap warning. */
     entries: TimeEntryView[]
     /** The lane's Absences (#128): a non-working one blocks new spans. */
     absences?: AbsenceView[]
+    /** The Time tracker booked on: its login and edit lock can refuse. */
+    tracker: TimeTrackerStatus | null
     zone: string
     /** The Week view's presentation read-cache for this login (#243). */
     choices: ChoiceCache
@@ -103,10 +104,10 @@
   } = $props()
 
   // Read once: the dialog is remounted for each booking ({#key}).
-  const occurrence = untrack(() => (target.kind === 'event' ? target.occurrence : null))
-  /** The Leading Category the mapping is read and written under; none
-   * for an Event without a Category, which keeps no mapping (ADR 0020). */
-  const category = occurrence ? leadingCategory(occurrence) : null
+  const mapped = untrack(() => (target.kind === 'mapping' ? target : null))
+  /** The Leading Category the mapping is read and written under; null
+   * keeps no mapping (ADR 0020). */
+  const category = mapped?.category ?? null
   const manualSpan = untrack(() => (target.kind === 'manual' ? target.span : null))
   const entryTarget = untrack(() => (target.kind === 'entry' ? target : null))
   /** The entry's own booked choice: the editor pre-fills from the
@@ -174,32 +175,16 @@
   let stepAt = $state(0)
 
   // The span to book in the Display zone, and its text: both editable.
-  // Read once: the dialog is remounted for each booking ({#key}). From an
-  // Event it is the Event's own span and title; manually (#126) the
-  // clicked or dragged span and no text.
-  const seed = untrack(() => ({
-    startWall: wallAt(
-      target.kind === 'event'
-        ? (target.occurrence.start as ZonedTime).instantUtc
-        : target.kind === 'entry'
-          ? target.entry.start
-          : target.span.start,
-      zone,
-    ),
-    endWall: wallAt(
-      target.kind === 'event'
-        ? (target.occurrence.end as ZonedTime).instantUtc
-        : target.kind === 'entry'
-          ? target.entry.end
-          : target.span.end,
-      zone,
-    ),
-    // An Event seeds Summary and Description; an entry keeps its own
-    // text; a manual booking starts empty (ADR 0020).
-    title: occurrence
-      ? seedText(occurrence.title, occurrence.description ?? null)
-      : (entryTarget?.entry.text ?? ''),
-  }))
+  // Read once: the dialog is remounted for each booking ({#key}). Only an
+  // existing entry brings a text; a new booking starts empty (ADR 0024).
+  const seed = untrack(() => {
+    const { start, end } = target.kind === 'entry' ? target.entry : target.span
+    return {
+      startWall: wallAt(start, zone),
+      endWall: wallAt(end, zone),
+      text: entryTarget?.entry.text ?? '',
+    }
+  })
   const { startWall, endWall } = seed
   // An entry's seed end-to-start is its elapsed length, not its wall
   // labels: across a DST fold the labels shrink while the work does
@@ -210,7 +195,7 @@
   let day = $state(startWall.slice(0, 10))
   /** The day the End time sits on: seeded from the span or entry, moved
    * along with the Day, and written by a rolled-over End pick (#207).
-   * Only an Event shows it: entries are single-day (ADR 0007), so theirs
+   * Only a mapped span shows it: entries are single-day (ADR 0007), so theirs
    * just follows the Day. */
   let toDay = $state(endWall.slice(0, 10))
   // The day the End date is aligned to: the Day field can be cleared
@@ -219,7 +204,7 @@
   let alignedDay = startWall.slice(0, 10)
   let from = $state(startWall.slice(11, 16))
   let to = $state(endWall.slice(11, 16))
-  let text = $state(seed.title)
+  let text = $state(seed.text)
 
   /** Moving the Day moves the End day with it, so a span keeps its
    * length across midnight (#207). A cleared End date is incomplete
@@ -257,10 +242,10 @@
           : day
         : toDay
     let end: WallTime = `${endDay}T${to}`
-    // An Event's end at or before its start rolls to the next day, as
+    // A mapped span's end at or before its start rolls to the next day, as
     // before; a manual Time entry is single-day and simply does not
     // book (`length` stays ≤ 0, so `bookable` refuses it) (#126).
-    if (occurrence && wallMinutes(start, end) <= 0) end = shiftWall(end, 1440)
+    if (mapped && wallMinutes(start, end) <= 0) end = shiftWall(end, 1440)
     // A manual span whose entered End precedes Start does not book —
     // including an unchanged overnight seed like 23:30–00:30 — rather
     // than rolling into a near-24h span (#126 review).
@@ -268,7 +253,6 @@
     // Unchanged manual times keep the span's own instants: rebuilding
     // them from wall labels would move a repeated-hour span (#126 review).
     if (
-      !occurrence &&
       manualSpan &&
       day === startWall.slice(0, 10) &&
       from === startWall.slice(11, 16) &&
@@ -315,11 +299,40 @@
   /** Clockodo may have booked it already (`bookingUncertain`): booking
    * again here could book it twice, so only the lane can tell. */
   let uncertain = $state(false)
-  const bookable = $derived(!busy && !uncertain && length > 0 && timesOnGrid)
+  /** Why Time tracking refuses the span, or null. Checked live, so moving
+   * the span clears it or brings it up. */
+  const refusal = $derived.by(() => {
+    // An entry that may not change where it is says so itself (`reason`);
+    // any other span, moved or copied, is checked where it lands.
+    if (!(entryTarget?.apply === 'update' && entryTarget.reason)) {
+      if (tracker?.needsLogin) return 'Clockodo needs login: reconnect before booking.'
+      const lock = tracker?.editLock
+      if (lock && day && day < lock) return `Entries before ${lock} are locked by the edit lock.`
+    }
+    if (!times) return null
+    // Work never lands on a non-working Absence (#128), the same rule as
+    // dragging there. An entry edited in place may stay on the one it is
+    // already on; a copy is new work.
+    const landsOn = blockingAbsence(absences, times.start, times.end, zone)
+    const alreadyOn =
+      entryTarget?.apply === 'update'
+        ? blockingAbsence(absences, entryTarget.entry.start, entryTarget.entry.end, zone)
+        : null
+    return landsOn && landsOn.id !== alreadyOn?.id
+      ? `Cannot book work on ${absenceSpanText(landsOn)}: ${absenceTypeLabel(landsOn.absenceType)}`
+      : null
+  })
+  /** Whether the span was ever refused: the confirm view then shows its
+   * fields, and keeps them while the user moves it somewhere allowed. */
+  let wasRefused = $state(false)
+  $effect(() => {
+    if (refusal) wasRefused = true
+  })
+  const bookable = $derived(!busy && !uncertain && !refusal && length > 0 && timesOnGrid)
 
   /** A picked time must leave a span that can book (#207): any other end
-   * at or before the start moves to the quarter hour after it — an
-   * Event's end strictly before its start rolls onto the next day, shown
+   * at or before the start moves to the quarter hour after it — a
+   * mapped span's end strictly before its start rolls onto the next day, shown
    * on its End date. An untouched seed is never rewritten, only a pick. */
   function pickedTime(which: 'start' | 'end', next: string) {
     if (which === 'start') from = next
@@ -346,7 +359,7 @@
           ? entryTarget.entry.end
           : zonedInstant(`${toDay}T${to}`, zone)
       if (Date.parse(end) - Date.parse(start) > 0) return
-    } else if (occurrence) {
+    } else if (mapped) {
       const span = wallMinutes(`${day}T${from}`, `${toDay}T${to}`)
       if (span > 0) return
       // An end strictly before the start rolls into the next day, shown
@@ -459,7 +472,8 @@
         })
     }
   }
-  readChoices()
+  // Clockodo refuses every read until the login is back.
+  if (untrack(() => !tracker?.needsLogin)) readChoices()
 
   /** Where the stepper stands relative to what is still unchosen: the index
    * of the first step without a value, or past the last step (confirm). */
@@ -908,19 +922,6 @@
     // Never book a choice the fresh lists have not validated yet (#243).
     if (!pickers || !choice || !times || !bookable) return
     if (entryTarget?.reason && entryTarget.apply === 'update') return
-    // Moving work onto a non-working Absence's day is refused here too
-    // (#128), the same rule as dragging there: only a span that newly lands
-    // on the Absence counts, so an entry already on it stays editable.
-    const landsOn = blockingAbsence(absences, times.start, times.end, zone)
-    // Only an edit in place is covered by the exception: a copy is new work.
-    const alreadyOn =
-      entryTarget?.apply === 'update'
-        ? blockingAbsence(absences, entryTarget.entry.start, entryTarget.entry.end, zone)
-        : null
-    if (landsOn && landsOn.id !== alreadyOn?.id) {
-      error = `Cannot book work on ${absenceSpanText(landsOn)}: ${absenceTypeLabel(landsOn.absenceType)}`
-      return
-    }
     busy = true
     error = null
     // A new Time entry is drawn as a temporary one while Clockodo books it;
@@ -1210,7 +1211,7 @@
       oninput={(event) => setDay(event.currentTarget.value)}
     />
     <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
-    {#if occurrence}
+    {#if mapped}
       <input type="date" aria-label="End date" bind:value={toDay} min={day} />
     {/if}
     <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
@@ -1224,8 +1225,8 @@
 
 <Popover
   {anchor}
-  label={occurrence
-    ? `Track “${occurrence.title}” in Clockodo`
+  label={mapped
+    ? 'Track in Clockodo'
     : entryTarget
       ? entryTarget.apply === 'update'
         ? 'Edit a Time entry in Clockodo'
@@ -1264,11 +1265,11 @@
           )}{#if billable}
             <Billable />{/if}
         </p>
-        {#if !pickers || listsFailed}
+        {#if !pickers || listsFailed || wasRefused}
           {@render whenFields()}
         {/if}
       {:else}
-        {#if !listsFailed}<p class="muted" role="status">Asking Clockodo…</p>{/if}
+        {#if !listsFailed && !refusal}<p class="muted" role="status">Asking Clockodo…</p>{/if}
         {@render whenFields()}
       {/if}
       <!-- An entry being edited opens on its text, editable at once (#519):
@@ -1378,14 +1379,18 @@
       {/if}
     {:else}
       {@render descriptionField()}
-      {#if !listsFailed}<p class="muted" role="status">Asking Clockodo…</p>{/if}
+      {#if !listsFailed && !refusal}<p class="muted" role="status">Asking Clockodo…</p>{/if}
       {@render whenFields()}
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
       <div class="actions">
         {@render deleteEntryButton()}
         {@render retryButton()}
+        {#if tracker?.needsLogin && !listsFailed}
+          <button type="button" onclick={() => onclose()}>Close</button>
+        {/if}
       </div>
     {/if}
+    {#if refusal}<p class="error" role="alert">{refusal}</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     {#if pickerError}<p class="error" role="alert">{pickerError}</p>{/if}
     {#if showHiddenError}<p class="error" role="alert">{showHiddenError}</p>{/if}

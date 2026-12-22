@@ -355,7 +355,8 @@ test('c on a selected Event books it through the stepper and reports what Clocko
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
   const book = await screen.findByRole('button', { name: /^Book/ })
   const description = screen.getByRole('textbox', { name: 'Description' })
-  expect(description).toHaveProperty('value', 'Planning')
+  // No Event text leaks into the entry (ADR 0024).
+  expect(description).toHaveProperty('value', '')
   expect(document.activeElement).toBe(description)
   await fireEvent.input(description, { target: { value: 'Discussed roadmap' } })
   expect(screen.getByText('Meetings')).toBeTruthy()
@@ -2843,28 +2844,31 @@ test('a fully tracked Event looks like any other and still books, with the overl
   expect(card.textContent).not.toContain('✓')
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  const dialog = await screen.findByRole('dialog', { name: /Track “Planning”/ })
+  const dialog = await screen.findByRole('dialog', { name: 'Track in Clockodo' })
   expect(await within(dialog).findByText(/^Overlaps 1h of tracked time/)).toBeTruthy()
   expect(within(dialog).getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', false)
 })
 
-test('a non-public Event is never offered for booking', async () => {
-  serve({
-    tracker: ada,
-    occurrences: [
-      {
-        ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
-        class: 'private',
-      },
-    ],
-  })
-  render(WeekView, { zone: 'UTC' })
+const planned = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+test.each([
+  ['private', { ...planned, class: 'private' }],
+  ['confidential', { ...planned, class: 'confidential' }],
+  ['All-day', { ...planned, allDay: true, start: '2026-12-14', end: '2026-12-15' }],
+] as [string, OccurrenceView][])(
+  'the %s Event never opens Track, by key or palette (#569)',
+  async (_name, occurrence) => {
+    serve({ tracker: ada, occurrences: [occurrence] })
+    render(WeekView, { zone: 'UTC' })
 
-  await screen.findByRole('article', { name: /Planning/ })
-  await fireEvent.keyDown(window, { key: 'Tab' })
-  await fireEvent.keyDown(window, { key: 'c' })
-  expect(screen.queryByRole('dialog')).toBeNull()
-})
+    await screen.findByText('Planning')
+    await fireEvent.keyDown(window, { key: 'Tab' })
+    await fireEvent.keyDown(window, { key: 'c' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'track' } })
+    expect(screen.queryByText(/Track “/)).toBeNull()
+  },
+)
 
 test('an Event opened from a hidden Calendar offers booking too', async () => {
   const quiet = timed('Quiet', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
@@ -2876,6 +2880,167 @@ test('an Event opened from a hidden Calendar offers booking too', async () => {
   await core!.emit('openOccurrence', quiet.id)
   const popover = await screen.findByRole('dialog', { name: 'Quiet' })
   expect(within(popover).getByRole('button', { name: 'Track in Clockodo' })).toBeTruthy()
+})
+
+test.each([
+  ['login', { ...ada, needsLogin: true }, /Clockodo needs login/],
+  ['the edit lock', { ...ada, editLock: '2026-12-15' }, /before 2026-12-15 are locked/],
+] as [string, TimeTrackerStatus, RegExp][])(
+  'the Track dialog itself refuses for %s (#569)',
+  async (_name, tracker, message) => {
+    const calls = serve({
+      tracker,
+      occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+      pickers: {
+        customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+        projects: [],
+        subprojects: [],
+        services: [{ id: 5, name: 'Meetings' }],
+      },
+    })
+    render(WeekView, { zone: 'UTC' })
+
+    await screen.findByRole('article', { name: /Planning/ })
+    await fireEvent.keyDown(window, { key: 'Tab' })
+    await fireEvent.keyDown(window, { key: 'c' })
+    const dialog = await screen.findByRole('dialog', { name: 'Track in Clockodo' })
+    expect(within(dialog).getByRole('alert').textContent).toMatch(message)
+    if (!tracker.needsLogin) {
+      await fireEvent.click(await within(dialog).findByRole('button', { name: 'Acme' }))
+      await fireEvent.click(await within(dialog).findByRole('button', { name: 'No project' }))
+    }
+    // An unfinished span changes nothing about either.
+    await fireEvent.input(within(dialog).getByLabelText('End date'), {
+      target: { value: '' },
+    })
+    expect(within(dialog).getByRole('alert').textContent).toMatch(message)
+    expect(within(dialog).queryByText('Asking Clockodo…')).toBeNull()
+    // Without a login Clockodo is not even asked, so the dialog offers a way out.
+    const close = within(dialog).queryByRole('button', { name: 'Close' })
+    expect(!!close).toBe(!!tracker.needsLogin)
+    if (tracker.needsLogin) {
+      await fireEvent.click(close!)
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(calls.map(([cmd]) => cmd)).not.toContain('get_clockodo_booking_pickers')
+    }
+  },
+)
+
+test('an entry opened while login is needed asks Clockodo nothing', async () => {
+  const calls = serve({ tracker: { ...ada, needsLogin: true }, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(within(dialog).getByText(/Clockodo needs login/)).toBeTruthy()
+  expect(within(dialog).getAllByRole('button', { name: 'Close' })).toHaveLength(1)
+  const asked = calls.map(([cmd]) => cmd)
+  expect(asked).not.toContain('get_clockodo_pickers')
+  expect(asked).not.toContain('get_customer_booking_preferences')
+})
+
+test('a refused remembered booking can be moved off the locked day in place', async () => {
+  serve({
+    tracker: { ...ada, editLock: '2026-12-15' },
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+    pickers: entryPickers,
+    suggestion: {
+      choice: { customerId: 1, projectId: null, subprojectId: null, serviceId: 5, billable: true },
+      customer: 'Acme',
+      project: null,
+      subproject: null,
+      service: 'Meetings',
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  const dialog = await screen.findByRole('dialog', { name: 'Track in Clockodo' })
+  const book = await within(dialog).findByRole('button', { name: /^Book/ })
+  expect(book).toHaveProperty('disabled', true)
+  const day = within(dialog).getByLabelText('Day')
+  day.focus()
+  await fireEvent.input(day, { target: { value: '2026-12-16' } })
+
+  // The fields stay, and keep the focus, once the refusal is gone.
+  expect(within(dialog).queryByRole('alert')).toBeNull()
+  expect(document.activeElement).toBe(day)
+  expect(day.isConnected).toBe(true)
+  expect(book).toHaveProperty('disabled', false)
+})
+
+test('an entry moved onto a locked day is refused by the Track dialog (#569)', async () => {
+  serve({
+    tracker: { ...ada, editLock: '2026-12-14' },
+    entries: [mockups],
+    pickers: entryPickers,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(within(dialog).queryByRole('alert')).toBeNull()
+  await fireEvent.input(screen.getByLabelText('Day'), { target: { value: '2026-12-11' } })
+  expect(within(dialog).getByRole('alert').textContent).toContain('before 2026-12-14 are locked')
+  expect(within(dialog).getByRole('button', { name: /^Save/ })).toHaveProperty('disabled', true)
+})
+
+test('an Event still being created offers no Track (#569)', async () => {
+  serve({ tracker: ada })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('group', { name: 'Week view' })
+
+  const from = await lanePoint(13)
+  const to = { ...from, clientY: from.clientY + 60 }
+  const grid = document.querySelector('.grid')!
+  await fireEvent.pointerDown(grid, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(grid, { ...to, pointerId: 1 })
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  expect(within(popover).queryByRole('button', { name: 'Track in Clockodo' })).toBeNull()
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(screen.queryByRole('dialog', { name: 'Track in Clockodo' })).toBeNull()
+})
+
+test('booking from an Event sends its span, its Leading Category and an empty text (#569)', async () => {
+  const calls = serve({
+    tracker: ada,
+    occurrences: [
+      {
+        ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
+        description: 'Sprint goals',
+        categories: ['Work', 'Internal'],
+      },
+    ],
+    suggestion: {
+      choice: { customerId: 1, projectId: null, subprojectId: null, serviceId: 5, billable: true },
+      customer: 'Acme',
+      project: null,
+      subproject: null,
+      service: 'Meetings',
+    },
+    booked,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const sent = (name: string) => calls.find(([cmd]) => cmd === name)![1]
+  expect(sent('get_tracking_suggestion')).toEqual({ category: 'Work' })
+  expect(sent('book_tracking').booking).toEqual({
+    category: 'Work',
+    choice: { customerId: 1, projectId: null, subprojectId: null, serviceId: 5, billable: true },
+    start: '2026-12-14T10:00:00Z',
+    end: '2026-12-14T11:00:00Z',
+    text: '',
+    zone: 'UTC',
+  })
 })
 
 test('an uncategorised public Event is booked without a mapping (ADR 0020)', async () => {
@@ -2893,12 +3058,12 @@ test('an uncategorised public Event is booked without a mapping (ADR 0020)', asy
   await screen.findByRole('article', { name: /Planning/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  await screen.findByRole('dialog', { name: /Track “Planning”/ })
+  await screen.findByRole('dialog', { name: 'Track in Clockodo' })
   // No Category, so no mapping to suggest.
   expect(calls.map(([cmd]) => cmd)).not.toContain('get_tracking_suggestion')
 })
 
-test('booking from an Event seeds its text from Summary and Description (ADR 0020)', async () => {
+test('booking from an Event starts with an empty text and names no title (ADR 0024)', async () => {
   serve({
     tracker: ada,
     occurrences: [
@@ -2915,10 +3080,10 @@ test('booking from an Event seeds its text from Summary and Description (ADR 002
   await screen.findByRole('article', { name: /Planning/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  await screen.findByRole('dialog', { name: /Track “Planning”/ })
-  expect(await screen.findByRole('textbox', { name: 'Description' })).toHaveProperty(
-    'value',
-    'Planning. Sprint goals and risks',
+  await screen.findByRole('dialog', { name: 'Track in Clockodo' })
+  expect(await screen.findByRole('textbox', { name: 'Description' })).toHaveProperty('value', '')
+  expect(screen.getByRole('dialog', { name: 'Track in Clockodo' }).textContent).not.toMatch(
+    /Planning|Sprint/,
   )
 })
 
@@ -2931,13 +3096,15 @@ test('a booking dialog closed by a refresh hands focus to the view switch', asyn
   await screen.findByRole('article', { name: /Planning/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  const dialog = await screen.findByRole('dialog', { name: /Track “Planning”/ })
+  const dialog = await screen.findByRole('dialog', { name: 'Track in Clockodo' })
   await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
 
   occurrences.splice(0, 1, { ...planning, class: 'private' })
   await core!.emit('calendarChanged', null)
 
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: /Track “Planning”/ })).toBeNull())
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog', { name: 'Track in Clockodo' })).toBeNull(),
+  )
   const modes = screen.getByRole('group', { name: 'Week view' })
   await waitFor(() =>
     expect(document.activeElement).toBe(within(modes).getByRole('button', { pressed: true })),
@@ -3021,14 +3188,14 @@ test('c in the popover tracks from the read-only details, and is only a letter i
   await fireEvent.keyDown(window, { key: 'Enter' })
   const details = await screen.findByRole('dialog', { name: 'Invite' })
   await fireEvent.keyDown(within(details).getByRole('document'), { key: 'c' })
-  expect(await screen.findByRole('dialog', { name: 'Track “Invite” in Clockodo' })).toBeTruthy()
+  expect(await screen.findByRole('dialog', { name: 'Track in Clockodo' })).toBeTruthy()
   expect(screen.queryByRole('dialog', { name: 'Invite' })).toBeNull()
 })
 
 // Opening the dialog immediately (#243): local data first, Clockodo's
 // answers fill in as they arrive, and later opens reuse them.
 
-test('tracking an Event opens with its title and span before Clockodo answers (#243)', async () => {
+test('tracking an Event opens with its span before Clockodo answers (#243)', async () => {
   let release!: () => void
   const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
   serve({
@@ -3041,9 +3208,8 @@ test('tracking an Event opens with its title and span before Clockodo answers (#
   await screen.findByRole('article', { name: /Planning/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  const dialog = await screen.findByRole('dialog', { name: 'Track “Planning” in Clockodo' })
-  // Known at once: the Event's title and span.
-  expect(screen.getByRole('textbox', { name: 'Description' })).toHaveProperty('value', 'Planning')
+  const dialog = await screen.findByRole('dialog', { name: 'Track in Clockodo' })
+  // Known at once: the Event's span.
   expect(dialog.textContent).toContain('10:00')
   expect(dialog.textContent).toContain('11:00')
 

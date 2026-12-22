@@ -8,7 +8,6 @@
 import type {
   Choice,
   CustomerBookingPreference,
-  OccurrenceView,
   PickService,
   Pickers,
   TimeEntrySnapshot,
@@ -25,11 +24,12 @@ export type RequestedEntry = Omit<TimeEntrySnapshot, 'id'>
 export type PendingFailure =
   { kind: 'booking'; key: number } | { kind: 'deletion'; entryId: number } | null
 
-/** What saving the tracking dialog does, by target kind: track an
- * Event, book a manual span, or apply an existing Time entry
+/** What saving the tracking dialog does, by target kind: book a span
+ * under a Category's Tracking mapping (`null` keeps none), book a manual
+ * span from the last-used choice, or apply an existing Time entry
  * (`update` replaces it, `create` copies it; `reason` read-only). */
 export type TrackTarget =
-  | { kind: 'event'; occurrence: OccurrenceView }
+  | { kind: 'mapping'; span: { start: string; end: string }; category: string | null }
   | { kind: 'manual'; span: { start: string; end: string } }
   | {
       kind: 'entry'
