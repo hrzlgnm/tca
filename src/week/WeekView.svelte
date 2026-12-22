@@ -5401,6 +5401,11 @@
     border-radius: 50%;
     background: var(--muted);
   }
+  /* Keeps the title and its continuation mark clear of the dot. */
+  .ad.pending,
+  .ad.conflict {
+    padding-right: 16px;
+  }
   .ev.conflict,
   .ad.conflict {
     border-color: var(--danger);
