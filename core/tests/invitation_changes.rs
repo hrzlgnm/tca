@@ -914,6 +914,67 @@ fn a_split_moved_before_kept_occurrences_is_compared_with_the_first_cut_one() {
     }
 }
 
+/// A week later at the same time is a move, unless the week between was
+/// called off before: where the old Series ends tells the two apart.
+#[test]
+fn a_split_a_whole_week_later_moved_only_if_it_was_cut_earlier() {
+    let later = tail().replace("20270105T", "20270112T");
+    let mut f = with_old_series();
+    f.sync(&head());
+    f.sync_tail(&later);
+    assert_eq!(
+        time(&f.tail_changes("20270112T100000")[0]).unwrap().0,
+        "2027-01-05T16:00:00/2027-01-05T17:00:00"
+    );
+
+    let called_off = |raw: String| {
+        raw.replace(
+            "LOCATION:Room 1",
+            "EXDATE;TZID=America/New_York:20270105T100000\r\nLOCATION:Room 1",
+        )
+    };
+    let all_day = |raw: &str| {
+        raw.replace(";TZID=America/New_York:", ";VALUE=DATE:")
+            .replace("T100000", "")
+            .replace(
+                "DTEND;VALUE=DATE:20261215T110000",
+                "DTEND;VALUE=DATE:20261216",
+            )
+            .replace(
+                "DTEND;VALUE=DATE:20270112T110000",
+                "DTEND;VALUE=DATE:20270113",
+            )
+            .replace("UNTIL=20270112T145959Z", "UNTIL=20270111")
+    };
+    let old = called_off(ruled("FREQ=WEEKLY", NY));
+    let head = called_off(head()).replace("UNTIL=20270105T", "UNTIL=20270112T");
+    for [old, head, later] in [
+        [old.clone(), head.clone(), later.clone()],
+        [all_day(&old), all_day(&head), all_day(&later)],
+    ] {
+        let mut f = fixture();
+        f.sync(&old);
+        f.end_sync();
+        f.sync(&head);
+        f.sync_tail(&later);
+        assert_eq!(f.notices(), [], "{later}");
+        assert_eq!(f.marked(), [], "{later}");
+    }
+}
+
+/// Not shortened yet, the old Series' own end says nothing of the Split.
+#[test]
+fn a_split_past_the_end_of_a_series_not_shortened_yet_is_compared_within_its_week() {
+    let mut f = fixture();
+    f.sync(&ruled("FREQ=WEEKLY;UNTIL=20261229T150000Z", NY));
+    f.end_sync();
+    f.sync_tail(&tail().replace("20270105T", "20261230T"));
+    assert_eq!(
+        time(&f.tail_changes("20261230T100000")[0]).unwrap().0,
+        "2026-12-29T16:00:00/2026-12-29T17:00:00"
+    );
+}
+
 /// An end of its own does not mean the old Series was shortened already.
 #[test]
 fn a_split_off_a_series_that_ends_anyway_is_compared_within_its_week() {

@@ -20,7 +20,7 @@ use super::{
     Clock, EventResource, IcalItem, IcalRecurDateTime, IcalRecurFreq, IcalRecurRule,
     IcalRecurWeekday, NO_REPEAT, Placed, When, civil_of, custom_repeat, describe_rule,
     drop_rule_end, has_recurrence_id, is_vevent, iso_of, iso_weekday, primary_mut, prop_line,
-    remove_prop, weekday_of_iso, when_at,
+    remove_prop, rrule_until, weekday_of_iso, when_at,
 };
 
 /// How far from its identity an Override may have moved and still be found.
@@ -367,10 +367,10 @@ impl EventResource {
     }
 
     /// Where the Occurrence was that `tail`, the Series Split off this one,
-    /// starts with at `when`: one that starts right then has not moved.
-    /// Otherwise it is the first one a shortened Series no longer has; one
-    /// not shortened yet is taken to have moved within its day, then its
-    /// week, then the least.
+    /// starts with at `when`. A Series shortened already ends right before
+    /// it. In one not shortened yet, an Occurrence that starts right then
+    /// has not moved, and any other is taken to have moved within its day,
+    /// then its week, then the least.
     fn spot_at_split(&self, tail: &Self, when: When, display: &TimeZone) -> Option<Spot> {
         let spot = |when| Spot {
             when,
@@ -390,19 +390,20 @@ impl EventResource {
                 .filter_map(|one| Some((start_of(one.occurrence.when)?, one.occurrence.when)))
                 .collect()
         };
-        let (kept, mut all) = (starts(self), starts(&rule));
-        let last = kept.iter().map(|(start, _)| *start).max();
+        let (kept, all) = (starts(self), starts(&rule));
         // Its link to the tail says it was shortened: what it kept stayed.
-        let shortened = self.siblings().iter().any(|uid| uid == tail.uid());
-        if shortened {
-            all.retain(|(start, _)| last.is_none_or(|last| *start > last));
+        if self.siblings().iter().any(|uid| uid == tail.uid()) {
+            let last_kept = kept.iter().map(|(start, _)| *start).max();
+            let cut = match self.end_of_rule() {
+                Some(end) if end == at => return Some(spot(when)),
+                Some(end) => all.iter().find(|(start, _)| *start >= end),
+                None => all
+                    .iter()
+                    .find(|(start, _)| last_kept.is_none_or(|last| *start > last)),
+            };
+            return Some(spot(cut.map_or(when, |(_, was)| *was)));
         }
-        let kept = if shortened { &[] } else { &kept[..] };
         let exact = kept.iter().chain(&all).find(|(start, _)| *start == at);
-        let first_cut = || {
-            let last = last.filter(|last| shortened || at > *last)?;
-            all.iter().find(|(start, _)| *start > last)
-        };
         let nearest = || {
             // Days as the organizer's clock has them.
             let clock = self.clock_through(None).ok();
@@ -425,10 +426,33 @@ impl EventResource {
                 )
             })
         };
-        Some(match exact.or_else(first_cut).or_else(nearest) {
+        Some(match exact.or_else(nearest) {
             Some((_, was)) => spot(*was),
             None => spot(when),
         })
+    }
+
+    /// The first moment past the rule's UNTIL: where Nextcloud Splits a
+    /// Series, it ends one second, or one day, before the Occurrence.
+    fn end_of_rule(&self) -> Option<Timestamp> {
+        self.rules()
+            .filter_map(|raw| {
+                if let Ok(until) = rrule_until(&raw) {
+                    return until?.checked_add(SignedDuration::from_secs(1)).ok();
+                }
+                let until = IcalRecurRule::parse(&raw).ok()?.until?;
+                if !self.is_all_day() {
+                    return None;
+                }
+                let day = Date::new(
+                    i16::try_from(until.year).ok()?,
+                    i8::try_from(until.month).ok()?,
+                    i8::try_from(until.day).ok()?,
+                );
+                let next = day.ok()?.tomorrow().ok()?;
+                Some(next.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp())
+            })
+            .max()
     }
 
     /// Whether a rule repeats by the minute or faster: no meeting does, and
