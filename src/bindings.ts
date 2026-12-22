@@ -469,6 +469,8 @@ export type CalendarView = {
 	disabled: boolean,
 	/**  The server grants the user no write to it. */
 	readOnly: boolean,
+	/**  Its server delivers Invitations and Replies (RFC 6638). */
+	schedules: boolean,
 	/**  The Calendar's stored colour, one of the picker's swatches. */
 	color: string,
 	/**  The user hid it from the week view. */
@@ -494,6 +496,13 @@ export type Choice = {
 };
 
 export type ClockodoChangedEvent = null;
+
+/**  A Conflict on the shown Event, as the popover explains and settles it. */
+export type ConflictView = {
+	changeId: number,
+	/**  As in [`PendingChangeView::conflict_reason`]. */
+	reason: string,
+};
 
 export type CopyMeetingEvent = string;
 
@@ -720,6 +729,11 @@ export type OccurrenceDetail = {
 	 */
 	recurrence: RecurrenceView,
 	meetingUrl?: string | null,
+	/**
+	 *  The change the server did not take, other than a Reply, which has
+	 *  its own state.
+	 */
+	conflict?: ConflictView | null,
 };
 
 /**
@@ -773,6 +787,13 @@ export type OccurrenceView = {
 	calendarDisabled: boolean,
 	/**  An Invitation the user declined: not planned time. */
 	declined: boolean,
+	/**  Its organizer called it off (`STATUS:CANCELLED`). */
+	cancelled: boolean,
+	/**
+	 *  The user organizes it, but its server can't tell the attendees of a
+	 *  change: why it is read-only.
+	 */
+	unscheduled: boolean,
 	/**
 	 *  The server could not deliver the user's Reply, or an Invitation to
 	 *  an Event they organize.

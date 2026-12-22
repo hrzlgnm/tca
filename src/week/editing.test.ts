@@ -2392,6 +2392,8 @@ test('a gone Calendar Event says its Calendar is gone, not a Reply', async () =>
   expect(await screen.findByText(/its Calendar is gone from the server/)).toBeTruthy()
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  expect(popover.textContent).toContain('Its Calendar is gone from the server')
+  expect(popover.textContent).not.toContain('Only its organizer')
   expect(within(popover).queryByLabelText('Reminders')).toBeNull()
   expect(within(popover).queryByRole('button', { name: 'Save reminders' })).toBeNull()
 })
@@ -4259,7 +4261,8 @@ test('refusing to clear the last weekday is announced as a status', async () => 
     ),
   )
   await fireEvent.click(within(popover).getByRole('button', { name: 'Wed' }))
-  expect(within(popover).getByRole('status').textContent).toContain('Pick another day first')
+  const note = within(popover).getByText(/Pick another day first/)
+  expect(note.closest('[role=status]')).toBeTruthy()
 })
 
 test('a custom rule shows its summary and can be replaced or removed', async () => {
@@ -4826,4 +4829,181 @@ test.each([
     expect(card.classList.contains('conflict')).toBe(says !== 'Not synced yet')
     expect(card.classList.contains('pending')).toBe(says === 'Not synced yet')
   }
+})
+
+test('a cancelled Invitation says so and offers no Reply', async () => {
+  const invite = standup({ isInvitation: true, readOnly: true, cancelled: true })
+  serve([invite], {
+    get_occurrence: () => ({
+      ...hostedDetail(invite),
+      organizer: { email: 'boss@example.com', name: 'Boss', isMe: false },
+      attendees: [{ ...hostedDetail(invite).attendees[0], isMe: true }],
+      // Loaded before the cancellation: the Occurrence alone must do.
+      replySupported: true,
+    }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Standup')
+  expect(screen.getByRole('article', { name: /Standup.*, cancelled/ })).toBeTruthy()
+  const accept = await within(popover).findByRole('button', { name: /Accept/ })
+  expect((accept as HTMLButtonElement).disabled).toBe(true)
+  expect(popover.textContent).toContain('Its organizer cancelled it; Delete removes it.')
+  expect(popover.textContent).not.toContain('Only a Reply')
+  expect(within(popover).getByRole('button', { name: 'Delete' })).toBeTruthy()
+})
+
+test('a Calendar whose server cannot invite says so before anyone is added', async () => {
+  const mine = standup()
+  serve([mine], { list_calendars: [aCalendar({ id: 1, name: 'Work', schedules: false })] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  const input = await within(popover).findByRole('textbox', { name: 'Add attendee' })
+  expect((input as HTMLInputElement).readOnly).toBe(true)
+  expect(input.getAttribute('aria-disabled')).toBe('true')
+  const why = document.getElementById(input.getAttribute('aria-describedby') ?? '')
+  expect(why?.textContent).toContain('nobody can be invited here')
+  expect(popover.textContent).toContain("server can't send Invitations")
+})
+
+test('a Meeting on a server without scheduling is read-only but can be deleted', async () => {
+  const hosted = standup({ readOnly: true, unscheduled: true })
+  const sent = serve([hosted], { get_occurrence: () => hostedDetail(hosted) })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Standup')
+  await waitFor(() => expect(popover.textContent).toContain("attendees wouldn't hear of a change"))
+  expect(popover.textContent).toContain('Delete removes it without telling them')
+  expect(within(popover).queryByRole('textbox', { name: 'Title' })).toBeNull()
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Delete' }))
+  await waitFor(() => expect(sent.map(([command]) => command)).toEqual(['delete_event']))
+})
+
+test.each([
+  { button: 'Try again', command: 'retry_pending_change' },
+  { button: 'Discard my change', command: 'discard_pending_change' },
+])('a refused meeting explains itself, and “$button” settles it', async ({ button, command }) => {
+  const hosted = standup({ conflict: true })
+  const sent = serve([hosted], {
+    get_occurrence: () => ({
+      ...hostedDetail(hosted),
+      conflict: { changeId: 7, reason: 'scheduling-refused' },
+    }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  const conflict = await within(popover).findByRole('group', { name: 'Conflict' })
+  const why = document.getElementById(conflict.getAttribute('aria-describedby') ?? '')
+  expect(why?.textContent).toContain('refused to schedule this Meeting')
+  expect(why?.closest('[role=status]')).toBeTruthy()
+  const choice = within(conflict).getByRole('button', { name: button })
+  const other = within(conflict)
+    .getAllByRole('button')
+    .find((one) => one !== choice)!
+  // Both at once: only the first counts, and both say they wait.
+  const clicks = Promise.all([fireEvent.click(choice), fireEvent.click(other)])
+  await waitFor(() => expect(other.getAttribute('aria-disabled')).toBe('true'))
+  await clicks
+  await waitFor(() => expect(sent).toEqual([[command, { changeId: 7 }]]))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull())
+})
+
+test('an open popover follows an Invitation that is cancelled meanwhile', async () => {
+  const invite = standup({ isInvitation: true, readOnly: true })
+  const week = [invite]
+  serve(week, {
+    get_occurrence: () => ({
+      ...hostedDetail(invite),
+      organizer: { email: 'boss@example.com', name: 'Boss', isMe: false },
+      attendees: [{ ...hostedDetail(invite).attendees[0], isMe: true }],
+      replySupported: true,
+    }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Standup')
+  const accept = await within(popover).findByRole<HTMLButtonElement>('button', { name: /Accept/ })
+  expect(accept.disabled).toBe(false)
+  expect(popover.textContent).not.toContain('Cancelled')
+  week[0] = { ...invite, cancelled: true }
+  await core!.emit('calendarChanged', { calendarIds: [1] })
+  await waitFor(() => expect(popover.textContent).toContain('Its organizer cancelled it'))
+  expect(accept.disabled).toBe(true)
+})
+
+test('Backspace still removes an attendee once the Calendar cannot invite', async () => {
+  serve([], {
+    list_calendars: [
+      aCalendar({ id: 1, name: 'Work' }),
+      aCalendar({ id: 2, name: 'Plain', schedules: false }),
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog')
+  const input = within(popover).getByRole('textbox', { name: 'Add attendee' })
+  await fireEvent.input(input, { target: { value: 'cy@example.com' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  expect(
+    within(popover).getByRole('button', { name: /Remove attendee cy@example.com/ }),
+  ).toBeTruthy()
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Calendar' }))
+  await fireEvent.click(within(popover).getByRole('option', { name: 'Plain' }))
+  await fireEvent.keyDown(input, { key: 'Backspace' })
+  expect(
+    within(popover).queryByRole('button', { name: /Remove attendee cy@example.com/ }),
+  ).toBeNull()
+})
+
+test('an address typed before picking a Calendar that cannot invite is refused at the field', async () => {
+  const sent = serve([], {
+    list_calendars: [
+      aCalendar({ id: 1, name: 'Work' }),
+      aCalendar({ id: 2, name: 'Plain', schedules: false }),
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog')
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Lunch' },
+  })
+  const input = within(popover).getByRole('textbox', { name: 'Add attendee' }) as HTMLInputElement
+  await fireEvent.input(input, { target: { value: 'cy@example.com' } })
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Calendar' }))
+  await fireEvent.click(within(popover).getByRole('option', { name: 'Plain' }))
+  await fireEvent.click(within(popover).getByRole('button', { name: /^(Save|Create)/ }))
+  expect((await within(popover).findByRole('alert')).textContent).toContain(
+    "can't send Invitations",
+  )
+  expect(input.getAttribute('aria-invalid')).toBe('true')
+  expect(sent).toEqual([])
+  // It can still be cleared, and then the Event is created.
+  expect(input.readOnly).toBe(false)
+  expect(input.getAttribute('aria-disabled')).toBe('false')
+  // Enter and Escape belong to the text being composed, not to the form.
+  await fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
+  expect(screen.queryByRole('dialog')).toBe(popover)
+  expect(await fireEvent.keyDown(input, { key: 'Enter', isComposing: true })).toBe(false)
+  await fireEvent.input(input, { target: { value: '' } })
+  await fireEvent.click(within(popover).getByRole('button', { name: /^(Save|Create)/ }))
+  await waitFor(() => expect(sent.map(([command]) => command)).toEqual(['create_event']))
+})
+
+test('the place a Conflict is announced in is there before there is one', async () => {
+  const event = standup()
+  serve([event], { get_occurrence: () => new Promise<never>(() => {}) })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  expect(popover.querySelector('.conflict-note[role=status]')?.textContent?.trim()).toBe('')
 })

@@ -18,6 +18,7 @@ const calendar = (id: number, defaultReminder: number | null): CalendarView => (
   gone: false,
   disabled: false,
   readOnly: false,
+  schedules: true,
   color: '#6e56cf',
   hidden: false,
   isDefault: false,

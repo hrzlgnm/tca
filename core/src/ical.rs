@@ -1125,6 +1125,14 @@ impl EventResource {
         }
     }
 
+    /// The RECURRENCE-ID as written of the Occurrence `identity` names;
+    /// empty, for the whole Event, when it names none.
+    pub(crate) fn written_or_whole(&self, identity: Option<&str>) -> String {
+        identity
+            .and_then(|identity| self.written_recurrence_id(identity))
+            .unwrap_or_default()
+    }
+
     /// The RECURRENCE-ID text this resource writes for the Occurrence an
     /// identity names (as [`Placed::recurrence_id`] gives it, on the
     /// Series' clock). Servers spell it their own way, such as SOGo in UTC,

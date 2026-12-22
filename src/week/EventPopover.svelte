@@ -76,6 +76,7 @@
   import { spellcheck } from '../spell/spellcheck'
   import type { ApiError, AttendeeInput, ErrorField } from '../contract'
   import { attendeeSummary, inputsOf, parseAttendee, sameAddress, sameAttendees } from './attendees'
+  import { conflictText, readOnlyReason } from './explain'
 
   let {
     anchor,
@@ -84,6 +85,7 @@
     draft,
     zone,
     calendars,
+    calendarGone = false,
     categorySuggestions = [],
     categoryColors = new Map(),
     saveError = null,
@@ -96,6 +98,8 @@
     onreply,
     onretry,
     onresend,
+    onsettle,
+    settling = false,
   }: {
     anchor: Element | null
     /** `null` for an Event not created yet. */
@@ -104,6 +108,8 @@
     draft: Draft
     zone: string
     calendars: CalendarView[]
+    /** The Event's Calendar is gone from the server; `calendars` leaves such out. */
+    calendarGone?: boolean
     /** Categories to suggest in the form: configured and in use. */
     categorySuggestions?: string[]
     /** Configured Category colours, keyed by lowercase name. */
@@ -125,6 +131,10 @@
     onretry?: () => void
     /** Sends an attendee's failed Invitation again. */
     onresend?: (address: string) => void
+    /** Settles the Conflict on the Event: sends the change again, or drops it. */
+    onsettle?: (changeId: number, how: 'retry' | 'discard') => void
+    /** The decision is on its way: the buttons wait. */
+    settling?: boolean
   } = $props()
 
   const time = (wall: WallTime) => wall.slice(11, 16)
@@ -171,9 +181,20 @@
   )
   const attendeeState = (address: string) =>
     detail?.attendees.find((attendee) => sameAddress(attendee.email, address)) ?? null
+  /** Inviting needs a server that delivers it; said before anyone is added. */
+  const schedules = $derived(
+    calendars.find((calendar) => calendar.id === calendarId)?.schedules ?? false,
+  )
   /** Adds what is typed; says so and keeps the text when it is no address. */
   function commitAttendee(): boolean {
     if (!attendeeInput.trim()) return true
+    if (!schedules) {
+      refuse(
+        "This Calendar's server can't send Invitations: clear the address or pick another Calendar",
+        'attendees',
+      )
+      return false
+    }
     const typed = parseAttendee(attendeeInput)
     if (!typed) {
       refuse(`“${attendeeInput.trim()}” is not an email address`, 'attendees')
@@ -198,6 +219,12 @@
     if (event.isComposing || event.keyCode === 229) {
       if (event.key === 'Enter') event.preventDefault()
       event.stopPropagation()
+    } else if (event.key === 'Backspace' && attendeeInput === '' && attendees.length) {
+      event.preventDefault()
+      removeAttendee(attendees[attendees.length - 1].address)
+    } else if (!schedules) {
+      // Focusable all the same, so its explanation is read out.
+      return
     } else if (
       (event.key === 'Enter' && attendeeInput.trim()) ||
       // A comma ends an address; before one it may belong to a name.
@@ -206,9 +233,6 @@
       event.preventDefault()
       event.stopPropagation()
       commitAttendee()
-    } else if (event.key === 'Backspace' && attendeeInput === '' && attendees.length) {
-      event.preventDefault()
-      removeAttendee(attendees[attendees.length - 1].address)
     }
   }
   let eventClass = $state<EventClass>('public')
@@ -591,10 +615,12 @@
       choices.some((calendar) => calendar.id === occurrence?.id.calendarId),
   )
   /** A Reply needs a scheduling server and a Calendar tca may write. */
-  const replyable = $derived(!!detail?.replySupported && calendarWritable)
+  // The Occurrence follows a reload, the details don't: ask it too.
+  const replyable = $derived(!!detail?.replySupported && calendarWritable && !occurrence?.cancelled)
   /** Why answering is disabled, when an Invitation's controls are. */
   const replyBlocked = $derived.by(() => {
     if (!detail || !occurrence?.isInvitation || !myAttendee || replyable) return null
+    if (occurrence.cancelled) return 'Its organizer cancelled it, so there is nothing to answer.'
     if (!detail.replySupported) {
       return "This server can't deliver Replies, or the Invitation asks the client to send them, so answering is disabled."
     }
@@ -1114,6 +1140,28 @@
   )
 </script>
 
+{#snippet conflictNote()}
+  <!-- Always mounted, so that a reason that loads later is read out. -->
+  <div class="conflict-note" role="status">
+    {#if detail?.conflict}<p id="conflict-text">{conflictText(detail.conflict.reason)}</p>{/if}
+  </div>
+  {#if detail?.conflict}
+    {const { changeId } = $derived(detail.conflict)}
+    <div class="actions" role="group" aria-label="Conflict" aria-describedby="conflict-text">
+      <button
+        type="button"
+        aria-disabled={settling}
+        onclick={() => onsettle?.(changeId, 'discard')}
+      >
+        Discard my change
+      </button>
+      <button type="button" aria-disabled={settling} onclick={() => onsettle?.(changeId, 'retry')}>
+        Try again
+      </button>
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet trackButton(run: () => void)}
   <button type="button" class="track" onclick={run}>
     Track in Clockodo
@@ -1144,6 +1192,8 @@
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div class="details" role="document" tabindex="-1" {onkeydown} {@attach focus}>
       <h2>{occurrence?.title}</h2>
+      {#if occurrence?.cancelled}<p class="repeat-note">Cancelled</p>{/if}
+      {@render conflictNote()}
       <p>
         {#if allDay}
           {allDayDates}
@@ -1241,15 +1291,11 @@
         </div>
       {/if}
       <p>
-        {occurrence?.calendarDisabled
-          ? 'Its Calendar is disabled.'
-          : occurrence?.calendarReadOnly
-            ? 'Its Calendar is read-only.'
-            : deletable
-              ? 'Only a Reply can change it; Delete removes it.'
-              : occurrence?.isInvitation
-                ? 'Only a Reply can change it.'
-                : 'Only its organizer can change it.'}
+        {occurrence ? readOnlyReason(occurrence, calendarGone) : ''}{!deletable
+          ? '.'
+          : occurrence?.unscheduled
+            ? '. Delete removes it without telling them.'
+            : '; Delete removes it.'}
       </p>
       {#if detail?.meetingUrl}
         <div class="actions">
@@ -1319,6 +1365,8 @@
         {@attach focusTitle}
         {@attach spellcheck}
       />
+      {#if occurrence?.cancelled}<p class="repeat-note">Cancelled</p>{/if}
+      {@render conflictNote()}
       {#if canSwitchKind}
         <label class="all-day">
           <input
@@ -1589,7 +1637,7 @@
                   {#if state}
                     <span class="answer">{attendeeSummary(state)}</span>
                   {/if}
-                  {#if state?.delivery === 'failed' && onresend}
+                  {#if state?.delivery === 'failed' && onresend && !occurrence?.cancelled}
                     <button
                       type="button"
                       class="pill"
@@ -1618,15 +1666,27 @@
           <input
             aria-label="Add attendee"
             aria-invalid={repeatError === 'attendees'}
-            aria-describedby={repeatError === 'attendees' ? errorId : undefined}
+            aria-describedby={[
+              repeatError === 'attendees' ? errorId : null,
+              schedules ? null : 'no-scheduling',
+            ]
+              .filter(Boolean)
+              .join(' ') || undefined}
             placeholder="Add attendee by email address"
             autocomplete="off"
+            aria-disabled={!schedules && !attendeeInput}
+            readonly={!schedules && !attendeeInput}
             bind:value={attendeeInput}
             bind:this={attendeeInputElement}
             oninput={() => refuse(null)}
             onkeydown={onAttendeeKey}
             {@attach focusAttendee}
           />
+          {#if !schedules}
+            <p id="no-scheduling" class="repeat-note">
+              This Calendar's server can't send Invitations, so nobody can be invited here.
+            </p>
+          {/if}
         </div>
       {/if}
       <div class="class-field">
@@ -1881,6 +1941,20 @@
   }
   .answer {
     color: var(--fg);
+  }
+  /* Out of the column while empty, so it adds no gap. */
+  .conflict-note:not(:has(p)) {
+    position: absolute;
+  }
+  .conflict-note p {
+    border-left: 3px solid var(--danger);
+    padding-left: 8px;
+    font-size: 12.5px;
+  }
+  .actions button[aria-disabled='true'] {
+    /* 0.75 keeps it AA (ADR 0014). */
+    opacity: 0.75;
+    cursor: default;
   }
   /* Known Categories offered under the input, in the chips' own language;
    * the arrow-highlighted one takes the accent. */

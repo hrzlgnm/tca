@@ -876,6 +876,8 @@ fn get_range_joins_a_week_in_time_order_with_zoned_times() {
             "calendarReadOnly": false,
             "calendarDisabled": false,
             "declined": false,
+            "cancelled": false,
+            "unscheduled": false,
             "deliveryFailed": false,
             "pending": false,
             "conflict": false,
@@ -1643,6 +1645,7 @@ fn an_invitation_series_is_deleted_whole_never_by_occurrence() {
 
 /// An Event `organizer` runs, with `attendee` invited.
 fn add_meeting(f: &mut Fixture, organizer: &str, attendee: &str) -> OccurrenceId {
+    f.store.set_account_scheduling(f.account, true).unwrap();
     let raw = STANDUP.replace("standup@tca", "hosted@tca").replace(
         "SUMMARY:Standup",
         &format!(
@@ -7363,6 +7366,7 @@ fn detail_of(f: &Fixture, id: &OccurrenceId) -> Value {
 #[test]
 fn a_new_event_with_attendees_is_organized_by_the_primary_address() {
     let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
     f.store
         .set_account_user_addresses(
             f.account,
@@ -7437,6 +7441,7 @@ fn attendees_follow_the_edit_scope() {
         |f: &Fixture, day: &str| id(f.cal, "weekly@tca", Some(&format!("202612{day}T100000Z")));
     for (scope, others) in [(Scope::ThisOne, 0), (Scope::All, 1)] {
         let mut f = fixture();
+        f.store.set_account_scheduling(f.account, true).unwrap();
         let one = occurrence(&f, "22");
         contract::update_event(
             &mut f.store,
@@ -7457,6 +7462,10 @@ fn attendees_follow_the_edit_scope() {
 #[test]
 fn inviting_needs_an_address_of_ones_own_and_a_plausible_guest() {
     let mut nameless = fixture_for_address("");
+    nameless
+        .store
+        .set_account_scheduling(nameless.account, true)
+        .unwrap();
     let standup = id(nameless.cal, "standup@tca", None);
     let err = contract::update_event(
         &mut nameless.store,
@@ -7470,6 +7479,7 @@ fn inviting_needs_an_address_of_ones_own_and_a_plausible_guest() {
     assert!(err.message.contains("email address"), "{}", err.message);
 
     let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
     for address in [
         "",
         "one",
@@ -7576,6 +7586,121 @@ fn a_failed_delivery_between_others_is_not_the_users_concern() {
 }
 
 #[test]
+fn a_server_without_scheduling_keeps_meetings_read_only_and_says_why() {
+    let mut f = fixture();
+    let hosted = add_meeting(&mut f, "me@example.org", "one@example.org");
+    f.store.set_account_scheduling(f.account, false).unwrap();
+    let calendars = json_of(contract::list_calendars(&f.store).unwrap());
+    assert_eq!(calendars[0]["schedules"], false);
+    let detail = detail_of(&f, &hosted);
+    assert_eq!(detail["occurrence"]["readOnly"], true);
+    assert_eq!(detail["occurrence"]["unscheduled"], true);
+    for err in [
+        retitle(&mut f, &hosted).unwrap_err(),
+        // Nor can an Event become a meeting there.
+        contract::update_event(
+            &mut f.store,
+            &id(f.cal, "standup@tca", None),
+            &inviting(vec![invited("one@example.org")]),
+            Scope::All,
+            "UTC",
+        )
+        .unwrap_err(),
+    ] {
+        assert_eq!(err.kind, ErrorKind::ReadOnly);
+        assert!(err.message.contains("no CalDAV scheduling"), "{err:?}");
+    }
+    // Reminders are the user's own business.
+    let reminders = EventFields {
+        reminders: Some(vec![10]),
+        ..EventFields::default()
+    };
+    contract::update_event(&mut f.store, &hosted, &reminders, Scope::All, "UTC").unwrap();
+    // So is clearing their own Calendar.
+    contract::delete_event(&mut f.store, &hosted, Scope::All, "UTC").unwrap();
+    assert!(f.store.local_event(f.cal, "hosted@tca").unwrap().is_none());
+}
+
+#[test]
+fn a_cancelled_invitation_reads_as_cancelled_and_takes_no_reply() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let cancelled = INVITE.replace("SUMMARY:", "STATUS:CANCELLED\r\nSUMMARY:");
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), cancelled.as_bytes())
+        .unwrap();
+    let invite = id(f.cal, "invite@tca", None);
+    let detail = detail_of(&f, &invite);
+    assert_eq!(detail["occurrence"]["cancelled"], true);
+    assert_eq!(detail["replySupported"], false);
+    for err in [
+        contract::reply_event(
+            &mut f.store,
+            &invite,
+            contract::Partstat::Accepted,
+            Scope::All,
+            "UTC",
+        )
+        .unwrap_err(),
+        contract::retry_reply(&mut f.store, &invite, "UTC").unwrap_err(),
+    ] {
+        assert!(err.message.contains("cancelled"), "{err:?}");
+    }
+    // Clearing it from the Calendar stays possible.
+    contract::delete_event(&mut f.store, &invite, Scope::All, "UTC").unwrap();
+}
+
+#[test]
+fn a_reply_to_a_lone_override_answers_that_occurrence() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let raw = INVITE.replace(
+        "UID:invite@tca\r\n",
+        "UID:invite@tca\r\nRECURRENCE-ID;TZID=America/New_York:20261216T090000\r\n",
+    );
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), raw.as_bytes())
+        .unwrap();
+    // The id the week shows it under.
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
+    let shown = range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["id"]["uid"] == "invite@tca")
+        .unwrap();
+    let one: OccurrenceId = serde_json::from_value(shown["id"].clone()).unwrap();
+    assert!(one.recurrence_id.is_some(), "{shown}");
+    contract::reply_event(
+        &mut f.store,
+        &one,
+        contract::Partstat::Declined,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let change = f.store.pending_changes().unwrap().remove(0);
+    assert!(!change.target.recurrence_id.is_empty(), "{change:?}");
+    assert_eq!(detail_of(&f, &one)["occurrence"]["declined"], true);
+}
+
+#[test]
+fn a_change_the_server_refused_is_explained_on_its_event() {
+    let mut f = fixture();
+    let hosted = add_meeting(&mut f, "me@example.org", "one@example.org");
+    retitle(&mut f, &hosted).unwrap();
+    assert_eq!(detail_of(&f, &hosted)["conflict"], Value::Null);
+    let change = f.store.pending_changes().unwrap().remove(0);
+    f.store
+        .mark_conflict_at_revision(change.id, change.revision, pending::SCHEDULING_REFUSED)
+        .unwrap();
+    assert_eq!(
+        detail_of(&f, &hosted)["conflict"],
+        json!({"changeId": change.id.raw(), "reason": "scheduling-refused"})
+    );
+}
+
+#[test]
 fn an_attendee_edit_leaves_alone_who_the_user_did_not_see() {
     let mut f = fixture();
     // A room without an email address, and someone a sync brought in while
@@ -7602,6 +7727,29 @@ fn an_attendee_edit_leaves_alone_who_the_user_did_not_see() {
             "carol@example.org",
             "bob@example.org"
         ]
+    );
+}
+
+#[test]
+fn a_refused_move_is_explained_where_the_event_now_shows() {
+    let mut f = fixture();
+    let standup = id(f.cal, "standup@tca", None);
+    let other = f
+        .store
+        .add_calendar(f.account, "/dav/calendars/me/other/", "Other")
+        .unwrap();
+    let fields = EventFields {
+        calendar_id: Some(other.raw()),
+        ..EventFields::default()
+    };
+    contract::update_event(&mut f.store, &standup, &fields, Scope::All, "UTC").unwrap();
+    let change = f.store.pending_changes().unwrap().remove(0);
+    f.store
+        .mark_conflict_at_revision(change.id, change.revision, pending::MOVE_TARGET_TAKEN)
+        .unwrap();
+    assert_eq!(
+        detail_of(&f, &id(other, "standup@tca", None))["conflict"]["reason"],
+        "move-target-taken"
     );
 }
 
@@ -7640,6 +7788,7 @@ fn an_attendees_name_cannot_carry_control_characters() {
 #[test]
 fn inviting_to_one_occurrence_keeps_one_organizer_for_the_series() {
     let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
     let event = |start: &str, more: &str| {
         format!(
             "BEGIN:VEVENT\r\nUID:mixed@tca\r\nDTSTAMP:20261201T000000Z\r\n\
@@ -7769,4 +7918,59 @@ fn a_failed_invitation_to_one_occurrence_is_sent_again_for_that_one() {
         intent.resent_invitations(),
         Some(("20261215T100000Z", vec!["one@example.org"]))
     );
+}
+
+#[test]
+fn a_cancelled_occurrence_does_not_block_retrying_the_series_reply() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let event =
+        &INVITE[INVITE.find("BEGIN:VEVENT").unwrap()..INVITE.find("END:VCALENDAR").unwrap()];
+    let day = "DTSTART;TZID=America/New_York:20261216T090000\r\n";
+    assert!(event.contains(day));
+    let cancelled = event.replace(
+        "UID:invite@tca\r\n",
+        "UID:invite@tca\r\nSTATUS:CANCELLED\r\n\
+         RECURRENCE-ID;TZID=America/New_York:20261217T090000\r\n",
+    );
+    let raw = INVITE
+        .replace(day, &format!("{day}RRULE:FREQ=DAILY;COUNT=3\r\n"))
+        .replace("END:VCALENDAR", &format!("{cancelled}END:VCALENDAR"));
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), raw.as_bytes())
+        .unwrap();
+    let series = id(f.cal, "invite@tca", None);
+    contract::reply_event(
+        &mut f.store,
+        &series,
+        contract::Partstat::Accepted,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let one = id(f.cal, "invite@tca", Some("20261217T090000"));
+    contract::retry_reply(&mut f.store, &one, "UTC").unwrap();
+    let changes = f.store.pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].target.recurrence_id, "");
+}
+
+#[test]
+fn a_cancelled_meeting_sends_no_failed_invitation_again() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let hosted = add_meeting(&mut f, "me@example.org", "one@example.org");
+    let href = "/dav/calendars/me/work/hosted.ics";
+    let raw = f.store.server_copy(f.cal, href).unwrap().unwrap().raw;
+    let raw = String::from_utf8(raw)
+        .unwrap()
+        .replace("PARTSTAT=ACCEPTED", "PARTSTAT=ACCEPTED;SCHEDULE-STATUS=5.1")
+        .replace("SUMMARY:", "STATUS:CANCELLED\r\nSUMMARY:");
+    f.store
+        .record_server_copy(f.cal, href, Some("\"2\""), raw.as_bytes())
+        .unwrap();
+    let err =
+        contract::retry_invitation(&mut f.store, &hosted, "one@example.org", "UTC").unwrap_err();
+    assert!(err.message.contains("cancelled"), "{err:?}");
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
 }

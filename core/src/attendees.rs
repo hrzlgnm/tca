@@ -70,6 +70,14 @@ impl DeliveryState {
     }
 }
 
+/// The user as someone who invites others.
+pub(crate) struct Inviter<'a> {
+    /// Their addresses, the primary first.
+    pub(crate) me: &'a [String],
+    /// Whether their server delivers Invitations.
+    pub(crate) schedules: bool,
+}
+
 /// Whether the server reports a failed delivery that is `me`'s to repair: of
 /// any Invitation to a meeting they organize, or of their own Reply.
 pub(crate) fn delivery_failed(people: &People, me: &[String]) -> bool {
@@ -98,7 +106,7 @@ pub(crate) fn delivery_failed(people: &People, me: &[String]) -> bool {
 pub(crate) fn edits(
     edit: &AttendeesEdit,
     organizer: Option<&Party>,
-    me: &[String],
+    inviter: &Inviter<'_>,
 ) -> Result<(Option<String>, Vec<AttendeeChange>), ApiError> {
     let before = tidied(&edit.before);
     let after = tidied(&edit.after);
@@ -132,18 +140,24 @@ pub(crate) fn edits(
             });
         }
     }
+    if adds && !inviter.schedules {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            "this server has no CalDAV scheduling, so nobody would get an Invitation",
+        ));
+    }
     let organizer = match organizer {
         _ if !adds => None,
         // Named even where the Event has it: the server's copy may have lost
         // it by the time this is sent.
-        Some(organizer) if organizer.is_me(me) => Some(organizer.address.clone()),
+        Some(organizer) if organizer.is_me(inviter.me) => Some(organizer.address.clone()),
         Some(_) => {
             return Err(ApiError::new(
                 ErrorKind::ReadOnly,
                 "only its organizer can add attendees to this Event",
             ));
         }
-        None => Some(me.first().cloned().ok_or_else(|| {
+        None => Some(inviter.me.first().cloned().ok_or_else(|| {
             ApiError::new(
                 ErrorKind::ReadOnly,
                 "tca doesn't know your address in this Account, so it can't invite anyone; \
