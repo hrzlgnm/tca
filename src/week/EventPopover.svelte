@@ -219,6 +219,9 @@
     if (event.isComposing || event.keyCode === 229) {
       if (event.key === 'Enter') event.preventDefault()
       event.stopPropagation()
+    } else if (event.key === 'Backspace' && attendeeInput === '' && attendees.length) {
+      event.preventDefault()
+      removeAttendee(attendees[attendees.length - 1].address)
     } else if (!schedules) {
       // Focusable all the same, so its explanation is read out.
       return
@@ -230,9 +233,6 @@
       event.preventDefault()
       event.stopPropagation()
       commitAttendee()
-    } else if (event.key === 'Backspace' && attendeeInput === '' && attendees.length) {
-      event.preventDefault()
-      removeAttendee(attendees[attendees.length - 1].address)
     }
   }
   let eventClass = $state<EventClass>('public')
@@ -1952,7 +1952,8 @@
     font-size: 12.5px;
   }
   .actions button[aria-disabled='true'] {
-    opacity: 0.6;
+    /* 0.75 keeps it AA (ADR 0014). */
+    opacity: 0.75;
     cursor: default;
   }
   /* Known Categories offered under the input, in the chips' own language;

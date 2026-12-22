@@ -4934,6 +4934,32 @@ test('an open popover follows an Invitation that is cancelled meanwhile', async 
   expect(accept.disabled).toBe(true)
 })
 
+test('Backspace still removes an attendee once the Calendar cannot invite', async () => {
+  serve([], {
+    list_calendars: [
+      aCalendar({ id: 1, name: 'Work' }),
+      aCalendar({ id: 2, name: 'Plain', schedules: false }),
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog')
+  const input = within(popover).getByRole('textbox', { name: 'Add attendee' })
+  await fireEvent.input(input, { target: { value: 'cy@example.com' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  expect(
+    within(popover).getByRole('button', { name: /Remove attendee cy@example.com/ }),
+  ).toBeTruthy()
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Calendar' }))
+  await fireEvent.click(within(popover).getByRole('option', { name: 'Plain' }))
+  await fireEvent.keyDown(input, { key: 'Backspace' })
+  expect(
+    within(popover).queryByRole('button', { name: /Remove attendee cy@example.com/ }),
+  ).toBeNull()
+})
+
 test('an address typed before picking a Calendar that cannot invite is refused at the field', async () => {
   const sent = serve([], {
     list_calendars: [
