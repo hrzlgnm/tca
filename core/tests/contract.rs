@@ -3033,6 +3033,11 @@ fn all_day_series_end_edit_extends_implicit_one_day_overrides() {
 fn pending_date_and_timed_edits_do_not_apply_to_a_changed_event_type() {
     use tca_core::{ical::EventResource, intent::Intent};
 
+    fn assert_canonical(event: &EventResource) {
+        let written = event.to_bytes();
+        assert_eq!(EventResource::parse(&written).unwrap().to_bytes(), written);
+    }
+
     let start = "2026-12-17T00:00:00Z"
         .parse::<jiff::Timestamp>()
         .unwrap()
@@ -3047,7 +3052,6 @@ fn pending_date_and_timed_edits_do_not_apply_to_a_changed_event_type() {
         ALL_DAY.replace("DTEND;VALUE=DATE:20261218", "DTEND;VALUE=DATE:20261219"),
     )
     .unwrap();
-    assert!(!old_timed.holds_in(&all_day));
     assert!(old_timed.replay_over(&mut all_day).is_err());
 
     let date_edit = Intent::from_stored(
@@ -3056,7 +3060,6 @@ fn pending_date_and_timed_edits_do_not_apply_to_a_changed_event_type() {
     )
     .unwrap();
     let mut timed = EventResource::parse(STANDUP).unwrap();
-    assert!(!date_edit.holds_in(&timed));
     assert!(date_edit.replay_over(&mut timed).is_err());
 
     let with_reminder = Intent::from_stored(
@@ -3064,15 +3067,13 @@ fn pending_date_and_timed_edits_do_not_apply_to_a_changed_event_type() {
         &json!({"v": 1, "start": start, "end": end, "all_day": true, "reminders": [15]}),
     )
     .unwrap();
-    assert!(!with_reminder.holds_in(&all_day));
     with_reminder.replay_over(&mut all_day).unwrap();
-    assert!(with_reminder.holds_in(&all_day));
+    assert_canonical(&all_day);
 
     let class_edit = Intent::from_stored("edit", &json!({"v": 5, "class": "private"})).unwrap();
     let mut standup = EventResource::parse(STANDUP).unwrap();
-    assert!(!class_edit.holds_in(&standup));
     class_edit.replay_over(&mut standup).unwrap();
-    assert!(class_edit.holds_in(&standup));
+    assert_canonical(&standup);
 
     let split = Intent::from_stored(
         "split",

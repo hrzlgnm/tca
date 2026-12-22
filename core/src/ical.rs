@@ -1014,37 +1014,6 @@ impl EventResource {
         }
     }
 
-    /// Whether the Primary already carries `change`'s effect: no rule, extra
-    /// dates or exclusions for a remove, and exactly the wanted rule for a
-    /// set. Used to settle a PUT whose confirmation was lost.
-    pub fn recurrence_is(&self, change: &RecurrenceChange) -> bool {
-        let Some(primary) = self.primary() else {
-            return matches!(change, RecurrenceChange::Remove);
-        };
-        let has_any = primary.items.iter().any(
-            |item| matches!(item, IcalItem::Prop(line) if is_recurrence_prop(line.name.get())),
-        );
-        match change {
-            RecurrenceChange::Remove => !has_any,
-            RecurrenceChange::Set { rule } => {
-                let mut wanted = rule.clone();
-                if wanted.freq == RecurrenceFrequency::Weekly {
-                    // The written rule always names its weekdays: an absent
-                    // list is the Primary start's weekday.
-                    let start = civil_of(primary, "DTSTART");
-                    let days = wanted.weekdays.get_or_insert_with(|| {
-                        start
-                            .map(|start| vec![iso_weekday(start)])
-                            .unwrap_or_default()
-                    });
-                    days.sort_unstable();
-                    days.dedup();
-                }
-                self.recurrence_view(None).rule.as_ref() == Some(&wanted)
-            }
-        }
-    }
-
     /// The RECURRENCE-ID text this resource writes for the Occurrence an
     /// identity names (as [`Placed::recurrence_id`] gives it, on the
     /// Series' clock). Servers spell it their own way, such as SOGo in UTC,
@@ -1962,57 +1931,6 @@ impl EventResource {
             }
         }
         generated
-    }
-
-    /// Whether any EXDATE/RDATE identity or Override RECURRENCE-ID no
-    /// longer names an Occurrence the current rule generates — the
-    /// stale-component shape a zero-shift reapply cannot distinguish
-    /// from a rightly applied edit.
-    pub fn has_dangling_identities(&self) -> bool {
-        if !self.is_series() {
-            return false;
-        }
-        let Ok(clock) = self.clock_through(None) else {
-            return true;
-        };
-        let mut components: Vec<IcalRecurDateTime> = Vec::new();
-        if let Some(primary) = self.primary() {
-            for item in &primary.items {
-                let IcalItem::Prop(line) = item else { continue };
-                let name = line.name.get();
-                if !name.eq_ignore_ascii_case("EXDATE") && !name.eq_ignore_ascii_case("RDATE") {
-                    continue;
-                }
-                let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
-                for value in line.raw_value_str().split(',') {
-                    let start = value.trim().split('/').next().unwrap_or("").trim();
-                    if let Some(identity) = identity_of(start, tzid.as_deref(), &clock) {
-                        components.push(identity);
-                    }
-                }
-            }
-        }
-        for event in self.vevents() {
-            if let Some(line) = prop_line(event, "RECURRENCE-ID") {
-                let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
-                if let Some(identity) =
-                    identity_of(line.raw_value_str().as_ref(), tzid.as_deref(), &clock)
-                {
-                    components.push(identity);
-                }
-            }
-        }
-        if components.is_empty() {
-            return false;
-        }
-        // Generation ignores exclusion (an EXDATE'd identity is
-        // generated, just excluded), so walk a clone with the Primary's
-        // EXDATEs stripped: its visible expansion is the recurrence set.
-        let mut stripped = self.clone();
-        remove_prop(stripped.primary_mut(), "EXDATE");
-        components
-            .iter()
-            .any(|identity| !stripped.walk_to(*identity).is_ok_and(|walk| walk.cut_is))
     }
 
     /// Whether `recurrence_id` names the Series' first Occurrence: a
@@ -3353,17 +3271,6 @@ impl EventResource {
             map
         }
         keyed(self) == keyed(other)
-    }
-
-    /// Whether the Primary excludes `recurrence_id`'s Occurrence.
-    pub fn excludes_occurrence(&self, recurrence_id: &str) -> bool {
-        let Ok(clock) = self.clock_for(recurrence_id) else {
-            return false;
-        };
-        let Some(want) = identity_of(recurrence_id, None, &clock) else {
-            return false;
-        };
-        self.excludes_identity(want, &clock)
     }
 
     /// Whether any Primary EXDATE names the identity `want`.
