@@ -3,10 +3,7 @@
 
 import { expect, test } from 'vitest'
 import type { AbsenceView, TimeEntryView } from '../contract'
-import { weekDays } from '../shared/layout'
 import { absencesInWeek, entriesInWeek } from './range'
-
-const week = weekDays('2026-12-16')
 
 test('a week keeps only the Time entries and Absences that overlap it', () => {
   const week = [

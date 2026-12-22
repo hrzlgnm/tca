@@ -54,6 +54,21 @@ fn crate_modules(source: &str) -> Vec<String> {
     modules
 }
 
+/// `source` with each `super::` chain that climbs to the crate root written
+/// `crate::`: as many as `file` is deep, one more inside its `mod tests`.
+fn rooted(file: &str, source: &str) -> String {
+    let depth = Path::new(file).components().count();
+    let climb = |code: &str, levels: usize| code.replace(&"super::".repeat(levels), "crate::");
+    match source.split_once("\nmod tests {") {
+        Some((code, tests)) => format!(
+            "{}\nmod tests {{{}",
+            climb(code, depth),
+            climb(tests, depth + 1)
+        ),
+        None => climb(source, depth),
+    }
+}
+
 fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -62,7 +77,8 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
         } else if path.extension().is_some_and(|kind| kind == "rs") {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
             let name = path.strip_prefix(root).unwrap().display().to_string();
-            found.push((name, fs::read_to_string(&path).unwrap()));
+            let source = rooted(&name, &fs::read_to_string(&path).unwrap());
+            found.push((name, source));
         }
     }
 }
@@ -89,9 +105,7 @@ fn neither_domain_imports_the_other() {
         }
     }
     for (file, source) in &others {
-        // `super::` from a top-level module reaches the same place.
-        let source = source.replace("super::tracking", "crate::tracking");
-        if crate_modules(&source).iter().any(|name| name == "tracking") {
+        if crate_modules(source).iter().any(|name| name == "tracking") {
             crossings.push(format!("{file} imports crate::tracking"));
         }
     }
@@ -105,5 +119,17 @@ fn the_check_reads_every_form_of_import() {
             "use crate::ical::When;\nuse crate::{\n    api::{A, B},\n    // crate::spell\n    tracking::views,\n};\nlet x = crate::store::f();"
         ),
         ["ical", "api", "tracking", "store"]
+    );
+    let through_super = |file, source| crate_modules(&rooted(file, source));
+    assert_eq!(
+        through_super("editing.rs", "use super::tracking;"),
+        ["tracking"]
+    );
+    assert_eq!(
+        through_super(
+            "tracking/clockodo.rs",
+            "use super::store::A;\nuse super::super::dav::B;\nmod tests {\n    use super::super::views::C;\n}"
+        ),
+        ["dav"]
     );
 }

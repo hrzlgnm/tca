@@ -38,8 +38,8 @@ const owned: [Domain, RegExp][] = [
 /** What a source imports: each specifier with the names taken from it. */
 function imports(source: string): { from: string; names: string[] }[] {
   const found = [
-    ...source.matchAll(/(?:import|export)\s+(?:type\s+)?([^'";]*?)\s*from\s*'([^']+)'/g),
-    ...source.matchAll(/import\s*\(?()\s*'([^']+)'/g),
+    ...source.matchAll(/(?:import|export)\s+(?:type\s+)?([^'";]*?)\s*from\s*['"]([^'"]+)['"]/g),
+    ...source.matchAll(/import\s*\(?()\s*['"]([^'"]+)['"]/g),
   ]
   return found.map(([, names, from]) => ({
     from,
@@ -76,7 +76,10 @@ test('neither domain imports the other, nor the view that composes them', () => 
       if (target !== domain && target !== 'shared') crossings.push(`${file} imports ${from}`)
       if (!resolved(file, from).startsWith('contract')) continue
       for (const [owner, types] of owned) {
-        const crossing = names.filter((name) => owner !== domain && types.test(name))
+        // A namespace import takes both domains' types at once.
+        const crossing = names.filter(
+          (name) => owner !== domain && (name === '*' || types.test(name)),
+        )
         if (crossing.length) crossings.push(`${file} imports ${crossing.join(', ')}`)
       }
     }
@@ -93,6 +96,7 @@ test('the check sees both domains and every form of import', () => {
     ),
   ).toEqual([
     { from: './a', names: ['A', 'B', 'c'] },
+    { from: 'x', names: ['E'] },
     { from: './b', names: [''] },
     { from: './c', names: [''] },
   ])
