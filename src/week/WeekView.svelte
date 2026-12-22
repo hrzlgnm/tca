@@ -1481,6 +1481,12 @@
           sayError('Clockodo needs login: reconnect before booking a Time entry.')
           return
         }
+        // The week shown is still the old one: no booking on it. The Calendar
+        // view shows no Time tracking failure of its own, so say it here.
+        if (trackingWeek.failure) {
+          fail(trackingWeek.failure.error)
+          return
+        }
       } finally {
         bookingManual = false
       }

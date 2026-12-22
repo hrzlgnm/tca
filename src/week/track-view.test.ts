@@ -95,6 +95,8 @@ interface Served {
   suggestionGate?: Promise<void>
   /** What `get_last_used_choice` answers (#126). */
   lastUsed?: unknown
+  /** Whether the Time tracking range read fails right now. */
+  failTrackingRange?: () => boolean
   /** How many initial `get_clockodo_status` reads fail (#126 review). */
   statusFailures?: number
   /** What `get_clockodo_pickers` answers, instead of the booking lists: the
@@ -176,6 +178,12 @@ function serve(served: Served) {
       }
       return served.tracker ?? null
     },
+    ...(served.failTrackingRange && {
+      get_time_tracking_range: () => {
+        if (served.failTrackingRange!()) throw { kind: 'internal', message: 'range boom' }
+        return { timeEntries: live, absences: [] }
+      },
+    }),
     refresh_time_entries: () => (served.refreshGate ? served.refreshGate.then(() => null) : null),
     get_occurrence: (args: Args) => {
       const { id } = args as { id: OccurrenceView['id'] }
@@ -1263,6 +1271,23 @@ test('navigating during the Calendar refresh re-reads the shown week (#218)', as
   expect(await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeTruthy()
   expect(screen.queryByText('Reading Clockodo…')).toBeNull()
   expect(calls.filter(([cmd]) => cmd === 'refresh_time_entries')).toHaveLength(2)
+})
+
+test('a failed range read says so instead of booking on old data in the Calendar view', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  let failing = false
+  serve({ tracker: ada, failTrackingRange: () => failing })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: 'Time tracking' })
+
+  failing = true
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect((await screen.findByRole('alert')).textContent).toContain('range boom')
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  failing = false
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect(await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeTruthy()
 })
 
 test('an Absence dialog opened during the Calendar read is not stacked on (#218)', async () => {
