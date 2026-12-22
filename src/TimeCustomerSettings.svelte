@@ -448,8 +448,8 @@
             {/if}
 
             <div class="booking-defaults">
-              <label>
-                Default Project
+              <div class="booking-field">
+                <span>Default Project</span>
                 <ListPicker
                   label="Default Project for {row.customer}"
                   choices={projectChoices(row)}
@@ -457,7 +457,7 @@
                   disabled={bookingDisabled(row)}
                   onchange={(value) => changeProject(row, value)}
                 />
-              </label>
+              </div>
               {#if preferencesLoaded && row.projectDefaultSet && !row.awaitingPickers && (!row.available || !pickers)}
                 <button
                   type="button"
@@ -473,8 +473,8 @@
                 </button>
               {/if}
 
-              <label>
-                Default Service
+              <div class="booking-field">
+                <span>Default Service</span>
                 <ListPicker
                   label="Default Service for {row.customer}"
                   choices={serviceChoices(row)}
@@ -482,7 +482,7 @@
                   disabled={bookingDisabled(row)}
                   onchange={(value) => changeService(row, value)}
                 />
-              </label>
+              </div>
               {#if preferencesLoaded && row.serviceId !== null && !row.awaitingPickers && (!row.available || !pickers)}
                 <button
                   type="button"
@@ -613,7 +613,8 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.5rem;
   }
-  label {
+  label,
+  .booking-field {
     display: grid;
     gap: 0.25rem;
     font-size: 0.9em;

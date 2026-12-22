@@ -497,6 +497,7 @@ test('booking default choices keep the exact values the selects used', async () 
   await waitFor(() => expect(project.disabled).toBe(false))
   await fireEvent.click(project)
   await fireEvent.click(screen.getByRole('option', { name: 'No project' }))
+  expect(screen.queryByRole('listbox')).toBeNull()
   await waitFor(() =>
     expect(calls).toContainEqual([
       'set_customer_booking_project_default',
