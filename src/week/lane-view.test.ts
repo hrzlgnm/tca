@@ -943,6 +943,8 @@ test('the Calendar view has no Event tracking actions or markers, but keeps Time
   render(WeekView, { zone: 'UTC' })
   const card = await screen.findByRole('article', { name: /Planning/ })
   expect(card.textContent).not.toContain('✓')
+  expect(within(card).queryByTitle(/Tracked/)).toBeNull()
+  expect(card.getAttribute('aria-label')).not.toContain('tracked')
   expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull()
   expect(refreshes(calls)).toEqual([])
 
