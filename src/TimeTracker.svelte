@@ -116,7 +116,7 @@
   }
 </script>
 
-<section class="tracker" class:compact aria-labelledby="tracker-title">
+<section class={['tracker', { compact }]} aria-labelledby="tracker-title">
   <h2 id="tracker-title">Time tracker</h2>
 
   {#if tracker}

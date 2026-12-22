@@ -119,7 +119,7 @@
   })
 </script>
 
-<section class="accounts" class:compact aria-labelledby="accounts-title">
+<section class={['accounts', { compact }]} aria-labelledby="accounts-title">
   <h1 id="accounts-title">Accounts</h1>
 
   {#if loading}

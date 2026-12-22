@@ -3872,7 +3872,7 @@
     >
       {date(weekTitle.thursday, { month: 'long' })}
       <span class="sub">{weekTitle.year} · W{weekTitle.week}</span>
-      <span class="caret" class:open={picking} aria-hidden="true">⌄</span>
+      <span class={['caret', { open: picking }]} aria-hidden="true">⌄</span>
     </button>
     {#if picking}
       <div
@@ -3892,12 +3892,16 @@
         {/each}
         {#each pickDays as day (day)}
           <button
-            class="mmd"
+            class={[
+              'mmd',
+              {
+                other: day.slice(0, 7) !== pickDays[15].slice(0, 7),
+                inweek: days.includes(day),
+                today: day === today,
+              },
+            ]}
             data-day={day}
             onkeydown={pickKeys}
-            class:other={day.slice(0, 7) !== pickDays[15].slice(0, 7)}
-            class:inweek={days.includes(day)}
-            class:today={day === today}
             aria-label={date(day, {
               weekday: 'long',
               day: 'numeric',
@@ -3917,8 +3921,7 @@
       {#each enabledCalendars as calendar (calendar.id)}
         <li
           style="--c:{colorOf.get(calendar.id)}"
-          class:gone={calendar.gone}
-          class:hidden={!calendar.gone && calendar.hidden}
+          class={{ gone: calendar.gone, hidden: !calendar.gone && calendar.hidden }}
           title={calendar.gone
             ? 'Gone from the server'
             : calendar.readOnly
@@ -4021,8 +4024,7 @@
     <div class="hrow">
       {#each cols as column, i (i)}
         <div
-          class="head"
-          class:today={column.day === today}
+          class={['head', { today: column.day === today }]}
           role="columnheader"
           aria-current={column.day === today ? 'date' : undefined}
           style="left:{column.left}%; width:{column.width}%"
@@ -4082,11 +4084,15 @@
         )}
         <button
           type="button"
-          class="ad absence"
-          class:sick={absenceIsSick(absence.absenceType)}
-          class:enquired={absence.status === 'enquired'}
-          class:ruled-out={ruledOut}
-          class:stale={tracker?.needsLogin}
+          class={[
+            'ad absence',
+            {
+              sick: absenceIsSick(absence.absenceType),
+              enquired: absence.status === 'enquired',
+              'ruled-out': ruledOut,
+              stale: tracker?.needsLogin,
+            },
+          ]}
           aria-label="{absenceTypeLabel(absence.absenceType)}, {absenceStatusText(absence.status)}"
           title="{absenceTypeLabel(absence.absenceType)}: {absenceStatusText(absence.status)}"
           onclick={(event) => (absenceOpen = { id: absence.id, anchor: event.currentTarget })}
@@ -4106,10 +4112,14 @@
         {const classOf = $derived(classMark(bar.occurrence.class))}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
         <article
-          class="ad"
-          class:ghost={ghostBar}
-          class:declined={bar.occurrence.declined}
-          class:selected={key(bar.occurrence) === selectedKey}
+          class={[
+            'ad',
+            {
+              ghost: ghostBar,
+              declined: bar.occurrence.declined,
+              selected: key(bar.occurrence) === selectedKey,
+            },
+          ]}
           data-key={key(bar.occurrence)}
           aria-label="{bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter
             ? ' ›'
@@ -4150,8 +4160,7 @@
       </div>
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
-        class="grid"
-        class:entries={view === 'entries'}
+        class={['grid', { entries: view === 'entries' }]}
         style="height:{24 * HOUR}px; --hour:{HOUR}px; --step:{(HOUR * SNAP) / 60}px"
         bind:this={grid}
         onpointerdown={onGridDown}
@@ -4163,8 +4172,7 @@
         <!-- Columns are kept across weeks, so their widths slide. -->
         {#each cols as column, i (i)}
           <div
-            class="col"
-            class:today={column.day === today}
+            class={['col', { today: column.day === today }]}
             style="left:{column.left}%; width:{column.width}%"
           ></div>
         {/each}
@@ -4200,18 +4208,22 @@
                         addDays(day, 1) === splitWall(times.end).day)),
                 )}
                 <article
-                  class="ev"
-                  class:ghost={ghostly}
-                  class:declined={card.occurrence.declined}
-                  class:selected={key(card.occurrence) === selectedKey}
-                  class:movable={movable(card.occurrence)}
+                  class={[
+                    'ev',
+                    {
+                      ghost: ghostly,
+                      declined: card.occurrence.declined,
+                      selected: key(card.occurrence) === selectedKey,
+                      movable: movable(card.occurrence),
+                      stacked: card.lane > 0 && card.lanes === 2,
+                      short: card.end - card.start < 0.5,
+                      pending: card.occurrence.pending,
+                      conflict: card.occurrence.conflict,
+                    },
+                  ]}
                   data-key={ghostly ? 'ghost' : key(card.occurrence)}
                   data-edges={`${startHere ? 'start' : ''} ${endHere ? 'end' : ''}`.trim()}
                   aria-current={key(card.occurrence) === selectedKey || undefined}
-                  class:stacked={card.lane > 0 && card.lanes === 2}
-                  class:short={card.end - card.start < 0.5}
-                  class:pending={card.occurrence.pending}
-                  class:conflict={card.occurrence.conflict}
                   aria-label="{card.occurrence.title}, {from}–{to}{card.occurrence.categories.length
                     ? `, ${card.occurrence.categories.join(', ')}`
                     : ''}{classOf ? `, ${classOf}` : ''}{card.occurrence.declined
@@ -4274,8 +4286,7 @@
             {const lock = $derived(lockFor(visibleDays[span.day]))}
             <button
               type="button"
-              class="untracked"
-              class:bookable={!!under && !lock}
+              class={['untracked', { bookable: !!under && !lock }]}
               data-untracked={item.i}
               title={lock
                 ? `Locked by the edit lock (${lock}): Time tracking is read-only before this day`
@@ -4296,9 +4307,7 @@
             {const height = $derived(run.end - run.start)}
             {const customerColor = $derived(timeCustomerColorHex(run.colorCode))}
             <div
-              class="lane"
-              class:stale={tracker?.needsLogin}
-              class:colored={!!customerColor}
+              class={['lane', { stale: tracker?.needsLogin, colored: !!customerColor }]}
               style:--customer-color={customerColor}
               style="top:{run.start * HOUR + 1}px; height:{Math.max(height, MIN_CARD_HOURS) * HOUR -
                 2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
@@ -4319,11 +4328,15 @@
                 {const entry = $derived(entryById(part.id))}
                 {const lock = $derived(entry && !projected ? entryLock(entry) : null)}
                 <button
-                  class="run part"
-                  class:unbillable={!run.billable}
-                  class:short={partHeight < 0.5}
-                  class:projected
-                  class:locked={!!lock}
+                  class={[
+                    'run part',
+                    {
+                      unbillable: !run.billable,
+                      short: partHeight < 0.5,
+                      projected,
+                      locked: !!lock,
+                    },
+                  ]}
                   data-key="{LANE_PREFIX}{part.id}"
                   aria-busy={projected}
                   disabled={projected}
@@ -4477,8 +4490,7 @@
 
   {#if toast}
     <div
-      class="toast"
-      class:toast-error={toast.kind === 'error'}
+      class={['toast', { 'toast-error': toast.kind === 'error' }]}
       role={toast.kind === 'error' ? 'alert' : 'status'}
       data-testid="toast"
       onfocusin={pauseErrorToast}

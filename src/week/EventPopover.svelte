@@ -1126,8 +1126,7 @@
           {#each [{ partstat: 'accepted', label: 'Accept', key: 'a' }, { partstat: 'tentative', label: 'Maybe', key: 'm' }, { partstat: 'declined', label: 'Decline', key: 'x' }] as answer (answer.partstat)}
             <button
               type="button"
-              class="pill"
-              class:chosen={myAttendee.partstat === answer.partstat}
+              class={['pill', { chosen: myAttendee.partstat === answer.partstat }]}
               aria-pressed={myAttendee.partstat === answer.partstat}
               disabled={!replyable}
               onclick={() => sendReply(answer.partstat as Partstat)}
@@ -1183,8 +1182,7 @@
           {#each reminderChoices as minutes}
             <button
               type="button"
-              class="pill"
-              class:chosen={reminderOffsets.includes(minutes)}
+              class={['pill', { chosen: reminderOffsets.includes(minutes) }]}
               aria-pressed={reminderOffsets.includes(minutes)}
               onclick={() => toggleReminder(minutes)}
             >
@@ -1348,8 +1346,7 @@
               {#each WEEKDAYS as weekday (weekday.iso)}
                 <button
                   type="button"
-                  class="pill"
-                  class:chosen={pickedWeekdays?.includes(weekday.iso) ?? false}
+                  class={['pill', { chosen: pickedWeekdays?.includes(weekday.iso) ?? false }]}
                   aria-pressed={pickedWeekdays?.includes(weekday.iso) ?? false}
                   onclick={() => toggleWeekday(weekday.iso)}
                 >
@@ -1477,8 +1474,7 @@
                 id={categoryOptionId(index)}
                 role="option"
                 aria-selected={index === categoryActive}
-                class="chip"
-                class:active={index === categoryActive}
+                class={['chip', { active: index === categoryActive }]}
                 onmouseenter={() => (categoryActive = index)}
                 onmousedown={(event) => event.preventDefault()}
                 onclick={() => addCategory(category)}
@@ -1520,8 +1516,7 @@
         {#each reminderChoices as minutes}
           <button
             type="button"
-            class="pill"
-            class:chosen={reminderOffsets.includes(minutes)}
+            class={['pill', { chosen: reminderOffsets.includes(minutes) }]}
             aria-pressed={reminderOffsets.includes(minutes)}
             onclick={() => toggleReminder(minutes)}
           >

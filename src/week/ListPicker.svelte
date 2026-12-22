@@ -316,7 +316,7 @@
           id={optionId(index)}
           role="option"
           aria-selected={choice.value === value}
-          class:active={index === active}
+          class={{ active: index === active }}
           onmouseenter={() => (active = index)}
           onclick={() => pick(index)}
           onkeydown={() => {}}

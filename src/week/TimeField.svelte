@@ -73,7 +73,7 @@
           {#each hours as each (each)}
             <button
               type="button"
-              class:on={each === hour}
+              class={{ on: each === hour }}
               aria-pressed={each === hour}
               onclick={() => pickHour(each)}
             >
@@ -86,7 +86,7 @@
           {#each minutes as each (each)}
             <button
               type="button"
-              class:on={each === minute}
+              class={{ on: each === minute }}
               aria-pressed={each === minute}
               onclick={() => pickMinute(each)}
             >

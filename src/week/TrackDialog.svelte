@@ -1300,8 +1300,7 @@
           {const name = $derived(names[each])}
           <button
             type="button"
-            class="chip"
-            class:on={i === stepAt}
+            class={['chip', { on: i === stepAt }]}
             disabled={i > stepAt}
             onclick={() => jump(i)}
           >
@@ -1343,7 +1342,7 @@
         <ul>
           {#each options as option, i (option.id ?? 'none')}
             <li>
-              <button type="button" class:first={i === 0} onclick={() => pick(option.id)}>
+              <button type="button" class={{ first: i === 0 }} onclick={() => pick(option.id)}>
                 {option.name}{#if option.hidden}<span> · hidden</span>{/if}
               </button>
             </li>
