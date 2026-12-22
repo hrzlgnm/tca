@@ -1585,7 +1585,7 @@
           {#if attendees.length}
             <ul class="catlist" aria-label="Attendees">
               {#each attendees as attendee (attendee.address)}
-                {@const state = attendeeState(attendee.address)}
+                {const state = $derived(attendeeState(attendee.address))}
                 <li class="chip">
                   {attendee.name ? `${attendee.name} <${attendee.address}>` : attendee.address}
                   {#if state}
