@@ -805,8 +805,8 @@ test('the Time tracking view draws the lane full width on every day, with tracke
   expect(run.closest<HTMLElement>('.lane')?.style.left).toContain(`${monday.left}%`)
   expectNoPlannedTime()
   const [mondayHead, tuesdayHead] = screen.getAllByRole('columnheader')
-  expect(within(mondayHead).getByTitle('Tracked 1h').textContent?.trim()).toBe('1h')
-  expect(within(tuesdayHead).getByTitle('Tracked 0m').textContent?.trim()).toBe('0m')
+  expect(within(mondayHead).getByTitle('Tracked 1h').textContent?.trim()).toBe('Tracked 1h')
+  expect(within(tuesdayHead).getByTitle('Tracked 0m').textContent?.trim()).toBe('Tracked 0m')
 })
 
 test('planned time leaves with the combined view and comes back with it (#568)', async () => {

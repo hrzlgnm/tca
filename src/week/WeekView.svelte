@@ -4111,7 +4111,7 @@
             {const total = $derived(totals[i])}
             {#if view === 'entries'}
               <span class="tracked" title="Tracked {duration(total.tracked)}">
-                <b>{duration(total.tracked)}</b>
+                <span class="sronly">Tracked</span> <b>{duration(total.tracked)}</b>
               </span>
             {:else}
               <span
