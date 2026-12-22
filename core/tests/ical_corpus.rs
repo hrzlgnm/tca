@@ -3097,8 +3097,14 @@ fn only_an_organizer_update_moves_the_sequence() {
         categories: Some(vec!["Work".into()]),
         ..Changes::default()
     })));
-    // The user's own busy/free mark is no update of the meeting either.
+    // The user's own busy/free mark is no update of the meeting either,
+    // even beside a field that was sent unchanged.
     assert!(!sequence(&update(Changes {
+        transparency: Some(EventTransparency::Free),
+        ..Changes::default()
+    })));
+    assert!(!sequence(&update(Changes {
+        location: Some("Here".into()),
         transparency: Some(EventTransparency::Free),
         ..Changes::default()
     })));

@@ -5950,6 +5950,9 @@ fn people_in(component: &IcalCst<'_>) -> People {
 fn shared_text(component: &IcalCst<'static>) -> String {
     let mut shared = component.clone();
     remove_prop(&mut shared, "CATEGORIES");
+    // The user's own Busy/Free mark is no revision of the meeting, even
+    // beside a field that was sent unchanged.
+    remove_prop(&mut shared, "TRANSP");
     shared.items.retain(|item| {
         !matches!(item, IcalItem::Component(child) if child
             .begin
