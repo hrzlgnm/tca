@@ -15,7 +15,7 @@
     type OccurrenceId,
   } from '../contract'
   import type { WallTime } from '../shared/layout'
-  import { addDays, wallExists, zonedInstants } from '../shared/layout'
+  import { addDays, wallAt, wallExists, zonedInstant, zonedInstants } from '../shared/layout'
   import Spinner from '../Spinner.svelte'
 
   let {
@@ -56,9 +56,15 @@
   // core's 31-day cap.
   const from = $derived(`${day}T00:00`)
   const to = $derived(`${addDays(day, 7)}T00:00`)
-  const rangeStart = $derived(stamp(from))
-  const rangeEnd = $derived(stamp(to))
+  /// The timeline is real time, so a fall-back day is an hour wider than
+  /// its wall clock suggests; the labels are placed by their instants.
+  const instantOf = (wall: string) => Date.parse(zonedInstant(wall, zone)) / 60_000
+  const rangeStart = $derived(instantOf(from))
+  const rangeEnd = $derived(instantOf(to))
   const total = $derived(rangeEnd - rangeStart)
+  // The wall-clock ends of the range, for moving the slot around.
+  const wallStart = $derived(stamp(from))
+  const wallEnd = $derived(stamp(to))
 
   let view = $state<FreeBusyView | null>(null)
   let failure = $state('')
@@ -96,13 +102,11 @@
     void load()
   })
 
-  /** One busy block: its instants (for ordering across a DST change),
-   * where it starts on the wall clock and how long it really is. */
+  /** One busy block, as real instants (minutes): across a fall-back the
+   * wall clock repeats, so only these are unambiguous. */
   interface Busy {
     from: number
     to: number
-    left: number
-    length: number
   }
 
   interface Row {
@@ -114,19 +118,13 @@
     unknown: string | null
   }
 
-  const minutes = (periods: { start: string; end: string; startUtc: string; endUtc: string }[]) =>
+  const minutes = (periods: { startUtc: string; endUtc: string }[]): Busy[] =>
     periods
-      .map((one): Busy => {
-        const from = Date.parse(one.startUtc) / 60_000
-        const to = Date.parse(one.endUtc) / 60_000
-        const left = stamp(one.start)
-        const right = stamp(one.end)
-        // Across a fall-back the wall clock repeats, so the written end can
-        // read before the start. The instants give the real length: the
-        // block then covers its wall extent instead of vanishing.
-        return { from, to, left, length: right > left ? right - left : to - from }
-      })
-      .filter((one) => one.to > one.from && one.length > 0)
+      .map((one): Busy => ({
+        from: Date.parse(one.startUtc) / 60_000,
+        to: Date.parse(one.endUtc) / 60_000,
+      }))
+      .filter((one) => one.to > one.from)
 
   const rows = $derived.by((): Row[] => {
     if (!view) return []
@@ -154,10 +152,16 @@
   })
 
   const fromWall = (at: number) => {
-    const [date, time] = wallOf(at).split('T')
+    const [date, time] = wallAt(at * 60_000, zone).split('T')
     return date === day ? time : `${date.slice(5)} ${time}`
   }
-  const span = ({ left, length }: Busy) => `${fromWall(left)}–${fromWall(left + length)}`
+  /** A block in words. When the wall clock repeats, the two readings can
+   * be reversed or span less than the real time: say the real length too. */
+  const span = ({ from, to }: Busy) => {
+    const wallSpan = stamp(wallAt(to * 60_000, zone)) - stamp(wallAt(from * 60_000, zone))
+    const length = to - from
+    return `${fromWall(from)}–${fromWall(to)}${wallSpan === length ? '' : ` (${length} min)`}`
+  }
 
   /** A row as one sentence: who, and either their busy times or why nothing
    * is known. Never "free" for an unknown. */
@@ -176,8 +180,8 @@
   const leftOf = (at: number) => ((at - rangeStart) / total) * 100
   const widthOf = (from: number, to: number) =>
     ((Math.min(to, rangeEnd) - Math.max(from, rangeStart)) / total) * 100
-  const position = ({ left, length }: Busy) =>
-    `left:${leftOf(left)}%;width:${(Math.max(1, length) / total) * 100}%`
+  const position = ({ from, to }: Busy) =>
+    `left:${leftOf(from)}%;width:${Math.max(0.2, widthOf(from, to))}%`
 
   let duration = $state(untrack(() => Math.max(15, stamp(end) - stamp(start))))
   let slot = $state(untrack(() => stamp(start)))
@@ -234,7 +238,7 @@
     // The form refuses off-grid times, so a suggested slot and its length
     // are on the quarter hour - even from an Event that is not.
     const length = Math.ceil(duration / step) * step
-    const last = rangeEnd - length
+    const last = wallEnd - length
     const edge =
       direction > 0
         ? Math.ceil((slot + step) / step) * step
@@ -258,8 +262,8 @@
   }
 
   const resize = (by: number) => {
-    duration = Math.max(15, Math.min(duration + by, rangeEnd - slot))
-    if (duration === rangeEnd - slot) slot = Math.min(slot, rangeEnd - duration)
+    duration = Math.max(15, Math.min(duration + by, wallEnd - slot))
+    if (duration === wallEnd - slot) slot = Math.min(slot, wallEnd - duration)
   }
 
   const unknown = $derived(rows.filter((row) => row.unknown))
@@ -272,6 +276,10 @@
     return text.slice(0, 10) === day ? text.slice(11) : text.slice(5).replace('T', ' ')
   }
   const slotLabel = $derived(`${clockOf(slot)}–${clockOf(slot + duration)}`)
+  // The band shows the first real span the form could use for the slot.
+  const band = $derived(
+    spansOf(slot, duration)[0] ?? [instantOf(wallOf(slot)), instantOf(wallOf(slot)) + duration],
+  )
 
   // Opened from the palette, the finder is the starting field: take the
   // keyboard into it.
@@ -297,7 +305,7 @@
     <div class="timeline">
       <div class="axis" aria-hidden="true">
         {#each days as one (one)}
-          <span style="left:{leftOf(stamp(`${one}T00:00`))}%">{one.slice(5)}</span>
+          <span style="left:{leftOf(instantOf(`${one}T00:00`))}%">{one.slice(5)}</span>
         {/each}
       </div>
       {#each rows as row (row.key)}
@@ -322,7 +330,7 @@
       <div class="slot" aria-hidden="true">
         <span
           class="slot-band"
-          style="--left:{leftOf(slot)}%;--width:{widthOf(slot, slot + duration)}%"
+          style="--left:{leftOf(band[0])}%;--width:{widthOf(band[0], band[1])}%"
         ></span>
       </div>
     </div>

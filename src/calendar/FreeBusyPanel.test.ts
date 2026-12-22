@@ -65,10 +65,10 @@ test('across a real fall-back, a busy block that reads backwards still blocks', 
     }),
   )
   const row = await screen.findByRole('group', { name: /^Ann/ })
-  expect(row.getAttribute('aria-label')).toContain('busy 02:45–03:15')
+  expect(row.getAttribute('aria-label')).toContain('busy 02:45–02:15 (30 min)')
   await fireEvent.click(screen.getByRole('button', { name: 'Next free' }))
-  // The block covers 02:45–03:15 on the wall clock, so the next slot starts
-  // after it, not inside the repeated hour.
+  // The block is over at 01:15Z, after the repeated hour: the next slot
+  // starts past it, not inside the fold.
   const use = screen.getByRole('button', { name: 'Use 03:00–04:00' })
   await fireEvent.click(use)
   expect(taken).toEqual(['2026-10-25T03:00/2026-10-25T04:00'])
