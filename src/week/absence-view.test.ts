@@ -437,7 +437,7 @@ test.each([
   },
 )
 
-test('booked Absences shade their days, suppress untracked time, and open read-only', async () => {
+test('booked Absences shade their days and open read-only', async () => {
   const holiday: AbsenceView = {
     id: 1,
     startDate: '2026-12-14',
@@ -478,9 +478,6 @@ test('booked Absences shade their days, suppress untracked time, and open read-o
   // The sick-day family reads in the danger tone; leave does not.
   expect(halfChip.className).toContain('sick')
   expect(chip.className).not.toContain('sick')
-  // Monday's planned hour is covered by the Absence, so it is not
-  // hatched as untracked even though the lane is drawn there.
-  expect(screen.queryAllByText('not tracked')).toHaveLength(0)
 
   await fireEvent.click(chip)
   const details = await screen.findByRole('dialog', { name: /Absence: Holiday from quota/ })

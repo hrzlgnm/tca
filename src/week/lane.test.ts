@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { expect, test } from 'vitest'
-import type { AbsenceView, OccurrenceView, TimeEntryView } from '../contract'
+import type { TimeEntryView } from '../contract'
 import {
-  clearOfRuns,
   dayTotals,
   duration,
   laneBox,
@@ -13,7 +12,6 @@ import {
   resizeEdge,
   resizeEntry,
   squeezed,
-  untracked,
 } from './lane'
 
 const days = [
@@ -42,36 +40,6 @@ function entry(start: string, end: string, more: Partial<TimeEntryView> = {}): T
     projectId: 10,
     subprojectId: null,
     serviceId: 5,
-    ...more,
-  }
-}
-
-function event(start: string, end: string, more: Partial<OccurrenceView> = {}): OccurrenceView {
-  return {
-    id: { calendarId: 1, uid: `${start}@tca`, recurrenceId: null },
-    title: 'Planned',
-    description: null,
-    // Trackable by default: public, with a Leading Category (ADR 0020).
-    categories: ['Work'],
-    class: 'public',
-    allDay: false,
-    start: { local: start, zoneId: 'UTC', instantUtc: start },
-    end: { local: end, zoneId: 'UTC', instantUtc: end },
-    isSeries: false,
-    isFirst: false,
-    isOverride: false,
-    isInvitation: false,
-    foreignZone: false,
-    readOnly: false,
-    calendarReadOnly: false,
-    calendarDisabled: false,
-    declined: false,
-    pending: false,
-    cancelled: false,
-    unscheduled: false,
-    deliveryFailed: false,
-    changed: false,
-    conflict: false,
     ...more,
   }
 }
@@ -140,92 +108,19 @@ test('an entry across midnight is drawn on both days, at exact times in the Disp
   ])
 })
 
-test('planned time no Time entry covers is not tracked; declined and all-day Events are not planned', () => {
-  const entries = [entry('2026-12-14T09:00:00Z', '2026-12-14T10:00:00Z')]
-  const spans = untracked(
-    [
-      event('2026-12-14T08:00:00Z', '2026-12-14T11:00:00Z'),
-      // Overlapping planned time is counted once.
-      event('2026-12-14T10:30:00Z', '2026-12-14T11:30:00Z'),
-      event('2026-12-14T13:00:00Z', '2026-12-14T14:00:00Z', { declined: true }),
-      {
-        ...event('2026-12-14T00:00:00Z', '2026-12-15T00:00:00Z'),
-        allDay: true,
-        start: '2026-12-14',
-        end: '2026-12-15',
-      },
-    ],
-    entries,
-    days,
-    'UTC',
-  )
-  expect(spans).toEqual([
-    { day: 0, start: 8, end: 9 },
-    { day: 0, start: 10, end: 11.5 },
-  ])
-  expect(
-    dayTotals([event('2026-12-14T08:00:00Z', '2026-12-14T11:00:00Z')], entries, days, 'UTC')[0],
-  ).toEqual({
-    tracked: 60 * 60_000,
-    planned: 3 * 60 * 60_000,
-  })
-})
-
-test('an Absence takes its covered planned time out of untracked and the planned totals (#128)', () => {
-  const absence = (more: Partial<AbsenceView>): AbsenceView => ({
-    id: 1,
-    startDate: '2026-12-14',
-    endDate: '2026-12-15',
-    absenceType: 1,
-    status: 'approved',
-    halfDay: false,
-    ...more,
-  })
-  const events = [
-    event('2026-12-14T08:00:00Z', '2026-12-14T11:00:00Z'),
-    event('2026-12-15T08:00:00Z', '2026-12-15T11:00:00Z'),
-    event('2026-12-16T08:00:00Z', '2026-12-16T11:00:00Z'),
+test('a day’s total counts its own tracked time, overlaps once', () => {
+  const entries = [
+    entry('2026-12-14T09:00:00Z', '2026-12-14T10:00:00Z'),
+    entry('2026-12-14T09:30:00Z', '2026-12-14T10:30:00Z'),
+    // Over midnight: an hour on each day.
+    entry('2026-12-15T23:00:00Z', '2026-12-16T01:00:00Z'),
   ]
-  // A full-day Absence over Mon–Tue: no untracked span, no planned time.
-  expect(untracked(events, [], days, 'UTC', [absence({})])).toEqual([{ day: 2, start: 8, end: 11 }])
-  expect(dayTotals(events, [], days, 'UTC', [absence({})]).slice(0, 3)).toEqual([
-    { tracked: 0, planned: 0 },
-    { tracked: 0, planned: 0 },
-    { tracked: 0, planned: 3 * 60 * 60_000 },
+  expect(dayTotals(entries, days, 'UTC').slice(0, 4)).toEqual([
+    1.5 * 3_600_000,
+    3_600_000,
+    3_600_000,
+    0,
   ])
-  // A half day covers only the morning: the afternoon stays planned.
-  const half = absence({ startDate: '2026-12-14', endDate: '2026-12-14', halfDay: true })
-  const afternoon = [event('2026-12-14T10:00:00Z', '2026-12-14T15:00:00Z')]
-  expect(untracked(afternoon, [], days, 'UTC', [half])).toEqual([{ day: 0, start: 12, end: 15 }])
-  // A declined request is no Absence: it covers nothing.
-  expect(untracked(events, [], days, 'UTC', [absence({ status: 'declined' })])).toHaveLength(3)
-  // Home office is a working day: it covers no planned time.
-  expect(untracked(events, [], days, 'UTC', [absence({ absenceType: 8 })])).toHaveLength(3)
-  expect(dayTotals(events, [], days, 'UTC', [absence({ absenceType: 8 })])[0].planned).toBe(
-    3 * 60 * 60_000,
-  )
-})
-
-test('a half day ends at wall noon, not half the elapsed day, across a DST change (#128)', () => {
-  // October 25th, 2026 in Berlin is 25 hours long: half of it is 12:30.
-  const fallBack = ['2026-10-25']
-  const half: AbsenceView = {
-    id: 1,
-    startDate: '2026-10-25',
-    endDate: '2026-10-25',
-    absenceType: 1,
-    status: 'approved',
-    halfDay: true,
-  }
-  // 12:15–13:00 wall time on that day is the afternoon: still planned.
-  const spans = untracked(
-    [event('2026-10-25T11:15:00Z', '2026-10-25T12:00:00Z')],
-    [],
-    fallBack,
-    'Europe/Berlin',
-    [half],
-  )
-  expect(spans).toEqual([{ day: 0, start: 12.25, end: 13 }])
 })
 
 test('durations read in hours and minutes', () => {
@@ -241,22 +136,6 @@ test('the lane takes the right 36% of a day, and its Events squeeze into the res
   expect(squeezed(column)).toEqual({ day: days[0], left: 10, width: 20 * 0.64 })
   // The Time entries view's lane is the whole column (#134).
   expect(laneBox(column, 1)).toEqual({ left: 10, width: 20 })
-})
-
-test('not tracked starts below a short run drawn taller than it is, never under it', () => {
-  const entries = [entry('2026-12-18T10:00:00Z', '2026-12-18T10:05:00Z')]
-  const events = [event('2026-12-18T10:00:00Z', '2026-12-18T11:00:00Z')]
-  const runs = placeRuns(entries, days, 'UTC')
-  const spans = untracked(events, entries, days, 'UTC')
-  expect(spans).toEqual([{ day: 4, start: 10 + 5 / 60, end: 11 }])
-  // The run is drawn 15 minutes tall, so the hatch starts at 10:15.
-  expect(clearOfRuns(spans, runs, 0.25)).toEqual([{ day: 4, start: 10.25, end: 11 }])
-  // A span the drawn run covers entirely is gone.
-  expect(clearOfRuns([{ day: 4, start: 10.05, end: 10.2 }], runs, 0.25)).toEqual([])
-  // Another day's run doesn't touch it.
-  expect(clearOfRuns([{ day: 3, start: 10.05, end: 11 }], runs, 0.25)).toEqual([
-    { day: 3, start: 10.05, end: 11 },
-  ])
 })
 
 test('across the hour a fall-back repeats, a run is drawn its real length and labelled with its real end', () => {
@@ -279,15 +158,6 @@ test('across the hour a fall-back repeats, a run is drawn its real length and la
     'Europe/Berlin',
   )
   expect(merged).toMatchObject({ start: 2.5, end: 3.25, endLabel: 2.25 })
-
-  // Planned time no entry covers is drawn its real length too.
-  const spans = untracked(
-    [event('2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')],
-    [],
-    fallBack,
-    'Europe/Berlin',
-  )
-  expect(spans).toEqual([{ day: 0, start: 2.5, end: 3.25 }])
 })
 
 test('a move keeps the entry length and may land on another day (#508)', () => {

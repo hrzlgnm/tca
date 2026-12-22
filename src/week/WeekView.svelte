@@ -85,7 +85,6 @@
   import { readOnlyReason as whyReadOnly } from './explain'
   import {
     LANE_SHARE,
-    clearOfRuns,
     dayTotals,
     duration,
     laneBox,
@@ -94,7 +93,6 @@
     resizeEdge,
     resizeEntry,
     squeezed,
-    untracked,
     type LaneRun,
     type ResizeEdge,
   } from './lane'
@@ -1047,44 +1045,9 @@
       ? blockedSpans(absences, visibleDays).filter((span) => laneDays.has(span.day))
       : [],
   )
-  // The Time tracking view derives nothing from Occurrences: its lane and
-  // totals are booked time only (#568). The combined view still shows
-  // planned time, until ADR 0024 takes it out there too.
-  const notTracked = $derived(
-    view === 'combined'
-      ? clearOfRuns(
-          untracked(shown, advisoryEntries, visibleDays, zone, absences).filter((span) =>
-            laneDays.has(span.day),
-          ),
-          runs,
-          MIN_CARD_HOURS,
-        )
-      : [],
-  )
-  const totals = $derived(
-    view === 'entries' || runs.length
-      ? dayTotals(view === 'combined' ? shown : [], shownTimeEntries, visibleDays, zone, absences)
-      : [],
-  )
+  const totals = $derived(laneDays.size ? dayTotals(shownTimeEntries, visibleDays, zone) : [])
   const eventColumn = (day: number) =>
     view === 'combined' && laneDays.has(day) ? squeezed(cols[day]) : cols[day]
-  // One Tab order through the lane (#134): each day's runs and bookable
-  // "not tracked" spans together, by day and time.
-  type LaneItem =
-    | { kind: 'run'; day: number; start: number; run: LaneRun }
-    | { kind: 'span'; day: number; start: number; span: (typeof notTracked)[number]; i: number }
-  const laneItems = $derived<LaneItem[]>(
-    [
-      ...runs.map((run): LaneItem => ({ kind: 'run', day: run.day, start: run.start, run })),
-      ...notTracked.map((span, i): LaneItem => ({
-        kind: 'span',
-        day: span.day,
-        start: span.start,
-        span,
-        i,
-      })),
-    ].sort((a, b) => a.day - b.day || a.start - b.start),
-  )
   // The all-day row draws the core's Occurrences and a ghost preview alike
   // (#241 review): a preview stands in until the core answers. Absences
   // live here too (#128): they cover calendar dates, so they share the
@@ -1584,9 +1547,8 @@
     !isGhost(occurrence) &&
     !absenceBlocks(occurrence)
 
-  /** Opens the booking dialog, at the "not tracked" span it was opened from
-   * (`anchor`, #134) or else at the Event's card. */
-  async function track(occurrence: OccurrenceView, anchor?: Element) {
+  /** Opens the booking dialog at the Event's card. */
+  async function track(occurrence: OccurrenceView) {
     if (!offersTracking(occurrence)) return
     select(occurrence)
     closePopover()
@@ -1597,7 +1559,7 @@
     }
     tracking = {
       target: { kind: 'event', occurrence },
-      anchor: anchor ?? cardElement(occurrence),
+      anchor: cardElement(occurrence),
     }
   }
 
@@ -1771,17 +1733,6 @@
   function pendingFailed(failed: PendingFailure) {
     entryWrites.failed(failed)
     void resync()
-  }
-
-  /** The Occurrence under a "not tracked" span: clicking it books it. */
-  function spanOccurrence(span: { day: number; start: number; end: number }) {
-    return cards.find(
-      (card) =>
-        card.day === span.day &&
-        card.start < span.end &&
-        card.end > span.start &&
-        offersTracking(card.occurrence),
-    )?.occurrence
   }
 
   // The popover: an existing Occurrence's, or a new Event's.
@@ -2549,9 +2500,6 @@
     // A day before the edit lock takes no new Time entry (#331): its lane
     // surface carries the not-allowed cursor too.
     if ((event.target as Element).closest('.edit-lock')) return
-    // A bookable span is a button of its own: its click tracks the Event,
-    // never an empty-lane booking (#134 review).
-    if ((event.target as Element).closest('button.untracked:not(:disabled)')) return
     const card = (event.target as Element).closest<HTMLElement>('[data-key]')
     // A lane entry's press owns the gesture before the card logic below
     // dismisses data-key elements that are not Occurrences (#126).
@@ -3644,11 +3592,9 @@
       if (event.key === 'Escape' && !importBusy) closeImport()
       return
     }
-    // A focused run or bookable "not tracked" span keeps a button's own
-    // keys; Escape leaves the lane (#134).
-    const onRun = (event.target as Element | null)?.closest?.<HTMLElement>(
-      'button.run, button.untracked',
-    )
+    // A focused run keeps a button's own keys; Escape leaves the lane
+    // (#134).
+    const onRun = (event.target as Element | null)?.closest?.<HTMLElement>('button.run')
     if (onRun && ['Enter', ' ', 'Tab'].includes(event.key)) return
     if (onRun && event.key === 'Escape') {
       onRun.blur()
@@ -3742,19 +3688,6 @@
         picking = false
         monthButton?.focus()
       } else select(null)
-      return
-    }
-    // `c` on a focused bookable span books its Occurrence (#134).
-    const onSpan = (event.target as Element | null)?.closest?.<HTMLElement>(
-      'button.untracked[data-untracked]',
-    )
-    if (onSpan && event.key === 'c' && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      const span = notTracked[Number(onSpan.dataset.untracked)]
-      const under = span && spanOccurrence(span)
-      if (under) {
-        event.preventDefault()
-        void track(under, onSpan)
-      }
       return
     }
     if (event.key === 'Tab' && !picking) {
@@ -4136,19 +4069,9 @@
             {date(column.day, { weekday: column.day === today ? 'long' : 'short' })}
           </span>
           {#if laneDays.has(i)}
-            {const total = $derived(totals[i])}
-            {#if view === 'entries'}
-              <span class="tracked" title="Tracked {duration(total.tracked)}">
-                <span class="sronly">Tracked</span> <b>{duration(total.tracked)}</b>
-              </span>
-            {:else}
-              <span
-                class="tracked"
-                title="Tracked {duration(total.tracked)}, planned {duration(total.planned)}"
-              >
-                <b>{duration(total.tracked)}</b> / {duration(total.planned)}
-              </span>
-            {/if}
+            <span class="tracked" title="Tracked {duration(totals[i])}">
+              <span class="sronly">Tracked</span> <b>{duration(totals[i])}</b>
+            </span>
           {/if}
           {#if absenceBookable}
             {const lock = $derived(lockFor(column.day))}
@@ -4295,7 +4218,7 @@
           ></div>
         {/each}
         <!-- A non-working Absence's days (#128): the lane's not-allowed
-             surface, above the hatching but below the Time entries. -->
+             surface, below the Time entries. -->
         {#each blocked as span (span.absence.id + '/block/' + span.day)}
           {const box = $derived(laneBox(cols[span.day], laneShare))}
           <div
@@ -4392,124 +4315,98 @@
             </div>
           {/if}
         {/key}
-        {#each laneItems as item (item.kind === 'run' ? `run/${item.run.day}/${item.run.ids[0]}` : `span/${item.i}`)}
-          {#if item.kind === 'span'}
-            {const span = $derived(item.span)}
-            {const box = $derived(laneBox(cols[span.day], laneShare))}
-            {const under = $derived(spanOccurrence(span))}
-            {const lock = $derived(lockFor(visibleDays[span.day]))}
-            <button
-              type="button"
-              class={['untracked', { bookable: !!under && !lock }]}
-              data-untracked={item.i}
-              title={lock
-                ? `Locked by the edit lock (${lock}): Time tracking is read-only before this day`
-                : under
-                  ? `Track “${under.title}” in Clockodo`
-                  : 'Planned, not tracked'}
-              disabled={!under || !!lock}
-              onclick={(event) => under && track(under, event.currentTarget)}
-              style="top:{span.start * HOUR}px; height:{(span.end - span.start) *
-                HOUR}px; left:{box.left}%; width:{box.width}%"
-            >
-              {#if span.end - span.start >= 0.5}<span>not tracked</span>{/if}
-            </button>
-          {:else}
-            {const run = $derived(item.run)}
-            {const box = $derived(laneBox(cols[run.day], laneShare))}
-            {const label = $derived([run.customer, run.project].filter(Boolean).join(' · '))}
-            {const height = $derived(run.end - run.start)}
-            {const customerColor = $derived(timeCustomerColorHex(run.colorCode))}
-            <div
-              class={['lane', { stale: tracker?.needsLogin, colored: !!customerColor }]}
-              style:--customer-color={customerColor}
-              style="top:{run.start * HOUR + 1}px; height:{Math.max(height, MIN_CARD_HOURS) * HOUR -
-                2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
-            >
-              {#each run.parts as part, pi (part.id)}
-                {const partHeight = $derived(part.end - part.start)}
-                {const nextPart = $derived(run.parts[pi + 1])}
-                {const targetHeight = $derived(
-                  nextPart
-                    ? Math.min(
-                        Math.max(partHeight, MIN_CARD_HOURS),
-                        Math.max(nextPart.start - part.start, partHeight),
-                      )
-                    : Math.max(partHeight, MIN_CARD_HOURS),
-                )}
-                {const heading = $derived(part.text || label)}
-                {const projected = $derived(projectedIds.has(part.id))}
-                {const entry = $derived(entryById(part.id))}
-                {const lock = $derived(entry && !projected ? entryLock(entry) : null)}
-                <button
-                  class={[
-                    'run part',
-                    {
-                      unbillable: !run.billable,
-                      short: partHeight < 0.5,
-                      projected,
-                      locked: !!lock,
-                    },
-                  ]}
-                  data-key="{LANE_PREFIX}{part.id}"
-                  aria-busy={projected}
-                  disabled={projected}
-                  onfocus={() => {
-                    focusedId = entry?.id ?? null
-                    focusedDay = visibleDays[run.day] ?? null
-                  }}
-                  onblur={() => {
-                    focusedId = null
-                    focusedDay = null
-                  }}
-                  style="top:{(part.start - run.start) * HOUR}px; height:{targetHeight * HOUR -
-                    (nextPart ? 0 : 2)}px"
-                  aria-label="{[part.text, label, run.service]
-                    .filter(Boolean)
-                    .join(', ')}, {clockText(part.startLabel)}–{clockText(part.endLabel)}{lock
-                    ? `, locked by the edit lock (editable from ${lock})`
-                    : ''}{entry && !lock && !projected && !entryReason(entry)
-                    ? ', Alt+arrows move, Alt+Shift+↑/↓ resize'
-                    : ''}"
-                  title={projected
-                    ? 'Booking in Clockodo…'
-                    : tracker?.needsLogin
-                      ? 'Clockodo needs login: Time tracking may be out of date'
-                      : lock
-                        ? `Locked by the edit lock (${lock}): this entry cannot be changed in tca`
-                        : label}
-                  onclick={(event) => {
-                    if (suppressLaneClick) {
-                      suppressLaneClick = false
-                      return
-                    }
-                    // A click selects the entry: WebKit does not focus a
-                    // button on click, and the keyboard gestures need it.
-                    event.currentTarget.focus()
-                    if (entry) openEntry(entry, 'update', event.currentTarget)
-                  }}
-                >
-                  <span class="t">
-                    {#if lock}<span class="lock" role="img" aria-label="Locked by the edit lock">
-                        <Icon path={mdiLock} />
-                      </span>{/if}{heading}
+        {#each runs as run (`${run.day}/${run.ids[0]}`)}
+          {const box = $derived(laneBox(cols[run.day], laneShare))}
+          {const label = $derived([run.customer, run.project].filter(Boolean).join(' · '))}
+          {const height = $derived(run.end - run.start)}
+          {const customerColor = $derived(timeCustomerColorHex(run.colorCode))}
+          <div
+            class={['lane', { stale: tracker?.needsLogin, colored: !!customerColor }]}
+            style:--customer-color={customerColor}
+            style="top:{run.start * HOUR + 1}px; height:{Math.max(height, MIN_CARD_HOURS) * HOUR -
+              2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
+          >
+            {#each run.parts as part, pi (part.id)}
+              {const partHeight = $derived(part.end - part.start)}
+              {const nextPart = $derived(run.parts[pi + 1])}
+              {const targetHeight = $derived(
+                nextPart
+                  ? Math.min(
+                      Math.max(partHeight, MIN_CARD_HOURS),
+                      Math.max(nextPart.start - part.start, partHeight),
+                    )
+                  : Math.max(partHeight, MIN_CARD_HOURS),
+              )}
+              {const heading = $derived(part.text || label)}
+              {const projected = $derived(projectedIds.has(part.id))}
+              {const entry = $derived(entryById(part.id))}
+              {const lock = $derived(entry && !projected ? entryLock(entry) : null)}
+              <button
+                class={[
+                  'run part',
+                  {
+                    unbillable: !run.billable,
+                    short: partHeight < 0.5,
+                    projected,
+                    locked: !!lock,
+                  },
+                ]}
+                data-key="{LANE_PREFIX}{part.id}"
+                aria-busy={projected}
+                disabled={projected}
+                onfocus={() => {
+                  focusedId = entry?.id ?? null
+                  focusedDay = visibleDays[run.day] ?? null
+                }}
+                onblur={() => {
+                  focusedId = null
+                  focusedDay = null
+                }}
+                style="top:{(part.start - run.start) * HOUR}px; height:{targetHeight * HOUR -
+                  (nextPart ? 0 : 2)}px"
+                aria-label="{[part.text, label, run.service]
+                  .filter(Boolean)
+                  .join(', ')}, {clockText(part.startLabel)}–{clockText(part.endLabel)}{lock
+                  ? `, locked by the edit lock (editable from ${lock})`
+                  : ''}{entry && !lock && !projected && !entryReason(entry)
+                  ? ', Alt+arrows move, Alt+Shift+↑/↓ resize'
+                  : ''}"
+                title={projected
+                  ? 'Booking in Clockodo…'
+                  : tracker?.needsLogin
+                    ? 'Clockodo needs login: Time tracking may be out of date'
+                    : lock
+                      ? `Locked by the edit lock (${lock}): this entry cannot be changed in tca`
+                      : label}
+                onclick={(event) => {
+                  if (suppressLaneClick) {
+                    suppressLaneClick = false
+                    return
+                  }
+                  // A click selects the entry: WebKit does not focus a
+                  // button on click, and the keyboard gestures need it.
+                  event.currentTarget.focus()
+                  if (entry) openEntry(entry, 'update', event.currentTarget)
+                }}
+              >
+                <span class="t">
+                  {#if lock}<span class="lock" role="img" aria-label="Locked by the edit lock">
+                      <Icon path={mdiLock} />
+                    </span>{/if}{heading}
+                </span>
+                {#if partHeight >= 0.5}
+                  <span class="m">
+                    {clockText(part.startLabel)} · {duration(part.to - part.from)}{#if run.billable}
+                      <Billable />{/if}
                   </span>
-                  {#if partHeight >= 0.5}
-                    <span class="m">
-                      {clockText(part.startLabel)} · {duration(
-                        part.to - part.from,
-                      )}{#if run.billable}
-                        <Billable />{/if}
-                    </span>
-                  {/if}
-                  {#if entry && !lock && !projected && !entryReason(entry)}
-                    <span class="grip start" aria-hidden="true"></span>
-                    <span class="grip end" aria-hidden="true"></span>
-                  {/if}
-                </button>
-              {/each}
-            </div>
-          {/if}
+                {/if}
+                {#if entry && !lock && !projected && !entryReason(entry)}
+                  <span class="grip start" aria-hidden="true"></span>
+                  <span class="grip end" aria-hidden="true"></span>
+                {/if}
+              </button>
+            {/each}
+          </div>
         {/each}
         {#each lockedLane as { day, lock } (day)}
           {const box = $derived(laneBox(cols[day], laneShare))}
@@ -5683,29 +5580,6 @@
     font-variant-numeric: tabular-nums;
     max-width: 100%;
   }
-  .untracked {
-    box-sizing: border-box;
-    position: absolute;
-    z-index: 1;
-    margin: 0;
-    border: 0;
-    text-align: left;
-    font-family: inherit;
-    border-radius: 4px;
-    background: repeating-linear-gradient(
-      135deg,
-      color-mix(in srgb, #d97706 22%, transparent) 0 4px,
-      transparent 4px 8px
-    );
-    color: var(--warn);
-    font-size: 0.68em;
-    padding: 2px 5px;
-    pointer-events: none;
-  }
-  .untracked.bookable {
-    pointer-events: auto;
-    cursor: pointer;
-  }
   /* Booking an Absence from a day's header (#128): a compact airplane that
    * fits a narrow column, its aria-label naming the day. */
   .book-absence {
@@ -5763,8 +5637,7 @@
     );
   }
   /* A day before the edit lock (#331): the lane's not-allowed surface for
-   * new Time entries. Above the hatching and the bookable spans, under the
-   * Time entries, whose parts stay clickable for their details. */
+   * new Time entries. Under the Time entries, whose parts stay clickable for their details. */
   .edit-lock {
     position: absolute;
     inset-block: 0;
