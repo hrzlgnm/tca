@@ -7788,6 +7788,7 @@ fn an_attendees_name_cannot_carry_control_characters() {
 #[test]
 fn inviting_to_one_occurrence_keeps_one_organizer_for_the_series() {
     let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
     let event = |start: &str, more: &str| {
         format!(
             "BEGIN:VEVENT\r\nUID:mixed@tca\r\nDTSTAMP:20261201T000000Z\r\n\
