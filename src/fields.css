@@ -28,6 +28,25 @@
   font: inherit;
 }
 
+/* A field the app has disabled (a locked fieldset) looks as unavailable as a
+   disabled button: the same softened look, never bare but editable. */
+:where(
+  input[type='text'],
+  input[type='number'],
+  input[type='url'],
+  input[type='email'],
+  input[type='password'],
+  input[type='date'],
+  input[type='time'],
+  input[type='search'],
+  input[type='file'],
+  input:not([type]),
+  textarea
+):disabled {
+  opacity: 0.75;
+  cursor: not-allowed;
+}
+
 /* A solid accent ring, meeting ADR 0014's 3:1 against the surface. */
 :where(
   input[type='text'],
