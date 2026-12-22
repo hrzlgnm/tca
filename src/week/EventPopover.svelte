@@ -74,7 +74,15 @@
   import Icon from '../Icon.svelte'
   import { CLASS_LABEL, CLASS_ICON, EVENT_CLASSES } from './event-class'
   import { spellcheck } from '../spell/spellcheck'
-  import type { ApiError, ErrorField } from '../contract'
+  import type { ApiError, AttendeeInput, ErrorField } from '../contract'
+  import {
+    DELIVERY_LABEL,
+    PARTSTAT_LABEL,
+    inputsOf,
+    parseAttendee,
+    sameAddress,
+    sameAttendees,
+  } from './attendees'
 
   let {
     anchor,
@@ -87,12 +95,14 @@
     categoryColors = new Map(),
     saveError = null,
     deletable,
+    focusOn = 'title',
     onsave,
     ondelete,
     onclose,
     ontrack,
     onreply,
     onretry,
+    onresend,
   }: {
     anchor: Element | null
     /** `null` for an Event not created yet. */
@@ -107,6 +117,8 @@
     categoryColors?: Map<string, string>
     /** The core's refusal of the last save, shown in this popover. */
     saveError?: ApiError | null
+    /** The field to start in: the title, or the attendees. */
+    focusOn?: 'title' | 'attendees'
     /** Whether the Occurrence may be deleted: its owner knows the Calendar. */
     deletable: boolean
     onsave: (saved: Saved) => void
@@ -118,6 +130,8 @@
     onreply?: (partstat: Partstat, scope: Scope) => void
     /** Re-sends a failed Reply. */
     onretry?: () => void
+    /** Sends an attendee's failed Invitation again. */
+    onresend?: (address: string) => void
   } = $props()
 
   const time = (wall: WallTime) => wall.slice(11, 16)
@@ -143,6 +157,67 @@
   let categoryActive = $state(-1)
   const categoryListId = 'category-suggestions'
   const categoryOptionId = (index: number) => `${categoryListId}-${index}`
+  // The attendees the edit leaves, seeded from the detail until the user
+  // changes them, and the list it started from: a sync may bring in others
+  // meanwhile, whom the edit must leave alone.
+  let attendeesBefore = $state<AttendeeInput[]>([])
+  let attendees = $state<AttendeeInput[]>([])
+  let attendeesTouched = $state(false)
+  let attendeeInput = $state('')
+  let attendeeInputElement = $state<HTMLInputElement | null>(null)
+  $effect.pre(() => {
+    const invited = detail?.attendees
+    untrack(() => {
+      if (invited && !attendeesTouched) attendees = attendeesBefore = inputsOf(invited)
+    })
+  })
+  /** The user may invite people: to their own Event, or to one nobody
+   * organizes yet. */
+  const canInvite = $derived(
+    occurrence === null || (!!detail && (!detail.organizer || detail.organizer.isMe)),
+  )
+  const attendeeState = (address: string) =>
+    detail?.attendees.find((attendee) => sameAddress(attendee.email, address)) ?? null
+  /** Adds what is typed; says so and keeps the text when it is no address. */
+  function commitAttendee(): boolean {
+    if (!attendeeInput.trim()) return true
+    const typed = parseAttendee(attendeeInput)
+    if (!typed) {
+      refuse(`“${attendeeInput.trim()}” is not an email address`, 'attendees')
+      return false
+    }
+    if (!attendees.some(({ address }) => sameAddress(address, typed.address))) {
+      attendees = [...attendees, typed]
+      attendeesTouched = true
+    }
+    attendeeInput = ''
+    return true
+  }
+  function removeAttendee(address: string) {
+    attendees = attendees.filter((one) => !sameAddress(one.address, address))
+    attendeesTouched = true
+    // The removed chip's button is gone: keep the focus in the field.
+    attendeeInputElement?.focus()
+  }
+  /** Enter and comma add the typed attendee, Backspace on an empty input
+   * removes the last one, as in the Category field. */
+  function onAttendeeKey(event: KeyboardEvent) {
+    if (event.isComposing || event.keyCode === 229) {
+      if (event.key === 'Enter') event.preventDefault()
+      event.stopPropagation()
+    } else if (
+      (event.key === 'Enter' && attendeeInput.trim()) ||
+      // A comma ends an address; before one it may belong to a name.
+      (event.key === ',' && (!attendeeInput.trim() || parseAttendee(attendeeInput)))
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      commitAttendee()
+    } else if (event.key === 'Backspace' && attendeeInput === '' && attendees.length) {
+      event.preventDefault()
+      removeAttendee(attendees[attendees.length - 1].address)
+    }
+  }
   let eventClass = $state<EventClass>('public')
   let day = $state('')
   let endDay = $state('')
@@ -453,11 +528,11 @@
   })
   let error = $state<string | null>(null)
   /** Which repeat control the shown refusal is about, when it names one. */
-  let errorField = $state<ErrorField | null>(null)
+  let errorField = $state<ErrorField | 'attendees' | null>(null)
   const errorId = 'popover-error'
   /** Shows a refusal, and marks the control it is about: the field is set
    * where the refusal is made, never read back out of its prose. */
-  function refuse(message: string | null, field: ErrorField | null = null) {
+  function refuse(message: string | null, field: typeof errorField = null) {
     error = message
     errorField = field
   }
@@ -539,7 +614,17 @@
   const accountId = $derived(
     calendars.find((calendar) => calendar.id === occurrence?.id.calendarId)?.accountId,
   )
-  const moveChoices = $derived(choices.filter((calendar) => calendar.accountId === accountId))
+  /** Moving a Meeting would cancel it for its attendees, so it stays. */
+  const staysPut = $derived(!isNew && (attendees.length > 0 || !!detail?.attendees.length))
+  // A Calendar chosen before the Event had attendees is no choice any more.
+  $effect.pre(() => {
+    if (staysPut && occurrence) calendarId = occurrence.id.calendarId
+  })
+  const moveChoices = $derived(
+    choices.filter((calendar) =>
+      staysPut ? calendar.id === occurrence?.id.calendarId : calendar.accountId === accountId,
+    ),
+  )
   // A chosen Calendar that turns read-only (or goes) while the form is
   // open gives way to the first one still writable.
   $effect.pre(() => {
@@ -836,6 +921,9 @@
     ) {
       changed.categories = categories
     }
+    if (canInvite && !sameAttendees(attendees, attendeesBefore)) {
+      changed.attendees = { before: attendeesBefore, after: attendees }
+    }
     if (isNew ? eventClass !== 'public' : eventClass !== draft.class) changed.class = eventClass
     if (!allDay && (isNew || timesTouched || switchingKind)) {
       changed.start = endpoint(
@@ -939,6 +1027,7 @@
   function save() {
     // A typed but uncommitted Category is part of the edit, not lost.
     commitCategory()
+    if (!commitAttendee()) return
     // A stale Calendar choice (its Calendar went away or became
     // read-only while the popover was open) must not leave as a Move:
     // keep the draft open and say so.
@@ -948,7 +1037,11 @@
       calendarId !== occurrence.id.calendarId &&
       !moveChoices.some((calendar) => calendar.id === calendarId)
     ) {
-      refuse('That Calendar is not available to move to')
+      refuse(
+        staysPut
+          ? "An Event with attendees can't move to another Calendar"
+          : 'That Calendar is not available to move to',
+      )
       return
     }
     const saved = fields()
@@ -1002,9 +1095,16 @@
     target instanceof HTMLSelectElement ||
     target instanceof HTMLTextAreaElement
   const focus = (element: HTMLElement) => element.focus()
+  // Without an attendee field, known once the details are here, the title
+  // takes the focus.
+  const titleFirst = $derived(focusOn === 'title' || (!!detail && !canInvite))
   const focusTitle = (input: HTMLInputElement) => {
+    if (!titleFirst) return
     input.focus()
     input.select()
+  }
+  const focusAttendee = (input: HTMLInputElement) => {
+    if (focusOn === 'attendees') input.focus()
   }
   const calendarName = $derived(
     detail?.calendarName ?? calendars.find((calendar) => calendar.id === calendarId)?.name ?? '',
@@ -1019,14 +1119,6 @@
   const allDayDates = $derived(
     endDay && endDay > day ? `${dayText(day)} – ${dayText(endDay)}` : dayText(day || draft.start),
   )
-  const PARTSTAT: Record<string, string> = {
-    accepted: 'accepted',
-    declined: 'declined',
-    tentative: 'maybe',
-    needsAction: 'no answer yet',
-    delegated: 'delegated',
-    unknown: '',
-  }
 </script>
 
 {#snippet trackButton(run: () => void)}
@@ -1116,7 +1208,7 @@
           {#each detail.attendees as attendee (attendee.email)}
             <li>
               {attendee.name ?? attendee.email}{attendee.isMe ? ' (you)' : ''}
-              <span class="muted">{PARTSTAT[attendee.partstat]}</span>
+              <span class="answer">{PARTSTAT_LABEL[attendee.partstat]}</span>
             </li>
           {/each}
         </ul>
@@ -1491,6 +1583,64 @@
           </ul>
         {/if}
       </div>
+      {#if canInvite}
+        <div class="category-field">
+          {#if attendees.length}
+            <ul class="catlist" aria-label="Attendees">
+              {#each attendees as attendee (attendee.address)}
+                {const state = $derived(attendeeState(attendee.address))}
+                <li class="chip">
+                  {attendee.name ? `${attendee.name} <${attendee.address}>` : attendee.address}
+                  {#if state}
+                    <span class="answer">
+                      {[
+                        PARTSTAT_LABEL[state.partstat],
+                        state.delivery && DELIVERY_LABEL[state.delivery],
+                      ]
+                        .filter(Boolean)
+                        .join(', ')}
+                    </span>
+                  {/if}
+                  {#if state?.delivery === 'failed' && onresend}
+                    <button
+                      type="button"
+                      class="pill"
+                      aria-label="Retry the Invitation to {attendee.address}"
+                      onclick={() => {
+                        onresend(state.email)
+                        // The button goes with the failure: keep the focus.
+                        attendeeInputElement?.focus()
+                      }}
+                    >
+                      Retry
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    class="remove"
+                    aria-label="Remove attendee {attendee.address}"
+                    onclick={() => removeAttendee(attendee.address)}
+                  >
+                    ×
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          <input
+            aria-label="Add attendee"
+            aria-invalid={repeatError === 'attendees'}
+            aria-describedby={repeatError === 'attendees' ? errorId : undefined}
+            placeholder="Add attendee by email address"
+            autocomplete="off"
+            bind:value={attendeeInput}
+            bind:this={attendeeInputElement}
+            oninput={() => refuse(null)}
+            onkeydown={onAttendeeKey}
+            {@attach focusAttendee}
+          />
+        </div>
+      {/if}
       <div class="class-field">
         <span>Class</span>
         <ListPicker
@@ -1551,6 +1701,11 @@
         }))}
         bind:value={calendarId}
       />
+      {#if staysPut && choices.some((calendar) => calendar.accountId === accountId && calendar.id !== occurrence?.id.calendarId)}
+        <p class="repeat-note">
+          It can't move to another Calendar: its attendees would be told it is cancelled.
+        </p>
+      {/if}
       {#if error || saveError}<p id={errorId} class="error" role="alert">
           {error || saveError?.message}
         </p>{/if}
@@ -1735,6 +1890,9 @@
     border-radius: 999px;
     padding: 2px 7px;
     font-size: 12px;
+  }
+  .answer {
+    color: var(--fg);
   }
   /* Known Categories offered under the input, in the chips' own language;
    * the arrow-highlighted one takes the accent. */

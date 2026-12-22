@@ -536,8 +536,7 @@ impl Sync {
                     // of the canonical copy: a server that echoes it back does
                     // not get it stored (RFC 6638 §7.2).
                     let mut raw = stored.raw;
-                    if resend
-                        && let Ok(mut copy) = parse_fresh(&raw)
+                    if let Ok(mut copy) = parse_fresh(&raw)
                         && copy.strip_schedule_force_send()
                     {
                         raw = copy.to_bytes();
@@ -618,11 +617,42 @@ impl Sync {
                     // stale components.
                     let settled = stored.confirmed
                         || parse_fresh(&raw).is_ok_and(|read_back| {
-                            parse_fresh(&event.to_bytes())
-                                .is_ok_and(|written| written.to_bytes() == read_back.to_bytes())
+                            parse_fresh(&event.to_bytes()).is_ok_and(|written| {
+                                // Its scheduling marks are the server's
+                                // to rewrite, and prove nothing here.
+                                written.bytes_without_delivery()
+                                    == read_back.bytes_without_delivery()
+                            })
                         });
                     if !settled {
                         return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
+                    }
+                    // As for a Reply: without a new delivery attempt on the
+                    // stored copy, the Invitation was not sent again.
+                    if let Some((recurrence_id, resent)) = intent.resent_invitations()
+                        && !parse_fresh(&raw).is_ok_and(|copy| {
+                            // The server may spell the RECURRENCE-ID its own way.
+                            let people = copy.people(&copy.written_recurrence(recurrence_id));
+                            resent.iter().all(|address| {
+                                people
+                                    .attendees
+                                    .iter()
+                                    .find(|one| one.email().eq_ignore_ascii_case(address))
+                                    .is_some_and(|one| {
+                                        resend_delivered(one.schedule_status.as_deref())
+                                    })
+                            })
+                        })
+                    {
+                        // An unconfirmed write's read-back may be the
+                        // pre-write copy: no verdict yet, try later.
+                        if !stored.confirmed {
+                            return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
+                        }
+                        return Ok(Outcome::at(
+                            OutcomeKind::Conflict(pending::INVITATION_NOT_RESENT.into()),
+                            change.revision,
+                        ));
                     }
                     lock(store).remove_change_at_revision(change.id, change.revision)?;
                     return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));

@@ -10,7 +10,8 @@
 use serde_json::{Value, json};
 
 use crate::ical::{
-    Changes, Edit, EditError, EventClass, EventResource, Kind, RecurrenceChange, SplitError,
+    AttendeeChange, Changes, Edit, EditError, EventClass, EventResource, Kind, RecurrenceChange,
+    SplitError,
 };
 
 /// Why an intent could not be replayed over a copy.
@@ -350,6 +351,28 @@ impl Intent {
     /// needs no answer.
     pub fn is_reply(&self) -> bool {
         matches!(self, Self::Edit(Edit::SetPartstat { .. }))
+    }
+
+    /// Whose Invitations this asks the server to send again, and the
+    /// RECURRENCE-ID of the Occurrence they are for (empty for the Series).
+    pub fn resent_invitations(&self) -> Option<(&str, Vec<&str>)> {
+        let (recurrence_id, changes) = match self {
+            Self::Edit(Edit::Update(changes)) => ("", changes),
+            Self::Edit(Edit::Occurrence {
+                recurrence_id,
+                changes,
+            }) => (recurrence_id.as_str(), changes),
+            _ => return None,
+        };
+        let addresses: Vec<_> = changes
+            .attendees
+            .iter()
+            .filter_map(|change| match change {
+                AttendeeChange::Resend { address } => Some(address.as_str()),
+                _ => None,
+            })
+            .collect();
+        (!addresses.is_empty()).then_some((recurrence_id, addresses))
     }
 
     /// The field changes of an edit or a Split.

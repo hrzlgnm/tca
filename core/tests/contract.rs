@@ -7532,6 +7532,32 @@ fn each_attendees_delivery_reads_from_the_resource() {
 }
 
 #[test]
+fn only_a_failed_invitation_is_sent_again() {
+    let mut f = fixture();
+    let hosted = add_meeting(&mut f, "me@example.org", "one@example.org");
+    let href = "/dav/calendars/me/work/hosted.ics";
+    let err =
+        contract::retry_invitation(&mut f.store, &hosted, "one@example.org", "UTC").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+
+    let raw = f.store.server_copy(f.cal, href).unwrap().unwrap().raw;
+    let raw = String::from_utf8(raw).unwrap().replace(
+        "PARTSTAT=ACCEPTED",
+        "SCHEDULE-STATUS=\"5.1\";PARTSTAT=ACCEPTED",
+    );
+    f.store
+        .record_server_copy(f.cal, href, Some("\"2\""), raw.as_bytes())
+        .unwrap();
+    assert_eq!(detail_of(&f, &hosted)["attendees"][0]["delivery"], "failed");
+    contract::retry_invitation(&mut f.store, &hosted, "one@example.org", "UTC").unwrap();
+    // On its way again, and not to be asked for twice.
+    let detail = detail_of(&f, &hosted);
+    assert_eq!(detail["attendees"][0]["delivery"], Value::Null);
+    assert_eq!(detail["occurrence"]["pending"], true);
+    contract::retry_invitation(&mut f.store, &hosted, "one@example.org", "UTC").unwrap_err();
+}
+
+#[test]
 fn an_attendee_edit_leaves_alone_who_the_user_did_not_see() {
     let mut f = fixture();
     // A room without an email address, and someone a sync brought in while
@@ -7683,4 +7709,46 @@ fn a_meeting_stays_in_its_calendar() {
     assert_eq!(f.store.pending_changes().unwrap(), vec![]);
     // Without attendees it moves as before.
     contract::update_event(&mut f.store, &standup, &moved(None), Scope::All, "UTC").unwrap();
+}
+
+#[test]
+fn a_failed_invitation_to_one_occurrence_is_sent_again_for_that_one() {
+    let mut f = fixture();
+    let hosted = add_meeting(&mut f, "me@example.org", "one@example.org");
+    let event = |start: &str, more: &str, status: &str| {
+        format!(
+            "BEGIN:VEVENT\r\nUID:hosted@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:{start}\r\nDURATION:PT30M\r\n{more}\r\nSUMMARY:Hosted\r\n\
+             ORGANIZER:mailto:me@example.org\r\n\
+             ATTENDEE{status}:mailto:one@example.org\r\nEND:VEVENT\r\n"
+        )
+    };
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n{}{}END:VCALENDAR\r\n",
+        event("20261214T100000Z", "RRULE:FREQ=DAILY;COUNT=3", ""),
+        event(
+            "20261215T110000Z",
+            "RECURRENCE-ID:20261215T100000Z",
+            ";SCHEDULE-STATUS=5.1"
+        ),
+    );
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/hosted.ics",
+            Some("\"2\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let one = OccurrenceId {
+        recurrence_id: Some("20261215T100000Z".into()),
+        ..hosted
+    };
+    contract::retry_invitation(&mut f.store, &one, "one@example.org", "UTC").unwrap();
+    let change = f.store.pending_changes().unwrap().remove(0);
+    let intent = tca_core::intent::Intent::from_stored(&change.kind, &change.intent).unwrap();
+    assert_eq!(
+        intent.resent_invitations(),
+        Some(("20261215T100000Z", vec!["one@example.org"]))
+    );
 }

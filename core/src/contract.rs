@@ -23,8 +23,8 @@ use crate::{
     attendees::{self, AttendeeInput, AttendeesEdit, DeliveryState},
     editing,
     ical::{
-        AttendeeRole, CalendarReminder, Changes, Edit, EventClass, EventResource, Recurrence,
-        RecurrenceChange, RecurrenceEnd, RecurrenceProblem, RecurrenceView, When,
+        AttendeeChange, AttendeeRole, CalendarReminder, Changes, Edit, EventClass, EventResource,
+        Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceProblem, RecurrenceView, When,
     },
     import,
     pending::{self, PendingError},
@@ -2617,6 +2617,51 @@ pub fn reply_event(
         })
         .map_err(|err| ApiError::validation(err.to_string()))?;
     pending::queue_reply(store, &target, &uid, &attendee, answer).map_err(pending_error)?;
+    Ok(MutationResult {
+        upserted: views::upserted(store, &context, id, &display),
+        removed: vec![],
+    })
+}
+
+/// Asks the server to send an attendee's Invitation again, after it
+/// reported that the last one failed.
+pub fn retry_invitation(
+    store: &mut Store,
+    id: &OccurrenceId,
+    address: &str,
+    display_zone: &str,
+) -> Result<MutationResult, ApiError> {
+    let display = self::display_zone(display_zone)?;
+    let context = views::Context::of(store)?;
+    let local = editable(store, &context, id, Scope::All, Write::Fields)?;
+    let written = id
+        .recurrence_id
+        .as_deref()
+        .and_then(|identity| local.event.written_recurrence_id(identity))
+        .unwrap_or_default();
+    let people = local.event.people(&written);
+    let failed = people.attendees.iter().any(|party| {
+        party.email().eq_ignore_ascii_case(address)
+            && DeliveryState::of(party.schedule_status.as_deref()) == Some(DeliveryState::Failed)
+    });
+    if !failed {
+        return Err(ApiError::validation(
+            "there is no failed Invitation to send again",
+        ));
+    }
+    let changes = Changes {
+        attendees: vec![AttendeeChange::Resend {
+            address: address.to_owned(),
+        }],
+        ..Changes::default()
+    };
+    // An Override holds its own copy of the Invitation, and its own status.
+    if local.event.has_override(&written) {
+        pending::queue_override(store, &whole(&local), &written, changes)
+    } else {
+        pending::queue_edit(store, &whole(&local), changes)
+    }
+    .map_err(pending_error)?;
     Ok(MutationResult {
         upserted: views::upserted(store, &context, id, &display),
         removed: vec![],
