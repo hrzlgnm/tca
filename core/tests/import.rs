@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 use tca_core::{
-    contract::{self, ErrorKind, RangeQuery},
+    contract::{self, CalendarRangeQuery, ErrorKind},
     store::{AccountId, CalendarId, NewAccount, Store},
 };
 
@@ -38,13 +38,12 @@ fn fixture() -> Fixture {
     }
 }
 
-fn week(cal: CalendarId, zone: &str) -> RangeQuery {
-    RangeQuery {
+fn week(cal: CalendarId, zone: &str) -> CalendarRangeQuery {
+    CalendarRangeQuery {
         from_date: "2026-12-14".into(),
         to_date: "2026-12-20".into(),
         calendar_ids: vec![cal.raw()],
         display_zone: zone.into(),
-        include_time_entries: false,
     }
 }
 
@@ -96,7 +95,8 @@ fn import_ics_queues_a_create_that_shows_at_once() {
             .ends_with(".ics")
     );
     assert_eq!(report["skipped"], json!([]));
-    let range = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
+    let range =
+        json_of(contract::get_calendar_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
     assert!(titles(&range).contains(&"Imported lunch"));
 
     // The same file again: the UID is already live, so it is skipped.
@@ -144,7 +144,7 @@ fn import_ics_keeps_an_all_day_event_all_day_and_its_reminder() {
     assert_eq!(preview["events"][0]["start"], "2026-12-17");
     assert_eq!(preview["events"][0]["end"], "2026-12-18");
     contract::import_ics(&mut f.store, f.cal.raw(), file.as_bytes(), "UTC").unwrap();
-    let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
+    let range = json_of(contract::get_calendar_range(&f.store, &week(f.cal, "UTC")).unwrap());
     let card = range["occurrences"]
         .as_array()
         .unwrap()
@@ -186,7 +186,7 @@ fn import_ics_keeps_a_series_with_its_override() {
     let report =
         json_of(contract::import_ics(&mut f.store, f.cal.raw(), file.as_bytes(), "UTC").unwrap());
     assert_eq!(report["imported"].as_array().unwrap().len(), 1);
-    let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
+    let range = json_of(contract::get_calendar_range(&f.store, &week(f.cal, "UTC")).unwrap());
     let found: Vec<&str> = titles(&range)
         .into_iter()
         .filter(|title| title.starts_with("Imported daily"))

@@ -44,7 +44,7 @@ export const commands = {
 	setCalendarDisabled: (calendarId: number, disabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_calendar_disabled", { calendarId, disabled }, options),
 	setCalendarDisplayName: (calendarId: number, displayName: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_calendar_display_name", { calendarId, displayName }, options),
 	removeCalendar: (calendarId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_calendar", { calendarId }, options),
-	getRange: (query: RangeQuery, options?: InvokeOptions) => __TAURI_INVOKE<RangeView>("get_range", { query }, options),
+	getCalendarRange: (query: CalendarRangeQuery, options?: InvokeOptions) => __TAURI_INVOKE<CalendarRangeView>("get_calendar_range", { query }, options),
 	getOccurrence: (id: OccurrenceId, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<OccurrenceDetail>("get_occurrence", { id, displayZone }, options),
 	createEvent: (event: NewEvent, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("create_event", { event, displayZone }, options),
 	updateEvent: (id: OccurrenceId, fields: EventFields, scope: Scope, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("update_event", { id, fields, scope, displayZone }, options),
@@ -89,6 +89,8 @@ export const commands = {
 	 * `timeEntriesChanged` follows a change, `clockodoChanged` a refused key.
 	 */
 	refreshTimeEntries: (fromDate: string, toDate: string, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("refresh_time_entries", { fromDate, toDate, displayZone }, options),
+	/** The cached Time entries and Absences of a range. */
+	getTimeTrackingRange: (query: TimeTrackingRangeQuery, options?: InvokeOptions) => __TAURI_INVOKE<TimeTrackingRangeView>("get_time_tracking_range", { query }, options),
 	/**
 	 * The customers, projects, subprojects and services to book on, fresh
 	 * from Clockodo.
@@ -435,6 +437,24 @@ export type CalendarChanged = {
 };
 
 export type CalendarChangedEvent = CalendarChanged;
+
+/**
+ *  [`get_calendar_range`]'s question. Dates are in the Display zone; both
+ *  ends are included.
+ */
+export type CalendarRangeQuery = {
+	fromDate: string,
+	toDate: string,
+	/**  The Calendars to show; empty means none. */
+	calendarIds: number[],
+	/**  An IANA zone name, from `Intl`. */
+	displayZone: string,
+};
+
+/**  [`get_calendar_range`]'s answer. */
+export type CalendarRangeView = {
+	occurrences: OccurrenceView[],
+};
 
 /**  A Calendar, as the UI lists it. */
 export type CalendarView = {
@@ -950,32 +970,6 @@ export type Preview = {
 };
 
 /**
- *  [`get_range`]'s question. Dates are in the Display zone; both ends are
- *  included.
- */
-export type RangeQuery = {
-	fromDate: string,
-	toDate: string,
-	/**  The Calendars to show; empty means none. */
-	calendarIds: number[],
-	/**  An IANA zone name, from `Intl`. */
-	displayZone: string,
-	includeTimeEntries: boolean,
-};
-
-/**  [`get_range`]'s answer. */
-export type RangeView = {
-	occurrences: OccurrenceView[],
-	/**  Left out when the lane wasn't asked for. */
-	timeEntries?: TimeEntryView[] | null,
-	/**
-	 *  The connected login's Absences overlapping the range (#128).
-	 *  Left out with the Time entries, when tracking wasn't asked for.
-	 */
-	absences?: AbsenceView[] | null,
-};
-
-/**
  *  A simple repeat rule, as the popover edits it. The core writes it as an
  *  `RRULE`; the UI never spells one itself.
  */
@@ -1245,6 +1239,24 @@ export type TimeTrackerStatus = {
 	needsLogin: boolean,
 	/**  The edit lock's first editable day, when one is known (#126). */
 	editLock?: string | null,
+};
+
+/**
+ *  [`get_time_tracking_range`]'s question. Dates are in the Display zone;
+ *  both ends are included.
+ */
+export type TimeTrackingRangeQuery = {
+	fromDate: string,
+	toDate: string,
+	/**  An IANA zone name, from `Intl`. */
+	displayZone: string,
+};
+
+/**  [`get_time_tracking_range`]'s answer. */
+export type TimeTrackingRangeView = {
+	timeEntries: TimeEntryView[],
+	/**  The connected login's Absences overlapping the range (#128). */
+	absences: AbsenceView[],
 };
 
 /**

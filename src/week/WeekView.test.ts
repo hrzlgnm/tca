@@ -4,7 +4,15 @@
 import { mdiAirplaneTakeoff, mdiEye, mdiEyeOff } from '@mdi/js'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { AbsenceView, OccurrenceView, RangeQuery, RangeView, TimeEntryView } from '../contract'
+import type {
+  AbsenceView,
+  CalendarRangeQuery,
+  CalendarRangeView,
+  OccurrenceView,
+  TimeEntryView,
+  TimeTrackingRangeQuery,
+  TimeTrackingRangeView,
+} from '../contract'
 import {
   aCalendar,
   anOccurrence,
@@ -32,15 +40,24 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId = 1):
 }
 
 /** What a range handler answers: Occurrences, a full range answer, or one still in flight. */
-type RangeAnswer = OccurrenceView[] | RangeView | Promise<RangeView>
+type RangeAnswer = OccurrenceView[] | CalendarRangeView | Promise<CalendarRangeView>
 
-/** Serves the week view's commands; `occurrences` answers each range. */
+const noTracking: TimeTrackingRangeView = { timeEntries: [], absences: [] }
+
 /** The fake serving the current test, closed after it. */
 let core: FakeCore | undefined
 
-/** Serves the week view's commands; `occurrences` answers each range. */
-function serve(occurrences: (query: RangeQuery) => RangeAnswer, more: FakeOverrides = {}) {
-  const queries: RangeQuery[] = []
+/** Serves the week view's commands; `occurrences` answers each Calendar
+ * range and `tracked` each Time tracking one. */
+function serve(
+  occurrences: (query: CalendarRangeQuery) => RangeAnswer,
+  more: FakeOverrides = {},
+  tracked: (
+    query: TimeTrackingRangeQuery,
+  ) => TimeTrackingRangeView | Promise<TimeTrackingRangeView> = () => noTracking,
+) {
+  const queries: CalendarRangeQuery[] = []
+  const trackingQueries: TimeTrackingRangeQuery[] = []
   core = fakeCore({
     ...more,
     list_calendars: (args: Record<string, unknown>) => {
@@ -48,14 +65,19 @@ function serve(occurrences: (query: RangeQuery) => RangeAnswer, more: FakeOverri
       if (handler === undefined) return calendars
       return typeof handler === 'function' ? handler(args) : handler
     },
-    get_range: (args: Record<string, unknown>) => {
-      const query = (args as { query: RangeQuery }).query
+    get_calendar_range: (args: Record<string, unknown>) => {
+      const query = (args as { query: CalendarRangeQuery }).query
       queries.push(query)
       const answer = occurrences(query)
       return Array.isArray(answer) ? { occurrences: answer } : answer
     },
+    get_time_tracking_range: (args: Record<string, unknown>) => {
+      const query = (args as { query: TimeTrackingRangeQuery }).query
+      trackingQueries.push(query)
+      return tracked(query)
+    },
   })
-  return { queries }
+  return { queries, trackingQueries }
 }
 
 beforeEach(() => {
@@ -100,16 +122,14 @@ test('the current week shows the Occurrences of every Calendar', async () => {
       toDate: '2026-12-20',
       calendarIds: [1, 2],
       displayZone: 'UTC',
-      includeTimeEntries: true,
     },
-    // The month preload follows the shown week, with the same Calendars,
-    // zone and Time entries.
+    // The month preload follows the shown week, with the same Calendars and
+    // zone.
     {
       fromDate: '2026-11-30',
       toDate: '2027-01-03',
       calendarIds: [1, 2],
       displayZone: 'UTC',
-      includeTimeEntries: true,
     },
   ])
   expect(screen.getByRole('button', { name: /December.*2026.*W51/ })).toBeTruthy()
@@ -137,7 +157,7 @@ test('a timed card shows its description only when it has one and is tall enough
   expect(screen.getByRole('article', { name: /Plain/ }).textContent).not.toContain('Agenda line')
 })
 
-const weeksAsked = (queries: RangeQuery[]) => queries.map((query) => query.fromDate)
+const weeksAsked = (queries: CalendarRangeQuery[]) => queries.map((query) => query.fromDate)
 
 test('the month preload starts only after the current week has settled', async () => {
   let releaseWeek!: () => void
@@ -159,7 +179,7 @@ test('a login change drops the preload before the tracker is re-read', async () 
   let releaseTracker!: () => void
   const trackerGate = new Promise<void>((resolve) => (releaseTracker = resolve))
   let trackerReads = 0
-  const { queries } = serve(() => [], {
+  const { trackingQueries } = serve(() => [], {
     get_clockodo_status: () => {
       trackerReads++
       // The mount read answers at once; the clockodoChanged one is held.
@@ -168,7 +188,7 @@ test('a login change drops the preload before the tracker is re-read', async () 
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
-  await vi.waitFor(() => expect(queries).toHaveLength(2))
+  await vi.waitFor(() => expect(trackingQueries).toHaveLength(2))
 
   // A switch while the tracker is still being re-read: the old login's
   // preload must already be gone, so the week is read.
@@ -176,7 +196,7 @@ test('a login change drops the preload before the tracker is re-read', async () 
   await fireEvent.keyDown(window, { key: 'l' })
   await screen.findByRole('button', { name: /W52/ })
   await vi.waitFor(() =>
-    expect(queries.some((query) => query.fromDate === '2026-12-21')).toBe(true),
+    expect(trackingQueries.some((query) => query.fromDate === '2026-12-21')).toBe(true),
   )
   releaseTracker()
   await announced
@@ -280,19 +300,18 @@ const absence: AbsenceView = {
 }
 
 test('a cached week still shows its Time entries and Absences', async () => {
-  const { queries } = serve(
-    (query) =>
-      query.fromDate === '2026-11-30'
-        ? { occurrences: [], timeEntries: [entry], absences: [absence] }
-        : [],
+  const { trackingQueries } = serve(
+    () => [],
     {
       get_clockodo_status: () => ada,
       refresh_time_entries: () => null,
     },
+    (query) =>
+      query.fromDate === '2026-11-30' ? { timeEntries: [entry], absences: [absence] } : noTracking,
   )
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
-  await vi.waitFor(() => expect(queries).toHaveLength(2))
+  await vi.waitFor(() => expect(trackingQueries).toHaveLength(2))
 
   await fireEvent.keyDown(window, { key: 'l' })
   expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
@@ -319,12 +338,12 @@ test('a cached week still refreshes its Time entries from the Time tracker', asy
 })
 
 test('an older preload answer does not replace a newer one', async () => {
-  const resolvers: ((view: RangeView) => void)[] = []
+  const resolvers: ((view: CalendarRangeView) => void)[] = []
   serve((query) => {
     if (query.fromDate === '2026-12-14') return [standup()]
     if (query.fromDate === '2026-12-21') return []
     // Both December preloads share one span: hold them, in the order asked.
-    return new Promise<RangeView>((resolve) => resolvers.push(resolve))
+    return new Promise<CalendarRangeView>((resolve) => resolvers.push(resolve))
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
@@ -365,10 +384,12 @@ test('a week read shows a loading status and marks the week busy until it answer
 })
 
 test('an overtaken week read does not clear the loading status of the newest', async () => {
-  const pending: { from: string; resolve: (view: RangeView) => void }[] = []
+  const pending: { from: string; resolve: (view: CalendarRangeView) => void }[] = []
   serve((query) => {
     if (query.fromDate === '2026-11-30') return []
-    return new Promise<RangeView>((resolve) => pending.push({ from: query.fromDate, resolve }))
+    return new Promise<CalendarRangeView>((resolve) =>
+      pending.push({ from: query.fromDate, resolve }),
+    )
   })
   render(WeekView, { zone: 'UTC' })
   await vi.waitFor(() => expect(pending).toHaveLength(1))
@@ -390,28 +411,34 @@ test('an overtaken week read does not clear the loading status of the newest', a
 })
 
 test('a read settling during a login change leaves the indicator to the replacement', async () => {
-  let releaseWeek!: (view: RangeView) => void
-  const weekGate = new Promise<RangeView>((resolve) => (releaseWeek = resolve))
+  let releaseWeek!: (view: TimeTrackingRangeView) => void
+  const weekGate = new Promise<TimeTrackingRangeView>((resolve) => (releaseWeek = resolve))
   let releaseTracker!: () => void
   const trackerGate = new Promise<void>((resolve) => (releaseTracker = resolve))
-  let trackerReads = 0
-  serve((query) => (query.fromDate === '2026-12-14' ? weekGate : []), {
-    get_clockodo_status: () => {
-      trackerReads++
-      // The mount read answers at once; the clockodoChanged one is held.
-      return trackerReads === 1 ? null : trackerGate.then(() => null)
+  let held = false
+  let heldReads = 0
+  serve(
+    () => [],
+    {
+      // The mount reads answer at once; the clockodoChanged one is held.
+      get_clockodo_status: () => {
+        if (!held) return ada
+        heldReads++
+        return trackerGate.then(() => ada)
+      },
     },
-  })
+    (query) => (query.fromDate === '2026-12-14' ? weekGate : noTracking),
+  )
   render(WeekView, { zone: 'UTC' })
-  await vi.waitFor(() => expect(trackerReads).toBe(1))
-  expect(screen.getByText('Loading week…')).toBeTruthy()
+  expect(await screen.findByText('Loading week…')).toBeTruthy()
 
+  held = true
   const announced = core!.emit('clockodoChanged', null)
-  await vi.waitFor(() => expect(trackerReads).toBe(2))
+  await vi.waitFor(() => expect(heldReads).toBeGreaterThan(0))
 
   // The old read settles before the replacement starts: its login is gone,
   // so it must not clear the indicator the replacement will own.
-  releaseWeek({ occurrences: [] })
+  releaseWeek(noTracking)
   await new Promise((resolve) => setTimeout(resolve))
   expect(screen.getByText('Loading week…')).toBeTruthy()
 
@@ -421,10 +448,10 @@ test('a read settling during a login change leaves the indicator to the replacem
 })
 
 test('a cached week switch clears the loading status of a pending read', async () => {
-  const pending: ((view: RangeView) => void)[] = []
+  const pending: ((view: CalendarRangeView) => void)[] = []
   const { queries } = serve((query) => {
     if (query.fromDate === '2027-01-04')
-      return new Promise<RangeView>((resolve) => pending.push(resolve))
+      return new Promise<CalendarRangeView>((resolve) => pending.push(resolve))
     return []
   })
   render(WeekView, { zone: 'UTC' })
@@ -575,29 +602,26 @@ test('a cached week switch re-reads the category colours', async () => {
   )
 })
 
-test('calendarChanged drops the preload, so the shown week is read again', async () => {
-  const { queries } = serve(() => [])
+test('each domain re-reads the shown week on its own event only', async () => {
+  const { queries, trackingQueries } = serve(() => [])
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
   await vi.waitFor(() => expect(queries).toHaveLength(2))
+  await vi.waitFor(() => expect(trackingQueries).toHaveLength(2))
 
-  await core!.emit('calendarChanged', { calendarIds: [1] })
-  // Without the drop the reload would paint from the cache and ask nothing.
-  await vi.waitFor(() =>
-    expect(queries.filter((query) => query.fromDate === '2026-12-14')).toHaveLength(2),
-  )
-})
-
-test('timeEntriesChanged drops the preload too', async () => {
-  const { queries } = serve(() => [])
-  render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('button', { name: /W51/ })
-  await vi.waitFor(() => expect(queries).toHaveLength(2))
+  // The shown week again, then its month: the preload was dropped.
+  await core!.emit('calendarChanged', null)
+  await vi.waitFor(() => expect(weeksAsked(queries).slice(2)).toEqual(['2026-12-14', '2026-11-30']))
+  expect(trackingQueries).toHaveLength(2)
 
   await core!.emit('timeEntriesChanged', null)
   await vi.waitFor(() =>
-    expect(queries.filter((query) => query.fromDate === '2026-12-14')).toHaveLength(2),
+    expect(trackingQueries.slice(2).map((query) => query.fromDate)).toEqual([
+      '2026-12-14',
+      '2026-11-30',
+    ]),
   )
+  expect(queries).toHaveLength(4)
 })
 
 test('h, l and t move to the previous, next and current week', async () => {
@@ -651,7 +675,6 @@ test('the mini-month opens from the title or m, and a day jumps to its week', as
       toDate: '2027-01-10',
       calendarIds: [1, 2],
       displayZone: 'UTC',
-      includeTimeEntries: true,
     }),
   )
 })

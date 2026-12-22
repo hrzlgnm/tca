@@ -11,9 +11,9 @@ use tauri::{AppHandle, State, async_runtime::spawn_blocking};
 use tauri_specta::Event;
 use tca_core::{
     contract::{
-        self, ApiError, CalendarChanged, CalendarView, CategoryColorView, ErrorKind, EventFields,
-        MutationResult, NewEvent, OccurrenceDetail, OccurrenceId, PendingChangeView, RangeQuery,
-        RangeView, Scope, SyncStatus,
+        self, ApiError, CalendarChanged, CalendarRangeQuery, CalendarRangeView, CalendarView,
+        CategoryColorView, ErrorKind, EventFields, MutationResult, NewEvent, OccurrenceDetail,
+        OccurrenceId, PendingChangeView, Scope, SyncStatus,
     },
     invitation_changes::{self, InvitationChange},
     mutex::lock,
@@ -219,8 +219,14 @@ pub async fn set_calendar_hidden(
 }
 
 #[tauri::command]
-pub async fn get_range(accounts: Shared<'_>, query: RangeQuery) -> Result<RangeView, ApiError> {
-    with_store(&accounts, move |store| contract::get_range(store, &query)).await
+pub async fn get_calendar_range(
+    accounts: Shared<'_>,
+    query: CalendarRangeQuery,
+) -> Result<CalendarRangeView, ApiError> {
+    with_store(&accounts, move |store| {
+        contract::get_calendar_range(store, &query)
+    })
+    .await
 }
 
 #[tauri::command]

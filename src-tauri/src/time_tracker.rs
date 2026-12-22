@@ -14,7 +14,10 @@ use tauri::{AppHandle, State, async_runtime::spawn_blocking};
 use tauri_specta::Event;
 use tca_core::{
     clockodo::{Pickers, Refresh, TrackerError},
-    contract::{self, AbsenceView, ApiError, ErrorKind, TimeCustomerColorView},
+    contract::{
+        self, AbsenceView, ApiError, ErrorKind, TimeCustomerColorView, TimeTrackingRangeQuery,
+        TimeTrackingRangeView,
+    },
     mutex::lock,
     store::StoredTimeTracker,
     tracking::{
@@ -229,6 +232,19 @@ async fn tracking<T: Send + 'static>(
         let _ = ClockodoChangedEvent.emit(app);
     }
     result
+}
+
+/// The cached Time entries and Absences of a range.
+#[tauri::command]
+pub async fn get_time_tracking_range(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    query: TimeTrackingRangeQuery,
+) -> Result<TimeTrackingRangeView, ApiError> {
+    tracking(&app, &accounts, move |a| {
+        contract::get_time_tracking_range(&lock(a.store()?), &query)
+    })
+    .await
 }
 
 /// The customers, projects, subprojects and services to book on, fresh

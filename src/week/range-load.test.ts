@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from 'vitest'
-import type { CalendarView, RangeQuery, RangeView, TimeEntryView } from '../contract'
-import { createRangeLoader, type RangeLoad } from './range-load'
+import type { CalendarView, TimeEntryView, TimeTrackingRangeView } from '../contract'
+import { createRangeLoader, type RangeLoad, type RangeSource } from './range-load'
+import { timeTrackingRange } from './time-tracking-range'
 
 /** A promise the test settles by hand. */
 function deferred<T>() {
@@ -19,30 +20,38 @@ function deferred<T>() {
 const calendar = (id: number) => ({ id }) as CalendarView
 const entryOn = (id: number, day: string) =>
   ({ id, start: `${day}T08:00:00Z`, end: `${day}T09:00:00Z` }) as TimeEntryView
-const rangeOf = (...timeEntries: TimeEntryView[]): RangeView => ({
-  occurrences: [],
+const rangeOf = (...timeEntries: TimeEntryView[]): TimeTrackingRangeView => ({
   timeEntries,
   absences: [],
 })
 
-/** Fake core reads, answered by the test in any order. */
+/** Which range a fake read was asked for. */
+interface Query {
+  from: string
+  to: string
+  zone: string
+  calendarIds: number[]
+}
+
+/** A source of Time entries behind a Calendar list, answered by the test in
+ * any order: it exercises what both domains' sources use. */
 function fakeCore() {
   const lists: ReturnType<typeof deferred<CalendarView[]>>[] = []
-  const ranges: { query: RangeQuery; answer: ReturnType<typeof deferred<RangeView>> }[] = []
-  return {
-    lists,
-    ranges,
-    listCalendars() {
+  const ranges: { query: Query; answer: ReturnType<typeof deferred<TimeTrackingRangeView>> }[] = []
+  const source: RangeSource<TimeTrackingRangeView, CalendarView[]> = {
+    list() {
       const answer = deferred<CalendarView[]>()
       lists.push(answer)
       return answer.promise
     },
-    getRange(query: RangeQuery) {
-      const answer = deferred<RangeView>()
-      ranges.push({ query, answer })
+    read(from, to, zone, calendars) {
+      const answer = deferred<TimeTrackingRangeView>()
+      ranges.push({ query: { from, to, zone, calendarIds: calendars.map((c) => c.id) }, answer })
       return answer.promise
     },
+    cut: timeTrackingRange({ getTimeTrackingRange: () => Promise.reject() }).cut,
   }
+  return { lists, ranges, ...source }
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve))
@@ -63,7 +72,7 @@ const request = (monday: string, overrides: Partial<RangeLoad> = {}): RangeLoad 
 
 /** Loads the week of 14 December, answering its reads, and lets the month
  * preload that follows land with `month`. */
-async function loadWithPreload(core: ReturnType<typeof fakeCore>, month: RangeView) {
+async function loadWithPreload(core: ReturnType<typeof fakeCore>, month: TimeTrackingRangeView) {
   const loader = createRangeLoader(core)
   const loading = loader.load(request('2026-12-14'))
   core.lists[0].resolve([calendar(1)])
@@ -84,23 +93,22 @@ describe('range loader', () => {
     core.lists[0].resolve([calendar(1), calendar(2)])
     await settle()
     expect(core.ranges[0].query).toMatchObject({
-      fromDate: '2026-12-14',
-      toDate: '2026-12-20',
+      from: '2026-12-14',
+      to: '2026-12-20',
       calendarIds: [1, 2],
-      displayZone: 'UTC',
-      includeTimeEntries: true,
+      zone: 'UTC',
     })
     const range = rangeOf(entryOn(1, '2026-12-14'))
     core.ranges[0].answer.resolve(range)
     await loading
     expect(loader.snapshot()).toMatchObject({
       painted: { timeEntries: range.timeEntries },
-      listed: { calendars: [calendar(1), calendar(2)], retire: false },
+      listed: { value: [calendar(1), calendar(2)], retire: false },
       loading: false,
     })
     expect(core.ranges[1].query).toMatchObject({
-      fromDate: DECEMBER.from,
-      toDate: DECEMBER.to,
+      from: DECEMBER.from,
+      to: DECEMBER.to,
       calendarIds: [1, 2],
     })
   })
@@ -151,7 +159,7 @@ describe('range loader', () => {
     await loading
     expect(loader.snapshot()).toMatchObject({
       failure: { error: { message: 'offline' } },
-      listed: { calendars: [calendar(1)], retire: true },
+      listed: { value: [calendar(1)], retire: true },
       loading: false,
       painted: null,
     })
@@ -196,7 +204,7 @@ describe('range loader', () => {
       core.lists.at(-1)!.resolve([calendar(1)])
       await settle()
       expect(loader.snapshot()).toMatchObject({
-        listed: { calendars: [calendar(1)], retire: true },
+        listed: { value: [calendar(1)], retire: true },
       })
       expect(loader.snapshot().painted).toBe(painted)
     })
@@ -227,14 +235,14 @@ describe('range loader', () => {
     })
   })
 
-  describe('login epoch', () => {
-    it('drops a load begun under the previous login, leaving the indicator to the next', async () => {
+  describe('reset', () => {
+    it('drops a load begun before a reset, leaving the indicator to the next', async () => {
       const core = fakeCore()
       const loader = createRangeLoader(core)
-      const epoch = loader.snapshot().loginEpoch
+      const epoch = loader.snapshot().epoch
       const loading = loader.load(request('2026-12-14'))
-      loader.loginChanged()
-      expect(loader.snapshot().loginEpoch).not.toBe(epoch)
+      loader.reset()
+      expect(loader.snapshot().epoch).not.toBe(epoch)
       core.lists[0].resolve([calendar(1)])
       await settle()
       core.ranges[0].answer.resolve(rangeOf(entryOn(1, '2026-12-14')))
@@ -242,17 +250,17 @@ describe('range loader', () => {
       expect(loader.snapshot()).toMatchObject({ painted: null, listed: null, loading: true })
     })
 
-    it('does not report a failure of a load begun under the previous login', async () => {
+    it('does not report a failure of a load begun before a reset', async () => {
       const core = fakeCore()
       const loader = createRangeLoader(core)
       const loading = loader.load(request('2026-12-14'))
-      loader.loginChanged()
+      loader.reset()
       core.lists[0].reject({ kind: 'network', message: 'offline' })
       await loading
       expect(loader.snapshot().failure).toBeNull()
     })
 
-    it('drops a preload begun under the previous login', async () => {
+    it('drops a preload begun before a reset', async () => {
       const core = fakeCore()
       const loader = createRangeLoader(core)
       const loading = loader.load(request('2026-12-14'))
@@ -260,7 +268,7 @@ describe('range loader', () => {
       await settle()
       core.ranges[0].answer.resolve(rangeOf())
       await loading
-      loader.loginChanged()
+      loader.reset()
       core.ranges[1].answer.resolve(rangeOf())
       await settle()
       void loader.load(request('2026-12-21'))

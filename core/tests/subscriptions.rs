@@ -19,7 +19,7 @@ use support::http::{Handle, Http, Reply as HttpReply};
 use jiff::Timestamp;
 use serde_json::json;
 use tca_core::{
-    contract::{self, ErrorKind, OccurrenceId, RangeQuery, Scope},
+    contract::{self, CalendarRangeQuery, ErrorKind, OccurrenceId, Scope},
     store::{CalendarId, FeedValidators, Store, SubscriptionKind},
     subscription::{SubscriptionError, Subscriptions},
 };
@@ -182,14 +182,13 @@ fn ics_tagged(body: &str, etag: &str) -> Reply {
 /// The titles of every Occurrence in Calendar `id` in the week of
 /// 2026-12-14, sorted.
 fn titles(store: &Mutex<Store>, id: CalendarId) -> Vec<String> {
-    let view = contract::get_range(
+    let view = contract::get_calendar_range(
         &store.lock().unwrap(),
-        &RangeQuery {
+        &CalendarRangeQuery {
             from_date: "2026-12-14".into(),
             to_date: "2026-12-27".into(),
             calendar_ids: vec![id.raw()],
             display_zone: "Europe/Berlin".into(),
-            include_time_entries: false,
         },
     )
     .unwrap();
@@ -331,14 +330,13 @@ fn a_series_an_override_an_all_day_event_a_reminder_and_a_foreign_zone_survive()
         .unwrap()
         .calendar;
     assert_eq!(titles(&store, id), ["Daily", "Daily", "Eve", "Moved"]);
-    let view = contract::get_range(
+    let view = contract::get_calendar_range(
         &store.lock().unwrap(),
-        &RangeQuery {
+        &CalendarRangeQuery {
             from_date: "2026-12-14".into(),
             to_date: "2026-12-27".into(),
             calendar_ids: vec![id.raw()],
             display_zone: "UTC".into(),
-            include_time_entries: false,
         },
     )
     .unwrap();

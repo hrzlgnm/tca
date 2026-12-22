@@ -20,6 +20,7 @@ import {
   anOccurrence,
   aTimeEntry,
   fakeCore,
+  rangeReads,
   zoned,
   type FakeCore,
 } from '../testing/fake-core'
@@ -111,14 +112,14 @@ function serve(served: Served) {
       served.calendarsGate
         ? served.calendarsGate.then(() => served.calendars ?? calendars)
         : (served.calendars ?? calendars),
-    get_range: () => {
+    ...rangeReads(() => {
       if (served.rangeError) throw served.rangeError
       return {
         occurrences: served.occurrences ?? [],
         timeEntries: laneEntries,
         absences: served.absences ?? [],
       }
-    },
+    }),
     get_clockodo_status: () => served.tracker ?? null,
     get_occurrence: (args: Args) => {
       const { id } = args as { id: OccurrenceView['id'] }
@@ -742,7 +743,7 @@ test('timeEntriesChanged re-pulls the week, and clockodoChanged re-reads the tra
   let tracker: TimeTrackerStatus | null = null
   core = fakeCore({
     list_calendars: calendars,
-    get_range: () => ({ occurrences: [], timeEntries: entries }),
+    ...rangeReads(() => ({ occurrences: [], timeEntries: entries })),
     get_clockodo_status: () => tracker,
   })
   render(WeekView, { zone: 'UTC' })
@@ -1361,9 +1362,9 @@ test('quick presses chain each write from the answer before and keep the drawn s
   await waitFor(() => expect(updates()).toHaveLength(2))
   expect(timing(card())).toBe('08:45 · 1h')
   // A pull landing meanwhile paints the stored 08:15 under the drawn span.
-  const ranges = () => calls.filter(([cmd]) => cmd === 'get_range').length
+  const ranges = () => calls.filter(([cmd]) => cmd === 'get_time_tracking_range').length
   const pulls = ranges()
-  await core!.emit('calendarChanged', null)
+  await core!.emit('timeEntriesChanged', null)
   await waitFor(() => expect(ranges()).toBeGreaterThan(pulls))
   await new Promise((resolve) => setTimeout(resolve))
   expect(timing(card())).toBe('08:45 · 1h')

@@ -38,7 +38,7 @@
     type OpenedIcs,
     type ReminderView,
     type Partstat,
-    type RangeView,
+    type TimeTrackingRangeView,
     type Scope,
     type SyncOutcome,
     type SyncActivity,
@@ -160,7 +160,9 @@
   } from './track'
   import { createDetailReader } from './detail-read'
   import { createEntryWrites } from './entry-writes'
+  import { calendarRange } from './calendar-range'
   import { createRangeLoader } from './range-load'
+  import { timeTrackingRange } from './time-tracking-range'
   import TrackDialog from './TrackDialog.svelte'
   import { currentTheme, toggleTheme } from '../theme'
   import { keyPress, settingsChord } from '../keys'
@@ -429,7 +431,6 @@
   )
   const laneShare = $derived(view === 'entries' ? 1 : LANE_SHARE)
   let laneOpen = $state<{ run: LaneRun; anchor: Element } | null>(null)
-  let error = $state<string | null>(null)
   let sync = $state<SyncActivity>(idleSyncActivity)
   const syncing = $derived(sync.active)
   const activeCalendarIds = $derived(new Set(sync.calendarIds))
@@ -510,7 +511,7 @@
     const failure = results.find((result) => result.status === 'rejected')
     if (!failure) return
     fail(failure.reason)
-    void reload()
+    void reloadCalendar()
   }
   const toggleHidden = (calendar: CalendarView) => setHidden([calendar.id], !calendar.hidden)
   const showAll = () =>
@@ -520,29 +521,43 @@
     )
   const nowAt = $derived(wallClock(now, zone))
 
-  /** The shown week's range load and the month preload behind it,
-   * mirrored from the module that owns their generations. */
-  const rangeLoader = createRangeLoader({
-    listCalendars: commands.listCalendars,
-    getRange: commands.getRange,
-  })
-  let weekRange = $state.raw(rangeLoader.snapshot())
+  /** Each domain's range load for the shown week and the month preload
+   * behind it, mirrored from the module that owns their generations. */
+  const calendarLoader = createRangeLoader(calendarRange(commands))
+  const trackingLoader = createRangeLoader(timeTrackingRange(commands))
+  let calendarWeek = $state.raw(calendarLoader.snapshot())
+  let trackingWeek = $state.raw(trackingLoader.snapshot())
   /** Bumped whenever the connection may have changed: a write begun under
    * an older one is not this view's to show. */
-  const loginEpoch = $derived(weekRange.loginEpoch)
+  const loginEpoch = $derived(trackingWeek.epoch)
   /** True while the newest read of the shown week is in flight: only a real
-   * read sets it, never the month preload, the tracker refresh or sync. */
-  const weekLoading = $derived(weekRange.loading)
-  rangeLoader.onChange((next) => {
-    const was = weekRange
-    weekRange = next
+   * read sets it, never the month preload, the tracker refresh or sync. The
+   * Calendar view shows no Time tracking, so it never waits for its read. */
+  const weekLoading = $derived(
+    calendarWeek.loading || (view !== 'calendar' && trackingWeek.loading),
+  )
+  /** Why the shown week could not be read. */
+  const error = $derived.by(() => {
+    const failure = calendarWeek.failure ?? (view === 'calendar' ? null : trackingWeek.failure)
+    return failure && apiError(failure.error).message
+  })
+  calendarLoader.onChange((next) => {
+    const was = calendarWeek
+    calendarWeek = next
     if (next.listed && next.listed !== was.listed) {
-      calendars = next.listed.calendars
+      calendars = next.listed.value
       calendarsLoaded = true
-      if (next.listed.retire) retireUnlisted(next.listed.calendars)
+      if (next.listed.retire) retireUnlisted(next.listed.value)
     }
-    if (next.painted && next.painted !== was.painted) paint(next.painted)
-    if (next.failure && next.failure !== was.failure) error = apiError(next.failure.error).message
+    if (next.painted && next.painted !== was.painted) {
+      occurrences = next.painted.occurrences
+      refreshOpen(next.painted.occurrences)
+    }
+  })
+  trackingLoader.onChange((next) => {
+    const was = trackingWeek
+    trackingWeek = next
+    if (next.painted && next.painted !== was.painted) paintTracking(next.painted)
   })
   // Pending until the calendarChanged listener is registered (onMount
   // resolves it once registration completes); the load effect waits on
@@ -553,6 +568,11 @@
   let resolveCalendarReady: () => void = () => {}
   const calendarReady = new Promise<void>((resolve) => {
     resolveCalendarReady = resolve
+  })
+  /** The same gate for Time tracking's own listeners. */
+  let resolveTrackingReady: () => void = () => {}
+  const trackingReady = new Promise<void>((resolve) => {
+    resolveTrackingReady = resolve
   })
 
   /** The last day of `day`'s month. */
@@ -582,15 +602,12 @@
     }
   }
 
-  /** Paints a week's data: the core's answer, live or preloaded. */
-  function paint(range: RangeView) {
-    occurrences = range.occurrences
-    entryWrites.load(range.timeEntries ?? [])
+  /** Paints a week's Time tracking: the core's answer, live or preloaded. */
+  function paintTracking(range: TimeTrackingRangeView) {
+    entryWrites.load(range.timeEntries)
     // Queued keyboard writes stay drawn until they land (#518).
     for (const [id, run] of entrySpanRuns) if (!run.lost) entryWrites.patch(id, run.span)
-    absences = range.absences ?? []
-    refreshOpen(range.occurrences)
-    error = null
+    absences = range.absences
   }
 
   /** Drops Occurrences whose Calendar is no longer listed: an authoritative
@@ -601,14 +618,23 @@
     occurrences = occurrences.filter((occurrence) => ids.has(occurrence.id.calendarId))
   }
 
-  async function load(explicit = false) {
+  const shownRange = (explicit: boolean) => ({
+    week: days,
+    zone,
+    month: monthSpan(anchor),
+    explicit,
+  })
+  async function loadCalendar(explicit = false) {
     // Display preferences are re-read on every load, cached or not: a cache
     // hit skips the range read, not the local colour read.
     void readCategoryColors()
-    await rangeLoader.load({ week: days, zone, month: monthSpan(anchor), explicit })
+    await calendarLoader.load(shownRange(explicit))
   }
-  /** An authoritative reload: drops the preload, then reads the week. */
-  const reload = () => load(true)
+  const loadTracking = (explicit = false) => trackingLoader.load(shownRange(explicit))
+  /** Authoritative reloads, one per domain: each drops its own preload, then
+   * reads the week. */
+  const reloadCalendar = () => loadCalendar(true)
+  const reloadTracking = () => loadTracking(true)
 
   // The Time tracker: read on mount and on clockodoChanged. Its entries
   // are refreshed from Clockodo for the shown week on open, on a new week,
@@ -646,14 +672,14 @@
   }
   /** Resync from Clockodo, then reload (#126 review): a mutation that
    * failed without a usable answer may still have landed elsewhere, and
-   * `load()` alone would reread the stale cache and show it again. */
+   * a reload alone would reread the stale cache and show it again. */
   async function resync() {
     // At once: a week switch while Clockodo is re-read must not paint the
     // pre-write rows from the cache.
-    rangeLoader.invalidate()
+    trackingLoader.invalidate()
     void readTracker()
     await commands.refreshTimeEntries(visibleDays[0], visibleDays.at(-1)!, zone).catch(() => {})
-    await reload()
+    await reloadTracking()
   }
   const calendarOnly = $derived(view === 'calendar')
   $effect(() => {
@@ -809,14 +835,16 @@
     untrack(() => {
       if (current === lastZone) return
       lastZone = current
-      rangeLoader.invalidate()
+      calendarLoader.invalidate()
+      trackingLoader.invalidate()
     })
   })
 
   $effect(() => {
     void days
     void zone
-    void calendarReady.then(() => load())
+    void calendarReady.then(() => loadCalendar())
+    void trackingReady.then(() => loadTracking())
   })
 
   // English UI, day-month order and 24-hour times, as the prototype had.
@@ -1354,7 +1382,7 @@
           : undefined)
       if (moved) selectedKey = key(moved)
     }
-    reload()
+    reloadCalendar()
   }
 
   /** Applies a core mutation and reports its result. */
@@ -1366,7 +1394,7 @@
       return result
     } catch (err) {
       fail(err)
-      reload()
+      reloadCalendar()
       return null
     }
   }
@@ -1440,7 +1468,7 @@
             fail(err)
             return
           }
-          await reload()
+          await reloadTracking()
           if (week === `${days[0]}/${days[6]}`) break
         }
         // The refresh can lose the connection: say why nothing opens instead
@@ -1551,7 +1579,7 @@
       absences = [...absences.filter((one) => one.id !== absence.id), absence]
       say(bookedAbsenceText(absence))
     }
-    reload()
+    reloadTracking()
   }
 
   /** Whether an Occurrence's span overlaps a non-working Absence (#128):
@@ -1605,7 +1633,7 @@
     say(bookedText(result.entry))
     // The reload below is newer than any pull begun before this answer, so
     // it reconciles from Clockodo instead of undoing it.
-    reload()
+    reloadTracking()
   }
 
   /** The edit lock's first editable day, when a Display-zone day falls
@@ -1702,7 +1730,7 @@
     say(bookedText(result.entry, 'Updated'))
     const returnFocus = current && dismissedOutsideOpening !== opening
     if (dismissedOutsideOpening === opening) dismissedOutsideOpening = null
-    void reload().then(() => {
+    void reloadTracking().then(() => {
       if (returnFocus) void focusEntry(result.entry.id)
     })
   }
@@ -1757,7 +1785,7 @@
     choiceCache.invalidate()
     say('Deleted the Time entry')
     // The reload below is newer than any pull begun before this answer.
-    reload()
+    reloadTracking()
   }
 
   /** A Time-entry write failed: never keep claiming it, and reconcile from
@@ -2008,7 +2036,7 @@
       } else {
         fail(err)
       }
-      reload()
+      reloadCalendar()
     }
   }
 
@@ -2074,7 +2102,7 @@
     } finally {
       settling = false
     }
-    reload()
+    reloadCalendar()
   }
 
   /** The user has seen what the organizer changed. */
@@ -2084,7 +2112,7 @@
     } catch (err) {
       fail(err)
     }
-    await reload()
+    await reloadCalendar()
     await refreshDetail()
   }
 
@@ -2780,7 +2808,7 @@
     choiceCache.invalidate()
     // Awaited: a queued second drop re-reads the entry as this one
     // left it, never the stale pre-move fields (#126 review).
-    await reload()
+    await reloadTracking()
   }
 
   /** Keyboard writes queued per entry (#508, #518). `expected` starts as
@@ -2888,7 +2916,7 @@
         entrySpanRuns.delete(id)
         entryWrites.replace(id, result.entry)
         say(bookedText(result.entry, 'Updated'))
-        await reload()
+        await reloadTracking()
       })
       .catch(async (err) => {
         mine.lost = true
@@ -3815,10 +3843,10 @@
     // detail: a Reply settled in the background must refresh it too, or it
     // would stay "pending" (and hide Retry) until reopened.
     const stopCalendar = onCoreEvent(events.calendarChanged, async () => {
-      await reload()
+      await reloadCalendar()
       await refreshDetail()
     })
-    const stopEntries = onCoreEvent(events.timeEntriesChanged, () => reload())
+    const stopEntries = onCoreEvent(events.timeEntriesChanged, () => reloadTracking())
     const stopTracker = onCoreEvent(events.clockodoChanged, async () => {
       // Another login (or none): the old account's choices never show.
       choiceCache.invalidate()
@@ -3827,17 +3855,20 @@
       // login, but the reload restores a kept cache either way).
       // At once, not when the reload below runs: a week switch in between
       // must not resurface the previous login's data.
-      rangeLoader.loginChanged()
+      trackingLoader.reset()
       absences = []
       tracking = null
       bookingAbsence = null
       absenceOpen = null
       await readTracker()
-      void reload()
+      void reloadTracking()
     })
     // Listen first, then read the tracker, which starts the first refresh:
     // Tauri drops an event no listener hears yet.
-    void Promise.allSettled([stopEntries, stopTracker]).then(() => readTracker())
+    void Promise.allSettled([stopEntries, stopTracker]).then(() => {
+      resolveTrackingReady()
+      void readTracker()
+    })
     const every = setInterval(refreshEntries, REFRESH_EVERY_MS)
     window.addEventListener('focus', refreshEntries)
     void stopCalendar.then(
@@ -4674,7 +4705,7 @@
         onbooked={(absence) => absenceBooked(absence, opening)}
         onremoved={(entryId) => {
           entryWrites.remove(entryId)
-          reload()
+          reloadTracking()
         }}
         onfailed={() => void resync()}
         onclose={() => (bookingAbsence = null)}

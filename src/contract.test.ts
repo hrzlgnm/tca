@@ -27,9 +27,8 @@ test('calendar commands send the argument names the core reads', async () => {
     toDate: '2026-12-20',
     calendarIds: [1],
     displayZone: 'Europe/Berlin',
-    includeTimeEntries: false,
   }
-  await commands.getRange(query)
+  await commands.getCalendarRange(query)
   await commands.getOccurrence(standup, 'Europe/Berlin')
   await commands.updateEvent(standup, { title: 'Daily' }, 'all', 'Europe/Berlin')
   const lunch = {
@@ -42,7 +41,7 @@ test('calendar commands send the argument names the core reads', async () => {
   await commands.createEvent(lunch, 'Europe/Berlin')
   await commands.deleteEvent(standup, 'all', 'Europe/Berlin')
   expect(calls).toEqual([
-    ['get_range', { query }],
+    ['get_calendar_range', { query }],
     ['get_occurrence', { id: standup, displayZone: 'Europe/Berlin' }],
     [
       'update_event',

@@ -6,7 +6,7 @@
 
 use jiff::Timestamp;
 use tca_core::{
-    contract::{self, Moment, OccurrenceId, RangeQuery},
+    contract::{self, CalendarRangeQuery, Moment, OccurrenceId},
     invitation_changes::{
         ChangedPart, InvitationChange, InvitationNotice, dismiss_invitation_changes,
         take_invitation_notices,
@@ -95,14 +95,13 @@ impl Fixture {
 
     /// The identities of the Occurrences marked on their cards.
     fn marked(&self) -> Vec<Option<String>> {
-        let query = RangeQuery {
+        let query = CalendarRangeQuery {
             from_date: "2026-12-14".into(),
             to_date: "2027-01-10".into(),
             display_zone: ZONE.into(),
             calendar_ids: vec![self.cal.raw()],
-            include_time_entries: false,
         };
-        contract::get_range(&self.store, &query)
+        contract::get_calendar_range(&self.store, &query)
             .unwrap()
             .occurrences
             .into_iter()

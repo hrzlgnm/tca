@@ -14,6 +14,7 @@ import {
   anOccurrence,
   aTimeEntry,
   fakeCore,
+  rangeReads,
   zoned,
   type FakeCore,
 } from '../testing/fake-core'
@@ -84,7 +85,7 @@ function serve(served: Served) {
   const liveAbsences = (served.absences ?? []).map((one) => ({ ...one }))
   core = fakeCore({
     list_calendars: calendars,
-    get_range: async (args: Record<string, unknown>) => {
+    ...rangeReads(async (args: Record<string, unknown>) => {
       const toDate = (args as { query?: { toDate?: string } }).query?.toDate ?? ''
       const outside = served.spanEntries && toDate >= '2026-12-21'
       if (outside) {
@@ -96,7 +97,7 @@ function serve(served: Served) {
         timeEntries: outside ? served.spanEntries : liveEntries,
         absences: liveAbsences,
       }
-    },
+    }),
     get_clockodo_status: () => served.tracker ?? null,
     refresh_time_entries: () => {
       if (served.refreshError) throw served.refreshError

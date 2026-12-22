@@ -17,8 +17,8 @@ use keyring_core::{CredentialStore, mock};
 use serde_json::{Value, json};
 use tca_core::{
     clockodo::{NewAbsence, TimeTracker, TrackerError},
-    contract::{self, ErrorKind, RangeQuery, TimeEntrySnapshot},
-    store::{CalendarId, NewAccount, Store, StoredTimeEntry},
+    contract::{self, ErrorKind, TimeEntrySnapshot, TimeTrackingRangeQuery},
+    store::{NewAccount, Store, StoredTimeEntry},
     tracking::{self, AbsenceBooking, Booking, Choice, EntryEdit},
 };
 use url::Url;
@@ -132,7 +132,6 @@ struct Fixture {
     _dir: tempfile::TempDir,
     store: Mutex<Store>,
     tracker: TimeTracker,
-    cal: CalendarId,
     requests: Receiver<String>,
     release: Option<Sender<()>>,
     _server: Handle,
@@ -209,7 +208,6 @@ fn fixture_with(
         _dir: dir,
         store,
         tracker,
-        cal,
         requests,
         release,
         _server: server,
@@ -235,13 +233,11 @@ fn standup_booking() -> Booking {
     }
 }
 
-fn week(cal: CalendarId) -> RangeQuery {
-    RangeQuery {
+fn week() -> TimeTrackingRangeQuery {
+    TimeTrackingRangeQuery {
         from_date: "2026-12-14".into(),
         to_date: "2026-12-20".into(),
-        calendar_ids: vec![cal.raw()],
         display_zone: "Europe/Berlin".into(),
-        include_time_entries: true,
     }
 }
 
@@ -575,7 +571,8 @@ fn booking_an_event_posts_one_entry_and_caches_it() {
 
     // The entry is in the lane before any refresh: the tracked marker is
     // derived from it, not stored.
-    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    let range =
+        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     assert_eq!(range["timeEntries"][0]["id"], 900);
 }
 
@@ -606,7 +603,8 @@ fn booking_without_an_event_posts_an_unlinked_entry_and_remembers_the_choice() {
 
     // The entry is in the lane; no Tracking mapping was stored for an
     // Event.
-    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    let range =
+        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     assert_eq!(range["timeEntries"][0]["id"], 900);
     assert_eq!(
         tracking::suggestion(&f.store.lock().unwrap(), "Meetings").unwrap(),
@@ -816,7 +814,8 @@ fn editing_a_time_entry_updates_only_its_fields() {
     assert_eq!(edited.entry.text.as_deref(), Some("Standup notes"));
     assert!(!edited.entry.billable);
 
-    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    let range =
+        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     let entry = &range["timeEntries"][0];
     assert_eq!(entry["text"], "Standup notes");
     assert_eq!(entry["start"], "2026-12-14T09:00:00Z");
@@ -881,7 +880,8 @@ fn a_multiline_text_round_trips_through_booking_and_editing() {
         Some("First line\nSecond line")
     );
 
-    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    let range =
+        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     assert_eq!(range["timeEntries"][0]["text"], "First line\nSecond line");
 }
 
@@ -906,7 +906,8 @@ fn an_entry_changed_after_loading_is_not_overwritten() {
             .try_iter()
             .all(|request| !request.starts_with("PUT "))
     );
-    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    let range =
+        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     let entry = &range["timeEntries"][0];
     assert_eq!(entry["text"], "Changed in Clockodo");
     assert_eq!(entry["billable"], true);
@@ -1067,7 +1068,8 @@ fn deleting_a_time_entry_removes_it() {
     tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
 
     tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap();
-    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    let range =
+        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     assert_eq!(range["timeEntries"].as_array().unwrap().len(), 0);
 }
 
@@ -1091,7 +1093,8 @@ fn a_lost_delete_answer_resyncs_against_clockodo() {
     );
     tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
     tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap();
-    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    let range =
+        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     assert_eq!(range["timeEntries"].as_array().unwrap().len(), 0);
 }
 
@@ -1382,7 +1385,8 @@ fn a_lost_answer_is_checked_by_reading_the_span_back_never_by_posting_again() {
             .unwrap()
             .starts_with("GET /api/v2/entries?")
     );
-    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    let range =
+        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     assert_eq!(range["timeEntries"][0]["id"], 900);
 }
 
@@ -1421,7 +1425,8 @@ fn an_entry_deleted_in_clockodo_leaves_the_lane_on_the_next_refresh() {
     f.tracker
         .refresh(&f.store, window.start, window.end)
         .unwrap();
-    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    let range =
+        json_of(contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap());
     assert_eq!(range["timeEntries"].as_array().unwrap().len(), 0);
 }
 
@@ -1464,13 +1469,11 @@ fn absence_booking() -> AbsenceBooking {
     }
 }
 
-fn absence_week(cal: CalendarId) -> RangeQuery {
-    RangeQuery {
+fn absence_week() -> TimeTrackingRangeQuery {
+    TimeTrackingRangeQuery {
         from_date: "2026-12-21".into(),
         to_date: "2026-12-27".into(),
-        calendar_ids: vec![cal.raw()],
         display_zone: "Europe/Berlin".into(),
-        include_time_entries: true,
     }
 }
 
@@ -1503,22 +1506,10 @@ fn booking_an_absence_posts_once_for_the_signed_in_user_without_a_status() {
                "public_note": "Office closed"})
     );
 
-    // Joined into the range with the tracking ask, omitted without it.
-    let range = contract::get_range(&f.store.lock().unwrap(), &absence_week(f.cal)).unwrap();
-    assert_eq!(
-        json_of(range.absences.unwrap_or_default()),
-        json!([json_of(&booked)])
-    );
-    let mut bare = absence_week(f.cal);
-    bare.include_time_entries = false;
-    let range = contract::get_range(&f.store.lock().unwrap(), &bare).unwrap();
-    assert!(range.absences.is_none());
-    assert!(
-        !json_of(&range)
-            .as_object()
-            .unwrap()
-            .contains_key("absences")
-    );
+    // Shown by the next range read.
+    let range =
+        contract::get_time_tracking_range(&f.store.lock().unwrap(), &absence_week()).unwrap();
+    assert_eq!(json_of(range.absences), json!([json_of(&booked)]));
 }
 
 #[test]
@@ -1789,8 +1780,9 @@ fn a_refresh_reads_the_users_own_absences_and_no_one_elses() {
     assert!(asked[0].contains("filter%5Byear%5D=2025"), "{}", asked[0]);
     assert!(asked[1].contains("filter%5Byear%5D=2026"), "{}", asked[1]);
 
-    let range = contract::get_range(&f.store.lock().unwrap(), &absence_week(f.cal)).unwrap();
-    let absences = range.absences.unwrap();
+    let range =
+        contract::get_time_tracking_range(&f.store.lock().unwrap(), &absence_week()).unwrap();
+    let absences = range.absences;
     assert_eq!(absences.len(), 1);
     assert_eq!(absences[0].id, 7);
     assert_eq!(
@@ -1830,8 +1822,8 @@ fn a_booking_on_a_sick_day_outside_the_shown_week_is_refused_after_a_fresh_read(
     );
 
     // The read reseeded the cache the week view draws from.
-    let range = contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap();
-    assert_eq!(range.absences.unwrap()[0].id, 70);
+    let range = contract::get_time_tracking_range(&f.store.lock().unwrap(), &week()).unwrap();
+    assert_eq!(range.absences[0].id, 70);
 }
 
 #[test]

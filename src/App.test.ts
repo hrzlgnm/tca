@@ -33,7 +33,7 @@ function serve(accounts: unknown[], more: FakeOverrides = {}) {
     list_accounts: accounts,
     // Calendars belong to an Account: the fake matches the world.
     list_calendars: accounts.length ? [calendar] : [],
-    get_range: { occurrences: [] },
+    get_calendar_range: { occurrences: [] },
     ...more,
   })
   return core.calls()
@@ -573,7 +573,7 @@ test('the week follows the system time zone when it changes', async () => {
   })
   await fireEvent.focus(window)
   await vi.waitFor(() =>
-    expect(calls.filter(([cmd]) => cmd === 'get_range').at(-1)?.[1]).toMatchObject({
+    expect(calls.filter(([cmd]) => cmd === 'get_calendar_range').at(-1)?.[1]).toMatchObject({
       query: { displayZone: 'Pacific/Auckland' },
     }),
   )

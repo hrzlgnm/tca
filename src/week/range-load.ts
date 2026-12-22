@@ -1,15 +1,16 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-// The shown week's range load and the month preload behind it (#278).
+// A domain's range load for the shown week and the month preload behind it
+// (#278). Calendar and Time tracking each run their own (ADR 0024), so one's
+// change never re-reads the other.
 // Three generations keep their answers apart: a newer load overtakes an
-// older one, a login change discards whatever began under the previous
-// connection, and an invalidation discards a preload still in flight.
+// older one, a reset discards whatever began before it (another login's
+// answers), and an invalidation discards a preload still in flight.
 // Plain TS, no Svelte: WeekView mirrors `snapshot()` through `onChange`.
 
 import { createSubscribers } from './subscribers'
-import type { CalendarView, RangeQuery, RangeView } from '../contract'
-import { absencesInWeek, entriesInWeek, touchesDays, type IsoDate } from './layout'
+import type { IsoDate } from './layout'
 
 export interface RangeLoad {
   /** The seven days of the shown week. */
@@ -22,77 +23,76 @@ export interface RangeLoad {
   explicit?: boolean
 }
 
-export interface RangeSnapshot {
+export interface RangeSnapshot<Range, Listed> {
   /** The newest week painted, live or from the preload; a new object on
    * every paint. */
-  painted: RangeView | null
-  /** The newest authoritative Calendar list. `retire` is set when it came
-   * without a paint of its own (behind a cached paint, or beside a failed
-   * read): rows of Calendars no longer listed must go then. */
-  listed: { calendars: CalendarView[]; retire: boolean } | null
+  painted: Range | null
+  /** The newest answer of `list`. `retire` is set when it came without a
+   * paint of its own (behind a cached paint, or beside a failed read): rows
+   * of what is no longer listed must go then. */
+  listed: { value: Listed; retire: boolean } | null
   /** True while the newest read of the shown week is in flight: never for
    * a cached paint or the preload. */
   loading: boolean
   /** The newest load's failure; a new object for each. A failed preload
    * stays silent. */
   failure: { error: unknown } | null
-  /** Bumped on every login change: a write begun under an older one is not
-   * this view's to show either. */
-  loginEpoch: number
+  /** Bumped on every reset: a write begun under an older one is not this
+   * view's to show either. */
+  epoch: number
 }
 
-export interface RangeLoader {
+export interface RangeLoader<Range, Listed> {
   /** Paints `request.week`, from the preload when it covers it, else from a
    * read that then preloads the month. Resolves once settled. */
   load(request: RangeLoad): Promise<void>
   /** Drops the preload and any preload in flight: the data may have changed. */
   invalidate(): void
-  /** The connection may have changed: drops the preload and discards every
-   * answer begun under the previous one. */
-  loginChanged(): void
-  snapshot(): RangeSnapshot
+  /** The source may have changed (another login): drops the preload and
+   * discards every answer begun before. */
+  reset(): void
+  snapshot(): RangeSnapshot<Range, Listed>
   /** Calls `listener` after every change. Returns the unsubscribe. */
-  onChange(listener: (snapshot: RangeSnapshot) => void): () => void
+  onChange(listener: (snapshot: RangeSnapshot<Range, Listed>) => void): () => void
 }
 
 /** A month's range answer: one slot, replaced wholesale. */
-interface PreloadedMonth {
+interface PreloadedMonth<Range> {
   from: IsoDate
   to: IsoDate
   zone: string
-  range: RangeView
+  range: Range
 }
 
-export function createRangeLoader(deps: {
-  listCalendars: () => Promise<CalendarView[]>
-  getRange: (query: RangeQuery) => Promise<RangeView>
-}): RangeLoader {
-  let state: RangeSnapshot = {
+/** Where a loader's ranges come from. */
+export interface RangeSource<Range, Listed> {
+  /** What a range read needs to know first, re-read behind a cached paint. */
+  list: () => Promise<Listed>
+  /** Reads the days `from`..`to`, both included. */
+  read: (from: IsoDate, to: IsoDate, zone: string, listed: Listed) => Promise<Range>
+  /** Cuts a preloaded range to what touches `week`. */
+  cut: (range: Range, week: IsoDate[], zone: string) => Range
+}
+
+export function createRangeLoader<Range extends object, Listed>(
+  source: RangeSource<Range, Listed>,
+): RangeLoader<Range, Listed> {
+  let state: RangeSnapshot<Range, Listed> = {
     painted: null,
     listed: null,
     loading: false,
     failure: null,
-    loginEpoch: 0,
+    epoch: 0,
   }
   // Loads can finish out of order; only the newest may show.
   let loads = 0
   /** Bumped by every invalidation and every preload: an answer from an
    * older one is discarded. */
   let preloadGeneration = 0
-  let preloaded: PreloadedMonth | null = null
-  const subscribers = createSubscribers<RangeSnapshot>()
+  let preloaded: PreloadedMonth<Range> | null = null
+  const subscribers = createSubscribers<RangeSnapshot<Range, Listed>>()
 
-  /** Reads the days `from`..`to` of every listed Calendar, with Time entries. */
-  const read = (from: IsoDate, to: IsoDate, zone: string, calendars: CalendarView[]) =>
-    deps.getRange({
-      fromDate: from,
-      toDate: to,
-      calendarIds: calendars.map((calendar) => calendar.id),
-      displayZone: zone,
-      includeTimeEntries: true,
-    })
-
-  const change = (next: Partial<RangeSnapshot>) => {
+  const change = (next: Partial<RangeSnapshot<Range, Listed>>) => {
     state = { ...state, ...next }
     subscribers.notify(state)
   }
@@ -104,14 +104,14 @@ export function createRangeLoader(deps: {
 
   /** Reads a month into the cache. It only fills the cache, never the
    * shown week, and its failure stays silent. */
-  async function preload(month: RangeLoad['month'], zone: string, calendars: CalendarView[]) {
+  async function preload(month: RangeLoad['month'], zone: string, listed: Listed) {
     const generation = ++preloadGeneration
-    const epoch = state.loginEpoch
+    const epoch = state.epoch
     try {
       // The zone the answer is read in is kept with it: a zone change
       // while the read is in flight must not relabel old-zone data.
-      const range = await read(month.from, month.to, zone, calendars)
-      if (generation !== preloadGeneration || epoch !== state.loginEpoch) return
+      const range = await source.read(month.from, month.to, zone, listed)
+      if (generation !== preloadGeneration || epoch !== state.epoch) return
       preloaded = { ...month, zone, range }
     } catch {
       // An optimisation's failure stays silent: the week is unaffected.
@@ -121,8 +121,8 @@ export function createRangeLoader(deps: {
   async function load({ week, zone, month, explicit = false }: RangeLoad) {
     if (explicit) invalidate()
     const current = ++loads
-    const epoch = state.loginEpoch
-    const owns = () => current === loads && epoch === state.loginEpoch
+    const epoch = state.epoch
+    const owns = () => current === loads && epoch === state.epoch
     const cached = preloaded
     if (cached && cached.zone === zone && cached.from <= week[0] && cached.to >= week[6]) {
       // The cached paint supersedes any read still in flight: it is newest,
@@ -132,51 +132,45 @@ export function createRangeLoader(deps: {
       change({
         loading: false,
         failure: null,
-        painted: {
-          ...cached.range,
-          occurrences: cached.range.occurrences.filter(
-            (occurrence) => touchesDays(occurrence, week, zone).length > 0,
-          ),
-          timeEntries: entriesInWeek(cached.range.timeEntries ?? [], week, zone),
-          absences: absencesInWeek(cached.range.absences ?? [], week),
-        },
+        painted: { ...source.cut(cached.range, week, zone) },
       })
-      // The paint needs no round trip, but the Calendars may have changed
-      // since the preload: read them behind it, without disturbing the week.
+      // The paint needs no round trip, but the list may have changed since
+      // the preload: read it behind the paint, without disturbing the week.
       try {
-        const calendars = await deps.listCalendars()
-        if (owns()) change({ listed: { calendars, retire: true } })
+        const value = await source.list()
+        if (owns()) change({ listed: { value, retire: true } })
       } catch {
-        // The Calendars shown stay until the next read.
+        // The list shown stays until the next read.
       }
       return
     }
     change({ loading: true })
-    let calendars: CalendarView[] | null = null
+    let listed: { value: Listed } | null = null
     try {
-      calendars = await deps.listCalendars()
-      const range = await read(week[0], week[6], zone, calendars)
+      const value = await source.list()
+      listed = { value }
+      const range = await source.read(week[0], week[6], zone, value)
       if (!owns()) return
       // A copy: every paint is a new object, even for an answer the core
       // handed back before.
       change({
-        listed: { calendars, retire: false },
+        listed: { value, retire: false },
         painted: { ...range },
         loading: false,
         failure: null,
       })
-      void preload(month, zone, calendars)
+      void preload(month, zone, value)
     } catch (error) {
-      // The Calendars still land when the range read fails: a preference
-      // saved in Accounts must reach the next new Event, not wait for a
-      // successful week query.
-      const next: Partial<RangeSnapshot> = {}
-      if (calendars && owns()) next.listed = { calendars, retire: true }
-      // A failure under the previous login is not this one's to show.
+      // The list still lands when the range read fails: a Calendar
+      // preference saved in Accounts must reach the next new Event, not
+      // wait for a successful week query.
+      const next: Partial<RangeSnapshot<Range, Listed>> = {}
+      if (listed && owns()) next.listed = { ...listed, retire: true }
+      // A failure from before a reset is not this source's to show.
       if (owns()) next.failure = { error }
       // Only the newest read owns the indicator: an overtaken answer must
-      // not clear it. Neither may a read discarded by a login change: the
-      // replacement read (started by that change) owns it from then on.
+      // not clear it. Neither may a read discarded by a reset: the
+      // replacement read (started after it) owns it from then on.
       if (owns()) next.loading = false
       if (Object.keys(next).length) change(next)
     }
@@ -185,9 +179,9 @@ export function createRangeLoader(deps: {
   return {
     load,
     invalidate,
-    loginChanged() {
+    reset() {
       invalidate()
-      change({ loginEpoch: state.loginEpoch + 1 })
+      change({ epoch: state.epoch + 1 })
     },
     snapshot: () => state,
     onChange: subscribers.onChange,

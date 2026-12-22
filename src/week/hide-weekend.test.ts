@@ -3,7 +3,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { MutationResult, OccurrenceView, RangeQuery } from '../contract'
+import type { MutationResult, OccurrenceView, CalendarRangeQuery } from '../contract'
 import {
   aCalendar,
   anOccurrence,
@@ -39,12 +39,15 @@ const result = (upserted: OccurrenceView[] = []): MutationResult => ({
 /** The fake serving the current test, closed after it. */
 let core: FakeCore | undefined
 
-function serve(occurrences: (query: RangeQuery) => OccurrenceView[], more: FakeOverrides = {}) {
+function serve(
+  occurrences: (query: CalendarRangeQuery) => OccurrenceView[],
+  more: FakeOverrides = {},
+) {
   core = fakeCore({
     ...more,
     list_calendars: calendars,
-    get_range: (args: Args) => {
-      const query = (args as { query: RangeQuery }).query
+    get_calendar_range: (args: Args) => {
+      const query = (args as { query: CalendarRangeQuery }).query
       return { occurrences: occurrences(query) }
     },
   })
@@ -224,7 +227,7 @@ test('openOccurrence reveals the weekend for that week only and opens the popove
 
 test('the pull is the same full week whether the weekend is hidden or shown', async () => {
   const rangeArgs = (calls: [string, Args][]) =>
-    calls.filter(([cmd]) => cmd === 'get_range').map(([, args]) => args)
+    calls.filter(([cmd]) => cmd === 'get_calendar_range').map(([, args]) => args)
 
   const shown = serve(() => [friday()])
   const first = render(WeekView, { zone: 'UTC' })

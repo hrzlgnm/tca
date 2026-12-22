@@ -58,7 +58,8 @@ let core: FakeCore | undefined
 /** Mount-time reads the tests don't count as sent commands. */
 const BACKGROUND = [
   'list_calendars',
-  'get_range',
+  'get_calendar_range',
+  'get_time_tracking_range',
   'sync_activity',
   'get_autostart',
   'get_category_colors',
@@ -88,7 +89,7 @@ function serve(occurrences: OccurrenceView[], more: FakeOverrides = {}) {
         ].map((cmd) => [cmd, result()]),
       ),
       list_calendars: calendars,
-      get_range: { occurrences },
+      get_calendar_range: { occurrences },
       get_category_colors: [],
       sync_outcomes: [],
       acknowledge_sync_outcome: true,
@@ -339,7 +340,7 @@ test('a nudge draws at once, and quick presses accumulate on the card', async ()
   let current = standup()
   const answers: (() => void)[] = []
   const sent = serve([], {
-    get_range: () => ({ occurrences: [current] }),
+    get_calendar_range: () => ({ occurrences: [current] }),
     update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       const moved = timed('Standup', `${start}:00Z`, `${end}:00Z`)
@@ -387,7 +388,7 @@ test('Alt+Shift draws the resized end at once, and quick presses accumulate it',
   let current = standup()
   const answers: (() => void)[] = []
   const sent = serve([], {
-    get_range: () => ({ occurrences: [current] }),
+    get_calendar_range: () => ({ occurrences: [current] }),
     update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       const resized = timed('Standup', `${start}:00Z`, `${end}:00Z`)
@@ -429,7 +430,7 @@ test('Alt+Shift draws the resized end at once, and quick presses accumulate it',
 test('a failed nudge takes its preview back and shows the error', async () => {
   const current = standup()
   serve([], {
-    get_range: () => ({ occurrences: [current] }),
+    get_calendar_range: () => ({ occurrences: [current] }),
     update_event: () => {
       throw { kind: 'network', message: 'offline' }
     },
@@ -451,7 +452,7 @@ test('a slow pull from before a nudge does not put the old time back', async () 
   let first = true
   let release: (() => void) | null = null
   serve([], {
-    get_range: () => {
+    get_calendar_range: () => {
       if (!written && !first) {
         return new Promise((resolve) => {
           release = () => resolve({ occurrences: [standup()] })
@@ -486,7 +487,7 @@ test('a drag started after a nudge begins from the drawn position', async () => 
   let current = standup()
   const answers: (() => void)[] = []
   const sent = serve([], {
-    get_range: () => ({ occurrences: [current] }),
+    get_calendar_range: () => ({ occurrences: [current] }),
     update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       const moved = timed('Standup', `${start}:00Z`, `${end}:00Z`)
@@ -525,7 +526,7 @@ test('cancelling a drag leaves a queued nudge preview in place', async () => {
   let current = standup()
   const answers: (() => void)[] = []
   serve([], {
-    get_range: () => ({ occurrences: [current] }),
+    get_calendar_range: () => ({ occurrences: [current] }),
     update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       const moved = timed('Standup', `${start}:00Z`, `${end}:00Z`)
@@ -566,7 +567,7 @@ test('a drag after a fall-back nudge keeps the length the card kept', async () =
   let current = timed('Shift', '2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')
   const answers: (() => void)[] = []
   const sent = serve([], {
-    get_range: () => ({ occurrences: [current] }),
+    get_calendar_range: () => ({ occurrences: [current] }),
     update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       const moved = timed('Shift', `${start}:00Z`, `${end}:00Z`)
@@ -603,7 +604,7 @@ test('a queued nudge keeps the zone its wall times were computed in', async () =
   let current = standup()
   const answers: (() => void)[] = []
   const sent = serve([], {
-    get_range: () => ({ occurrences: [current] }),
+    get_calendar_range: () => ({ occurrences: [current] }),
     update_event: (args: Args) => {
       const { start, end } = args.fields as { start: string; end: string }
       const moved = timed('Standup', `${start}:00Z`, `${end}:00Z`)
@@ -1073,7 +1074,7 @@ test('a created Event is drawn at once and settles from the core, and a stale pu
     pending: true,
   })
   serve([], {
-    get_range: () => {
+    get_calendar_range: () => {
       reads++
       // The pull begun before the create answers stale; the one after it
       // answers from the core, which already holds the Event.
@@ -1739,7 +1740,7 @@ test('an all-day Event a day longer shows from the core result before the range 
   const longer = { ...occurrence, end: '2026-12-19' }
   let reads = 0
   serve([occurrence], {
-    get_range: () => {
+    get_calendar_range: () => {
       reads++
       // The reload the edit triggers is held back: what shows must come
       // from the mutation result alone.
@@ -2079,7 +2080,7 @@ test('an Invitation in a writable Calendar offers Delete in its details, which d
   })
   let deleted = false
   const sent = serve([invite], {
-    get_range: () => ({ occurrences: deleted ? [] : [invite] }),
+    get_calendar_range: () => ({ occurrences: deleted ? [] : [invite] }),
     get_occurrence: () =>
       aDetail(invite, {
         organizer: { email: 'boss@example.com', name: 'Boss', isMe: false },
@@ -2560,7 +2561,7 @@ test('a deleted Event leaves at once, and a stale range read does not resurrect 
   const deleteGate = new Promise<void>((resolve) => (releaseDelete = resolve))
   let reads = 0
   const sent = serve([standup()], {
-    get_range: () => {
+    get_calendar_range: () => {
       reads++
       // The pull begun before the delete answers stale; the one after it
       // answers from the core, which no longer holds the Event.
@@ -3511,7 +3512,7 @@ test('a Calendar move keeps the selection on the moved card', async () => {
   const moved = standup({ id: { calendarId: 2, uid: 'Standup', recurrenceId: null } })
   let inTarget = false
   const sent = serve([standup()], {
-    get_range: () => ({ occurrences: inTarget ? [moved] : [standup()] }),
+    get_calendar_range: () => ({ occurrences: inTarget ? [moved] : [standup()] }),
     update_event: () => {
       inTarget = true
       return {
@@ -3549,7 +3550,9 @@ test('a Series Calendar move keeps the selection on the same Occurrence, not the
   const movedSecond = weekly(2, '20261217T110000Z', '2026-12-17T11:00:00Z')
   let inTarget = false
   serve([first, second], {
-    get_range: () => ({ occurrences: inTarget ? [movedFirst, movedSecond] : [first, second] }),
+    get_calendar_range: () => ({
+      occurrences: inTarget ? [movedFirst, movedSecond] : [first, second],
+    }),
     update_event: () => {
       inTarget = true
       return {
@@ -3587,7 +3590,9 @@ test('a Calendar move with a time change selects the occurrence at the new time'
   const movedSecond = weekly(2, '20261218T110000Z', '2026-12-18T11:00:00Z', '2026-12-18T12:00:00Z')
   let inTarget = false
   serve([first, second], {
-    get_range: () => ({ occurrences: inTarget ? [movedFirst, movedSecond] : [first, second] }),
+    get_calendar_range: () => ({
+      occurrences: inTarget ? [movedFirst, movedSecond] : [first, second],
+    }),
     update_event: () => {
       inTarget = true
       return {
@@ -3625,7 +3630,9 @@ test('a Series edit in a different Display zone keeps the moved Occurrence selec
   const movedSecond = daily('moved-second', '2026-12-16T10:00:00Z', '2026-12-16T11:00:00Z')
   let saved = false
   serve([first, second], {
-    get_range: () => ({ occurrences: saved ? [movedFirst, movedSecond] : [first, second] }),
+    get_calendar_range: () => ({
+      occurrences: saved ? [movedFirst, movedSecond] : [first, second],
+    }),
     update_event: () => {
       saved = true
       return {
@@ -3670,7 +3677,9 @@ test('a daily Series day-shift move selects by requested start, not the collidin
   const movedSecond = daily(2, '20261218T110000Z', '2026-12-18T11:00:00Z', '2026-12-18T12:00:00Z')
   let inTarget = false
   serve([first, second], {
-    get_range: () => ({ occurrences: inTarget ? [movedFirst, movedSecond] : [first, second] }),
+    get_calendar_range: () => ({
+      occurrences: inTarget ? [movedFirst, movedSecond] : [first, second],
+    }),
     update_event: () => {
       inTarget = true
       return {
