@@ -2693,6 +2693,12 @@ pub fn retry_invitation(
     let context = views::Context::of(store)?;
     let local = editable(store, &context, id, Scope::All, Write::Fields)?;
     let written = local.event.written_or_whole(id.recurrence_id.as_deref());
+    if local.event.occurrence_cancelled(&written) {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            "this Event is cancelled, so there is no Invitation to send",
+        ));
+    }
     let people = local.event.people(&written);
     let failed = people.attendees.iter().any(|party| {
         party.email().eq_ignore_ascii_case(address)

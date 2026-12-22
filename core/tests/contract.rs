@@ -7954,3 +7954,23 @@ fn a_cancelled_occurrence_does_not_block_retrying_the_series_reply() {
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].target.recurrence_id, "");
 }
+
+#[test]
+fn a_cancelled_meeting_sends_no_failed_invitation_again() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let hosted = add_meeting(&mut f, "me@example.org", "one@example.org");
+    let href = "/dav/calendars/me/work/hosted.ics";
+    let raw = f.store.server_copy(f.cal, href).unwrap().unwrap().raw;
+    let raw = String::from_utf8(raw)
+        .unwrap()
+        .replace("PARTSTAT=ACCEPTED", "PARTSTAT=ACCEPTED;SCHEDULE-STATUS=5.1")
+        .replace("SUMMARY:", "STATUS:CANCELLED\r\nSUMMARY:");
+    f.store
+        .record_server_copy(f.cal, href, Some("\"2\""), raw.as_bytes())
+        .unwrap();
+    let err =
+        contract::retry_invitation(&mut f.store, &hosted, "one@example.org", "UTC").unwrap_err();
+    assert!(err.message.contains("cancelled"), "{err:?}");
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}

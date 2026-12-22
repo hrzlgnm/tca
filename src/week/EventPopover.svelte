@@ -85,6 +85,7 @@
     draft,
     zone,
     calendars,
+    calendarGone = false,
     categorySuggestions = [],
     categoryColors = new Map(),
     saveError = null,
@@ -107,6 +108,8 @@
     draft: Draft
     zone: string
     calendars: CalendarView[]
+    /** The Event's Calendar is gone from the server; `calendars` leaves such out. */
+    calendarGone?: boolean
     /** Categories to suggest in the form: configured and in use. */
     categorySuggestions?: string[]
     /** Configured Category colours, keyed by lowercase name. */
@@ -185,6 +188,13 @@
   /** Adds what is typed; says so and keeps the text when it is no address. */
   function commitAttendee(): boolean {
     if (!attendeeInput.trim()) return true
+    if (!schedules) {
+      refuse(
+        "This Calendar's server can't send Invitations: clear the address or pick another Calendar",
+        'attendees',
+      )
+      return false
+    }
     const typed = parseAttendee(attendeeInput)
     if (!typed) {
       refuse(`“${attendeeInput.trim()}” is not an email address`, 'attendees')
@@ -1282,7 +1292,7 @@
         </div>
       {/if}
       <p>
-        {occurrence ? readOnlyReason(occurrence) : ''}{!deletable
+        {occurrence ? readOnlyReason(occurrence, calendarGone) : ''}{!deletable
           ? '.'
           : occurrence?.unscheduled
             ? '. Delete removes it without telling them.'
@@ -1628,7 +1638,7 @@
                   {#if state}
                     <span class="answer">{attendeeSummary(state)}</span>
                   {/if}
-                  {#if state?.delivery === 'failed' && onresend}
+                  {#if state?.delivery === 'failed' && onresend && !occurrence?.cancelled}
                     <button
                       type="button"
                       class="pill"
@@ -1666,7 +1676,7 @@
             placeholder="Add attendee by email address"
             autocomplete="off"
             aria-disabled={!schedules}
-            readonly={!schedules}
+            readonly={!schedules && !attendeeInput}
             bind:value={attendeeInput}
             bind:this={attendeeInputElement}
             oninput={() => refuse(null)}

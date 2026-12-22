@@ -1176,12 +1176,12 @@
   }
 
   // A Series moves with Series editing (#37), All-day Events with #38.
+  const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1)
   const calendarGone = (occurrence: OccurrenceView) =>
     calendars.some((calendar) => calendar.id === occurrence.id.calendarId && calendar.gone)
-  const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1)
   /** Why a read-only Occurrence can't change. */
   const readOnlyReason = (occurrence: OccurrenceView) =>
-    calendarGone(occurrence) ? 'Its Calendar is gone from the server' : whyReadOnly(occurrence)
+    whyReadOnly(occurrence, calendarGone(occurrence))
   /** What is unsettled about an Occurrence, for its card's mark. */
   const unsettled = (occurrence: OccurrenceView) =>
     occurrence.conflict
@@ -4655,6 +4655,7 @@
         draft={editing.draft}
         {zone}
         calendars={writableCalendars}
+        calendarGone={!!editing.occurrence && calendarGone(editing.occurrence)}
         {categorySuggestions}
         categoryColors={categoryColorOf}
         {saveError}

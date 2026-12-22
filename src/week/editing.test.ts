@@ -2392,6 +2392,8 @@ test('a gone Calendar Event says its Calendar is gone, not a Reply', async () =>
   expect(await screen.findByText(/its Calendar is gone from the server/)).toBeTruthy()
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  expect(popover.textContent).toContain('Its Calendar is gone from the server')
+  expect(popover.textContent).not.toContain('Only its organizer')
   expect(within(popover).queryByLabelText('Reminders')).toBeNull()
   expect(within(popover).queryByRole('button', { name: 'Save reminders' })).toBeNull()
 })
@@ -4929,4 +4931,36 @@ test('an open popover follows an Invitation that is cancelled meanwhile', async 
   await core!.emit('calendarChanged', { calendarIds: [1] })
   await waitFor(() => expect(popover.textContent).toContain('Its organizer cancelled it'))
   expect(accept.disabled).toBe(true)
+})
+
+test('an address typed before picking a Calendar that cannot invite is refused at the field', async () => {
+  const sent = serve([], {
+    list_calendars: [
+      aCalendar({ id: 1, name: 'Work' }),
+      aCalendar({ id: 2, name: 'Plain', schedules: false }),
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog')
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Lunch' },
+  })
+  const input = within(popover).getByRole('textbox', { name: 'Add attendee' }) as HTMLInputElement
+  await fireEvent.input(input, { target: { value: 'cy@example.com' } })
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Calendar' }))
+  await fireEvent.click(within(popover).getByRole('option', { name: 'Plain' }))
+  await fireEvent.click(within(popover).getByRole('button', { name: /^(Save|Create)/ }))
+  expect((await within(popover).findByRole('alert')).textContent).toContain(
+    "can't send Invitations",
+  )
+  expect(input.getAttribute('aria-invalid')).toBe('true')
+  expect(sent).toEqual([])
+  // It can still be cleared, and then the Event is created.
+  expect(input.readOnly).toBe(false)
+  await fireEvent.input(input, { target: { value: '' } })
+  await fireEvent.click(within(popover).getByRole('button', { name: /^(Save|Create)/ }))
+  await waitFor(() => expect(sent.map(([command]) => command)).toEqual(['create_event']))
 })

@@ -6,7 +6,8 @@
 import type { OccurrenceView } from '../contract'
 
 /** Why a read-only Occurrence can't change, without a closing full stop. */
-export function readOnlyReason(occurrence: OccurrenceView): string {
+export function readOnlyReason(occurrence: OccurrenceView, calendarGone: boolean): string {
+  if (calendarGone) return 'Its Calendar is gone from the server'
   if (occurrence.calendarDisabled) return 'Its Calendar is disabled'
   if (occurrence.calendarReadOnly) return 'Its Calendar is read-only'
   if (occurrence.unscheduled) {
