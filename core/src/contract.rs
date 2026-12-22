@@ -2971,6 +2971,18 @@ pub fn set_calendar_default(store: &Store, calendar_id: i64) -> Result<(), ApiEr
     preferences::set_calendar_default(store, calendar_id)
 }
 
+/// Whether Reminder notifications should ask the desktop for a sound
+/// (#554): on unless the user turned it off.
+pub fn get_reminder_sound(store: &Store) -> Result<bool, ApiError> {
+    preferences::get_reminder_sound(store)
+}
+
+/// Turns the sound Reminder notifications ask for on or off (#554): a local
+/// preference of this installation, never written to a server.
+pub fn set_reminder_sound(store: &Store, enabled: bool) -> Result<(), ApiError> {
+    preferences::set_reminder_sound(store, enabled)
+}
+
 /// Every Calendar of every Account.
 pub fn remove_calendar(store: &mut Store, calendar_id: i64) -> Result<(), ApiError> {
     let calendar = CalendarId::from_raw(calendar_id);

@@ -132,6 +132,10 @@ _Avoid_: Sync error, collision
 An alert the user asked to receive at a set time relative to an Occurrence's start: before it, or for an All-day Occurrence also at a clock time on its first day.
 _Avoid_: Alarm, notification
 
+**Reminder sound**:
+Whether a Reminder notification asks the desktop to play a sound: a local preference of this installation, shown as the switch in Accounts. The notification server owns playback and theming; muting only omits the request.
+_Avoid_: Alarm sound, notification sound
+
 **Invitation**:
 An Event organized by someone else in which the user is an attendee and owes a reply.
 _Avoid_: Invite, meeting request

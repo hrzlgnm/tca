@@ -517,6 +517,15 @@ ALTER TABLE calendars ADD COLUMN calendar_reminder_timed INTEGER;
 ALTER TABLE calendars ADD COLUMN calendar_reminder_all_day INTEGER;
 ALTER TABLE calendars ADD COLUMN source_reminders_silenced INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- Whether Reminder notifications ask the desktop to play a sound (#554):
+-- a singleton local preference of this installation, never written to a
+-- server. No row means on, so an upgrade keeps sounding.
+CREATE TABLE reminder_sound (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    enabled   INTEGER NOT NULL
+) STRICT;
+"#,
 ];
 
 /// A Tracking mapping: the ids to book with, and their names as of the
@@ -2437,6 +2446,33 @@ impl Store {
              ON CONFLICT (singleton) DO UPDATE SET calendar_id = excluded.calendar_id
              WHERE calendar_id <> excluded.calendar_id",
             [calendar.0],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Whether Reminder notifications ask the desktop for a sound (#554).
+    /// A singleton local preference: no row means on, so an upgrade keeps
+    /// sounding.
+    pub fn reminder_sound(&self) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT enabled FROM reminder_sound WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(true))
+    }
+
+    /// Turns Reminder sounds on or off, returning whether the stored value
+    /// changed. A local preference, never written to the server.
+    pub fn set_reminder_sound(&self, enabled: bool) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "INSERT INTO reminder_sound (singleton, enabled) VALUES (1, ?1)
+             ON CONFLICT (singleton) DO UPDATE SET enabled = excluded.enabled
+             WHERE enabled <> excluded.enabled",
+            [enabled],
         )?;
         Ok(changed == 1)
     }
