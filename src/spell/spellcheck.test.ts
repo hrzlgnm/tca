@@ -690,3 +690,23 @@ test('a failed availability ask is not remembered', async () => {
   expect(await aiReady(second)).toBeTruthy()
   expect(asks).toBe(2)
 })
+
+test('a line break that scrolls the field keeps the mirror aligned with it', () => {
+  const input = field('helo', 'textarea')
+  const mirror = fieldOf(input).querySelector('.spell-mirror') as HTMLElement
+  expect(mirror.style.paddingRight).toBe('0px')
+
+  // jsdom has no layout: stand in for the scrollbar the new line brings up.
+  Object.defineProperty(input, 'offsetWidth', { value: 200 })
+  Object.defineProperty(input, 'clientWidth', { value: 185 })
+  input.style.borderWidth = '0px'
+  input.style.padding = '0px'
+  input.value = 'helo\n'
+  input.scrollTop = 30
+  input.dispatchEvent(new Event('input'))
+
+  expect(mirror.style.paddingRight).toBe('15px')
+  expect(mirror.scrollTop).toBe(30)
+  // The empty last line only has height when another break follows it.
+  expect(mirror.textContent).toBe('helo\n\n')
+})
