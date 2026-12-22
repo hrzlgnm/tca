@@ -322,6 +322,12 @@
       ? `Cannot book work on ${absenceSpanText(landsOn)}: ${absenceTypeLabel(landsOn.absenceType)}`
       : null
   })
+  /** Whether the span was ever refused: the confirm view then shows its
+   * fields, and keeps them while the user moves it somewhere allowed. */
+  let wasRefused = $state(false)
+  $effect(() => {
+    if (refusal) wasRefused = true
+  })
   const bookable = $derived(!busy && !uncertain && !refusal && length > 0 && timesOnGrid)
 
   /** A picked time must leave a span that can book (#207): any other end
@@ -467,7 +473,7 @@
     }
   }
   // Clockodo refuses every read until the login is back.
-  if (untrack(() => entryTarget || !tracker?.needsLogin)) readChoices()
+  if (untrack(() => !tracker?.needsLogin)) readChoices()
 
   /** Where the stepper stands relative to what is still unchosen: the index
    * of the first step without a value, or past the last step (confirm). */
@@ -1259,7 +1265,7 @@
           )}{#if billable}
             <Billable />{/if}
         </p>
-        {#if !pickers || listsFailed}
+        {#if !pickers || listsFailed || wasRefused}
           {@render whenFields()}
         {/if}
       {:else}
@@ -1379,7 +1385,7 @@
       <div class="actions">
         {@render deleteEntryButton()}
         {@render retryButton()}
-        {#if tracker?.needsLogin}
+        {#if tracker?.needsLogin && !listsFailed}
           <button type="button" onclick={() => onclose()}>Close</button>
         {/if}
       </div>

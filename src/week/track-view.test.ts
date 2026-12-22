@@ -2926,6 +2926,51 @@ test.each([
   },
 )
 
+test('an entry opened while login is needed asks Clockodo nothing', async () => {
+  const calls = serve({ tracker: { ...ada, needsLogin: true }, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(within(dialog).getByText(/Clockodo needs login/)).toBeTruthy()
+  expect(within(dialog).getAllByRole('button', { name: 'Close' })).toHaveLength(1)
+  const asked = calls.map(([cmd]) => cmd)
+  expect(asked).not.toContain('get_clockodo_pickers')
+  expect(asked).not.toContain('get_customer_booking_preferences')
+})
+
+test('a refused remembered booking can be moved off the locked day in place', async () => {
+  serve({
+    tracker: { ...ada, editLock: '2026-12-15' },
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+    pickers: entryPickers,
+    suggestion: {
+      choice: { customerId: 1, projectId: null, subprojectId: null, serviceId: 5, billable: true },
+      customer: 'Acme',
+      project: null,
+      subproject: null,
+      service: 'Meetings',
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  const dialog = await screen.findByRole('dialog', { name: 'Track in Clockodo' })
+  const book = await within(dialog).findByRole('button', { name: /^Book/ })
+  expect(book).toHaveProperty('disabled', true)
+  const day = within(dialog).getByLabelText('Day')
+  day.focus()
+  await fireEvent.input(day, { target: { value: '2026-12-16' } })
+
+  // The fields stay, and keep the focus, once the refusal is gone.
+  expect(within(dialog).queryByRole('alert')).toBeNull()
+  expect(document.activeElement).toBe(day)
+  expect(day.isConnected).toBe(true)
+  expect(book).toHaveProperty('disabled', false)
+})
+
 test('an entry moved onto a locked day is refused by the Track dialog (#569)', async () => {
   serve({
     tracker: { ...ada, editLock: '2026-12-14' },
