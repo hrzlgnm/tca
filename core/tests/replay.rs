@@ -5599,6 +5599,56 @@ fn an_invitation_names_its_organizer_even_if_the_server_lost_it() {
 }
 
 #[test]
+fn a_split_that_invites_names_its_organizer_even_if_the_server_lost_it() {
+    let series = hosted().replace("SUMMARY:", "RRULE:FREQ=DAILY;COUNT=5\r\nSUMMARY:");
+    let bare: String = series
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("ATTENDEE") && !line.starts_with("ORGANIZER"))
+        .collect();
+    // What the server returns once the old Series is truncated.
+    let head = bare.replace("COUNT=5", "UNTIL=20261216T085959Z");
+    let served_tail = series.replace("UID:invite@tca", "UID:tail@tca");
+    let meeting = Meeting::new(
+        &series,
+        vec![
+            answer("GET", "/cal/a.ics", "200 OK", &bare, Some("\"2\"")),
+            answer("PUT", "/cal/a.ics", "204 No Content", "", Some("\"3\"")),
+            answer("GET", "/cal/a.ics", "200 OK", &head, Some("\"3\"")),
+            answer("PUT", "/cal/tail.ics", "201 Created", "", Some("\"1\"")),
+            answer(
+                "GET",
+                "/cal/tail.ics",
+                "200 OK",
+                &served_tail,
+                Some("\"1\""),
+            ),
+        ],
+    );
+    pending::queue_split(
+        &mut lock(&meeting.store),
+        &meeting.target(),
+        "20261216T090000Z",
+        "tail@tca",
+        "/cal/tail.ics",
+        Some(Changes {
+            organizer: Some("mailto:me@example.com".into()),
+            attendees: vec![guest("new@example.org")],
+            ..Changes::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(meeting.push().conflicts, 0);
+    let requests = meeting.requests();
+    let tail = requests
+        .iter()
+        .find(|request| request.starts_with("PUT /cal/tail.ics"))
+        .unwrap()
+        .replace("\r\n ", "");
+    assert!(tail.contains("mailto:new@example.org"), "{tail}");
+    assert!(tail.contains("ORGANIZER:mailto:me@example.com"), "{tail}");
+}
+
+#[test]
 fn a_reply_survives_the_organizers_update_and_writes_only_its_answer() {
     let updated = INVITATION.replace("SUMMARY:", "SEQUENCE:7\r\nLOCATION:Moved here\r\nSUMMARY:");
     let answered = updated.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED");
