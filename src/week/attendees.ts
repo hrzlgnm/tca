@@ -3,9 +3,15 @@
 
 // Attendees as the popover writes and reads them.
 
-import type { AttendeeInput, AttendeeView, DeliveryState, Partstat } from '../contract'
+import type {
+  AttendeeInput,
+  AttendeeRole,
+  AttendeeView,
+  DeliveryState,
+  Partstat,
+} from '../contract'
 
-export const PARTSTAT_LABEL: Record<Partstat, string> = {
+const PARTSTAT_LABEL: Record<Partstat, string> = {
   accepted: 'accepted',
   declined: 'declined',
   tentative: 'maybe',
@@ -15,12 +21,26 @@ export const PARTSTAT_LABEL: Record<Partstat, string> = {
 }
 
 /** What the server says about an Invitation on its way. */
-export const DELIVERY_LABEL: Record<DeliveryState, string> = {
+const DELIVERY_LABEL: Record<DeliveryState, string> = {
   pending: 'sending',
   sent: 'sent',
   delivered: 'delivered',
   failed: 'not delivered',
 }
+
+/** How someone takes part, where it is not the plain "required". */
+const ROLE_LABEL: Record<AttendeeRole, string> = {
+  chair: 'chair',
+  required: '',
+  optional: 'optional',
+  informed: 'for information',
+}
+
+/** An attendee's role, answer and delivery in one line. */
+export const attendeeSummary = ({ role, partstat, delivery }: AttendeeView) =>
+  [ROLE_LABEL[role], PARTSTAT_LABEL[partstat], delivery ? DELIVERY_LABEL[delivery] : '']
+    .filter(Boolean)
+    .join(', ')
 
 export const sameAddress = (one: string, other: string) => asciiLower(one) === asciiLower(other)
 const asciiLower = (text: string) => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase())

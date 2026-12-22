@@ -72,6 +72,7 @@ export function anOccurrence(overrides: Partial<OccurrenceView> = {}): Occurrenc
     calendarDisabled: false,
     declined: false,
     pending: false,
+    deliveryFailed: false,
     conflict: false,
     ...overrides,
   }

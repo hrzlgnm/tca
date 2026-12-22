@@ -876,6 +876,7 @@ fn get_range_joins_a_week_in_time_order_with_zoned_times() {
             "calendarReadOnly": false,
             "calendarDisabled": false,
             "declined": false,
+            "deliveryFailed": false,
             "pending": false,
             "conflict": false,
         })
@@ -1069,6 +1070,7 @@ fn a_stored_partstat_reads_as_sent_and_a_delivery_failure_as_failed() {
     let detail =
         json_of(contract::get_occurrence(&f.store, &id(f.cal, "invite@tca", None), "UTC").unwrap());
     assert_eq!(detail["replyState"], "sent");
+    assert_eq!(detail["occurrence"]["deliveryFailed"], false);
 
     let failed = answered.replace(
         "ORGANIZER;CN=Chair:",
@@ -1080,6 +1082,7 @@ fn a_stored_partstat_reads_as_sent_and_a_delivery_failure_as_failed() {
     let detail =
         json_of(contract::get_occurrence(&f.store, &id(f.cal, "invite@tca", None), "UTC").unwrap());
     assert_eq!(detail["replyState"], "failed");
+    assert_eq!(detail["occurrence"]["deliveryFailed"], true);
 }
 
 #[test]
@@ -7548,13 +7551,28 @@ fn only_a_failed_invitation_is_sent_again() {
     f.store
         .record_server_copy(f.cal, href, Some("\"2\""), raw.as_bytes())
         .unwrap();
-    assert_eq!(detail_of(&f, &hosted)["attendees"][0]["delivery"], "failed");
+    let detail = detail_of(&f, &hosted);
+    assert_eq!(detail["attendees"][0]["delivery"], "failed");
+    assert_eq!(detail["occurrence"]["deliveryFailed"], true);
     contract::retry_invitation(&mut f.store, &hosted, "one@example.org", "UTC").unwrap();
     // On its way again, and not to be asked for twice.
     let detail = detail_of(&f, &hosted);
     assert_eq!(detail["attendees"][0]["delivery"], Value::Null);
     assert_eq!(detail["occurrence"]["pending"], true);
     contract::retry_invitation(&mut f.store, &hosted, "one@example.org", "UTC").unwrap_err();
+}
+
+#[test]
+fn a_failed_delivery_between_others_is_not_the_users_concern() {
+    let mut f = fixture();
+    let shared = add_meeting(
+        &mut f,
+        "chair@example.org",
+        "other@example.org\r\nATTENDEE;SCHEDULE-STATUS=5.1:mailto:third@example.org",
+    );
+    let detail = detail_of(&f, &shared);
+    assert_eq!(emails(&detail), ["other@example.org", "third@example.org"]);
+    assert_eq!(detail["occurrence"]["deliveryFailed"], false);
 }
 
 #[test]

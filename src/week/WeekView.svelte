@@ -1113,6 +1113,7 @@
       calendarDisabled: false,
       declined: false,
       pending: true,
+      deliveryFailed: false,
       conflict: false,
     }
   }
@@ -1179,7 +1180,20 @@
         ? 'Its Calendar is disabled'
         : occurrence.calendarReadOnly
           ? 'Its Calendar is read-only'
-          : 'Only a Reply can change it'
+          : occurrence.isInvitation
+            ? 'Only a Reply can change it'
+            : 'Only its organizer can change it'
+  /** What is unsettled about an Occurrence, for its card's mark. */
+  const unsettled = (occurrence: OccurrenceView) =>
+    occurrence.conflict
+      ? 'Not synced: a Conflict waits for you'
+      : occurrence.pending
+        ? 'Not synced yet'
+        : occurrence.deliveryFailed
+          ? occurrence.isInvitation
+            ? 'Your Reply could not be delivered'
+            : 'An Invitation could not be delivered'
+          : undefined
   /** Its Calendar is listed and still on the server. */
   const calendarPresent = (occurrence: OccurrenceView) =>
     calendars.some((calendar) => calendar.id === occurrence.id.calendarId && !calendar.gone)
@@ -4135,8 +4149,11 @@
               ghost: ghostBar,
               declined: bar.occurrence.declined,
               selected: key(bar.occurrence) === selectedKey,
+              pending: bar.occurrence.pending,
+              conflict: bar.occurrence.conflict || bar.occurrence.deliveryFailed,
             },
           ]}
+          title={unsettled(bar.occurrence)}
           data-key={key(bar.occurrence)}
           aria-label="{bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter
             ? ' ›'
@@ -4235,7 +4252,7 @@
                       stacked: card.lane > 0 && card.lanes === 2,
                       short: card.end - card.start < 0.5,
                       pending: card.occurrence.pending,
-                      conflict: card.occurrence.conflict,
+                      conflict: card.occurrence.conflict || card.occurrence.deliveryFailed,
                     },
                   ]}
                   data-key={ghostly ? 'ghost' : key(card.occurrence)}
@@ -4246,11 +4263,7 @@
                     : ''}{classOf ? `, ${classOf}` : ''}{card.occurrence.declined
                     ? ', declined'
                     : ''}{isTracked(card.occurrence) ? ', tracked' : ''}"
-                  title={card.occurrence.conflict
-                    ? 'Not synced: a Conflict waits for you'
-                    : card.occurrence.pending
-                      ? 'Not synced yet'
-                      : undefined}
+                  title={unsettled(card.occurrence)}
                   style="top:{card.start * HOUR + 1}px; height:{Math.max(
                     card.end - card.start,
                     MIN_CARD_HOURS,
@@ -5362,7 +5375,9 @@
     cursor: pointer;
   }
   .ev.pending::after,
-  .ev.conflict::after {
+  .ev.conflict::after,
+  .ad.pending::after,
+  .ad.conflict::after {
     content: '';
     position: absolute;
     top: 6px;
@@ -5372,10 +5387,12 @@
     border-radius: 50%;
     background: var(--muted);
   }
-  .ev.conflict {
+  .ev.conflict,
+  .ad.conflict {
     border-color: #d9473f;
   }
-  .ev.conflict::after {
+  .ev.conflict::after,
+  .ad.conflict::after {
     background: #d9473f;
   }
   .t {

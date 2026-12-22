@@ -8,8 +8,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    contract::{ApiError, ErrorKind},
-    ical::{AttendeeChange, AttendeeRole, Party, bare_address},
+    contract::{ApiError, ErrorKind, Partstat},
+    ical::{AttendeeChange, AttendeeRole, Party, People, bare_address},
+    views,
 };
 
 /// An attendee as the user lists them.
@@ -66,6 +67,27 @@ impl DeliveryState {
             code if code.starts_with(['3', '5']) => Some(Self::Failed),
             _ => None,
         }
+    }
+}
+
+/// Whether the server reports a failed delivery that is `me`'s to repair: of
+/// any Invitation to a meeting they organize, or of their own Reply.
+pub(crate) fn delivery_failed(people: &People, me: &[String]) -> bool {
+    let Some(organizer) = &people.organizer else {
+        return false;
+    };
+    let failed = |party: &Party| {
+        DeliveryState::of(party.schedule_status.as_deref()) == Some(DeliveryState::Failed)
+    };
+    if organizer.is_me(me) {
+        people.attendees.iter().any(failed)
+    } else {
+        people.me(me).is_some_and(|mine| {
+            !matches!(
+                views::partstat(mine.partstat.as_deref()),
+                Partstat::NeedsAction
+            )
+        }) && failed(organizer)
     }
 }
 

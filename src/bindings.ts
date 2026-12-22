@@ -773,6 +773,11 @@ export type OccurrenceView = {
 	calendarDisabled: boolean,
 	/**  An Invitation the user declined: not planned time. */
 	declined: boolean,
+	/**
+	 *  The server could not deliver the user's Reply, or an Invitation to
+	 *  an Event they organize.
+	 */
+	deliveryFailed: boolean,
 	pending: boolean,
 	conflict: boolean,
 };
