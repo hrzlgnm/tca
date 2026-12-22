@@ -302,14 +302,14 @@
   /** Why Time tracking refuses the span, or null. Checked live, so moving
    * the span clears it or brings it up. */
   const refusal = $derived.by(() => {
-    if (!times) return null
     // An entry that may not change where it is says so itself (`reason`);
     // any other span, moved or copied, is checked where it lands.
     if (!(entryTarget?.apply === 'update' && entryTarget.reason)) {
       if (tracker?.needsLogin) return 'Clockodo needs login: reconnect before booking.'
       const lock = tracker?.editLock
-      if (lock && day < lock) return `Entries before ${lock} are locked by the edit lock.`
+      if (lock && day && day < lock) return `Entries before ${lock} are locked by the edit lock.`
     }
+    if (!times) return null
     // Work never lands on a non-working Absence (#128), the same rule as
     // dragging there. An entry edited in place may stay on the one it is
     // already on; a copy is new work.
@@ -1379,6 +1379,9 @@
       <div class="actions">
         {@render deleteEntryButton()}
         {@render retryButton()}
+        {#if tracker?.needsLogin}
+          <button type="button" onclick={() => onclose()}>Close</button>
+        {/if}
       </div>
     {/if}
     {#if refusal}<p class="error" role="alert">{refusal}</p>{/if}

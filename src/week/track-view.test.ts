@@ -2891,6 +2891,12 @@ test.each([
     const calls = serve({
       tracker,
       occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+      pickers: {
+        customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+        projects: [],
+        subprojects: [],
+        services: [{ id: 5, name: 'Meetings' }],
+      },
     })
     render(WeekView, { zone: 'UTC' })
 
@@ -2899,8 +2905,22 @@ test.each([
     await fireEvent.keyDown(window, { key: 'c' })
     const dialog = await screen.findByRole('dialog', { name: 'Track in Clockodo' })
     expect(within(dialog).getByRole('alert').textContent).toMatch(message)
-    // Without a login Clockodo is not even asked.
+    if (!tracker.needsLogin) {
+      await fireEvent.click(await within(dialog).findByRole('button', { name: 'Acme' }))
+      await fireEvent.click(await within(dialog).findByRole('button', { name: 'No project' }))
+    }
+    // An unfinished span changes nothing about either.
+    await fireEvent.input(within(dialog).getByLabelText('End date'), {
+      target: { value: '' },
+    })
+    expect(within(dialog).getByRole('alert').textContent).toMatch(message)
+    expect(within(dialog).queryByText('Asking Clockodo…')).toBeNull()
+    // Without a login Clockodo is not even asked, so the dialog offers a way out.
+    const close = within(dialog).queryByRole('button', { name: 'Close' })
+    expect(!!close).toBe(!!tracker.needsLogin)
     if (tracker.needsLogin) {
+      await fireEvent.click(close!)
+      expect(screen.queryByRole('dialog')).toBeNull()
       expect(calls.map(([cmd]) => cmd)).not.toContain('get_clockodo_booking_pickers')
     }
   },
