@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 use tca_core::{
-    contract::{self, ErrorKind, EventFields, NewEvent, OccurrenceId, RangeQuery, Scope},
+    contract::{self, ApiError, ErrorKind, EventFields, NewEvent, OccurrenceId, RangeQuery, Scope},
     ical::{EventClass, Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceFrequency},
     pending,
     store::{CalendarId, NewAccount, Store, SubscriptionKind, Target},
@@ -1633,17 +1633,14 @@ fn an_invitation_series_is_deleted_whole_never_by_occurrence() {
     assert_eq!(changes[0].intent["invitation"], true);
 }
 
-#[test]
-fn an_event_i_organize_with_attendees_stays_read_only() {
-    let mut f = fixture();
-    // What discovery stores from the principal's address set.
-    f.store
-        .set_account_user_addresses(f.account, &["me@example.org".into()])
-        .unwrap();
+/// An Event `organizer` runs, with `attendee` invited.
+fn add_meeting(f: &mut Fixture, organizer: &str, attendee: &str) -> OccurrenceId {
     let raw = STANDUP.replace("standup@tca", "hosted@tca").replace(
         "SUMMARY:Standup",
-        "SUMMARY:Hosted\r\nORGANIZER:mailto:me@example.org\r\n\
-             ATTENDEE;PARTSTAT=ACCEPTED:mailto:other@example.org",
+        &format!(
+            "SUMMARY:Hosted\r\nORGANIZER:mailto:{organizer}\r\n\
+             ATTENDEE;PARTSTAT=ACCEPTED:mailto:{attendee}"
+        ),
     );
     f.store
         .record_server_copy(
@@ -1653,21 +1650,99 @@ fn an_event_i_organize_with_attendees_stays_read_only() {
             raw.as_bytes(),
         )
         .unwrap();
-    let hosted = id(f.cal, "hosted@tca", None);
-    for err in [
-        contract::delete_event(&mut f.store, &hosted, Scope::All, "UTC").unwrap_err(),
-        contract::update_event(
-            &mut f.store,
-            &hosted,
-            &fields(Some("X"), None, None),
-            Scope::All,
-            "UTC",
-        )
-        .unwrap_err(),
-    ] {
-        assert_eq!(err.kind, ErrorKind::ReadOnly);
+    id(f.cal, "hosted@tca", None)
+}
+
+fn retitle(f: &mut Fixture, id: &OccurrenceId) -> Result<contract::MutationResult, ApiError> {
+    contract::update_event(
+        &mut f.store,
+        id,
+        &fields(Some("Renamed"), None, None),
+        Scope::All,
+        "UTC",
+    )
+}
+
+#[test]
+fn an_event_i_organize_with_attendees_is_mine_to_change_under_any_alias() {
+    for organizer in ["me@example.org", "Alias@Example.org"] {
+        let mut f = fixture();
+        // What discovery stores from the principal's address set.
+        f.store
+            .set_account_user_addresses(
+                f.account,
+                &[
+                    "mailto:me@example.org".into(),
+                    "mailto:alias@example.org".into(),
+                ],
+            )
+            .unwrap();
+        let hosted = add_meeting(&mut f, organizer, "other@example.org");
+        let edited = json_of(retitle(&mut f, &hosted).unwrap());
+        assert_eq!(edited["upserted"][0]["title"], "Renamed");
+        assert_eq!(edited["upserted"][0]["readOnly"], false);
+        assert_eq!(edited["upserted"][0]["isInvitation"], false);
+
+        contract::delete_event(&mut f.store, &hosted, Scope::All, "UTC").unwrap();
+        let changes = f.store.pending_changes().unwrap();
+        assert_eq!(changes.last().unwrap().kind, "delete");
+        assert_eq!(changes.last().unwrap().intent["invitation"], false);
     }
+}
+
+#[test]
+fn a_shared_event_someone_else_organizes_without_me_stays_read_only() {
+    let mut f = fixture();
+    let hosted = add_meeting(&mut f, "chair@example.org", "other@example.org");
+    assert_eq!(
+        retitle(&mut f, &hosted).unwrap_err().kind,
+        ErrorKind::ReadOnly
+    );
+    let err = contract::delete_event(&mut f.store, &hosted, Scope::All, "UTC").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
     assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}
+
+#[test]
+fn without_a_known_address_no_meeting_is_mine() {
+    let mut f = fixture_for_address("");
+    let hosted = add_meeting(&mut f, "me@example.org", "other@example.org");
+    assert_eq!(
+        retitle(&mut f, &hosted).unwrap_err().kind,
+        ErrorKind::ReadOnly
+    );
+    let err = contract::delete_event(&mut f.store, &hosted, Scope::All, "UTC").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+    assert!(err.message.contains("email address"), "{}", err.message);
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}
+
+/// Puts the Calendar in a state that refuses every write.
+fn close_calendar(f: &mut Fixture, state: &str) {
+    match state {
+        "read-only" => {
+            f.store.set_calendar_read_only(f.cal, true).unwrap();
+        }
+        "disabled" => {
+            f.store.set_calendar_disabled(f.cal, true).unwrap();
+        }
+        _ => f.store.mark_calendar_gone(f.cal).unwrap(),
+    };
+}
+
+#[test]
+fn an_event_i_organize_still_respects_its_calendar_state() {
+    for state in ["read-only", "disabled", "gone"] {
+        let mut f = fixture();
+        let hosted = add_meeting(&mut f, "me@example.org", "other@example.org");
+        close_calendar(&mut f, state);
+        assert_eq!(
+            retitle(&mut f, &hosted).unwrap_err().kind,
+            ErrorKind::ReadOnly,
+            "{state}"
+        );
+        assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+    }
 }
 
 #[test]
@@ -1740,15 +1815,7 @@ fn deleting_an_invitation_respects_its_calendar_state() {
         f.store
             .set_account_user_addresses(f.account, &["me@example.org".into()])
             .unwrap();
-        match state {
-            "read-only" => {
-                f.store.set_calendar_read_only(f.cal, true).unwrap();
-            }
-            "disabled" => {
-                f.store.set_calendar_disabled(f.cal, true).unwrap();
-            }
-            _ => f.store.mark_calendar_gone(f.cal).unwrap(),
-        };
+        close_calendar(&mut f, state);
         let err = contract::delete_event(
             &mut f.store,
             &id(f.cal, "invite@tca", None),

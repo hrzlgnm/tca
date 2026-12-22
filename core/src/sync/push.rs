@@ -435,7 +435,7 @@ impl Sync {
                 &fresh.raw,
                 None,
             )?;
-            if !intent.is_reply() && event.organizer_with_attendees() {
+            if !intent.is_reply() && event.organized_by_another(&me_in(store, calendar)?) {
                 return Ok(Outcome::at(
                     OutcomeKind::Conflict(pending::READ_ONLY.into()),
                     change.revision,
@@ -825,6 +825,7 @@ impl Sync {
             // from the stored row. The phase is claimed only now,
             // after the read: an unreadable source (401, outage) must
             // not trap the move in Attempted.
+            let me = me_in(store, calendar)?;
             let put_raw = match self.read_resource(creds, &source_url) {
                 Ok(Some(fresh)) => {
                     copied_etag = fresh.etag.clone();
@@ -842,9 +843,9 @@ impl Sync {
                                 revision,
                             ));
                         }
-                        Ok(fresh_event) if fresh_event.organizer_with_attendees() => {
-                            // The Event became an Invitation on the
-                            // server after queueing: like an ordinary
+                        Ok(fresh_event) if fresh_event.organized_by_another(&me) => {
+                            // The Event became another organizer's on
+                            // the server after queueing: like an ordinary
                             // edit replay, leave it untouched.
                             if phase == SplitPhase::Attempted
                                 && let Some(rev) = release(store, revision)?
@@ -1308,15 +1309,7 @@ impl Sync {
             // action. An unreadable copy can't be told, so it is not
             // deleted either.
             if invitation {
-                let me = {
-                    let store = lock(store);
-                    store
-                        .accounts()?
-                        .into_iter()
-                        .find(|account| Some(account.id) == calendar.account)
-                        .map(|account| account_addresses(&account))
-                        .unwrap_or_default()
-                };
+                let me = me_in(store, calendar)?;
                 // No address to tell the user by: never guess the Event is
                 // theirs to delete.
                 if me.is_empty() {
@@ -1574,7 +1567,7 @@ impl Sync {
                 }
                 Fresh::Unavailable => return Ok(Outcome::at(OutcomeKind::RetryLater, revision)),
             };
-            if event.organizer_with_attendees() {
+            if event.organized_by_another(&me_in(store, calendar)?) {
                 return Ok(Outcome::at(
                     OutcomeKind::Conflict(pending::READ_ONLY.into()),
                     revision,
@@ -1988,6 +1981,17 @@ fn classify(err: SyncError) -> Result<OutcomeKind, SyncError> {
 /// [`classify`], settled at the revision the failed push was working at.
 fn settle_failure(err: SyncError, revision: u32) -> Result<Outcome, SyncError> {
     Ok(Outcome::at(classify(err)?, revision))
+}
+
+/// The addresses the user is known by in `calendar`'s Account; empty when
+/// none is known.
+fn me_in(store: &Mutex<Store>, calendar: &StoredCalendar) -> Result<Vec<String>, SyncError> {
+    Ok(lock(store)
+        .accounts()?
+        .iter()
+        .find(|account| Some(account.id) == calendar.account)
+        .map(account_addresses)
+        .unwrap_or_default())
 }
 
 fn parse_fresh(raw: &[u8]) -> Result<EventResource, ()> {

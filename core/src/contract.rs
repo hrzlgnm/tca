@@ -263,8 +263,8 @@ pub struct OccurrenceView {
     pub is_invitation: bool,
     /// Written in a zone other than the Display zone.
     pub foreign_zone: bool,
-    /// tca may not change it: its Calendar is read-only or gone, or only
-    /// a Reply (and Reminders) may change it in v1.
+    /// tca may not change it: its Calendar takes no writes, or it is a
+    /// Meeting that is not the user's to change (ADR 0024).
     pub read_only: bool,
     /// The read-only cause is a Read-only Calendar, not the Event itself.
     pub calendar_read_only: bool,
@@ -3066,12 +3066,12 @@ pub(crate) fn editable(
             "only an Invitation from someone else can be answered",
         ));
     }
-    if local.event.organizer_with_attendees() {
+    if local.event.organized_by_another(context.me(local.calendar)) {
         let may_change = match write {
             Write::Reminders => true,
             Write::Reply => true,
-            // An incoming Invitation is the one Event with attendees the
-            // user may delete whole; one they organize stays read-only.
+            // Another organizer's Event is the user's to delete only as an
+            // Invitation to them.
             Write::Delete if !context.is_invitation(&local) => false,
             // Without an address, the user can't be told from any other
             // attendee: never guess that the Event is theirs to delete.
@@ -3088,7 +3088,7 @@ pub(crate) fn editable(
         if !may_change {
             return Err(ApiError::new(
                 ErrorKind::ReadOnly,
-                "an Event with attendees can't be changed in tca yet, only answered",
+                "only its organizer can change an Event with attendees",
             ));
         }
     }

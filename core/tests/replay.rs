@@ -412,6 +412,75 @@ fn an_invitation_delete_replays_as_a_resource_delete_not_a_reply() {
     assert!(lock(&store).pending_changes().unwrap().is_empty());
 }
 
+/// [`INVITATION`] with the user as its organizer.
+fn hosted() -> String {
+    INVITATION
+        .replace("boss@example.org", "me@example.com")
+        .replace(
+            "RSVP=TRUE:mailto:me@example.com",
+            "RSVP=TRUE:mailto:guest@example.org",
+        )
+}
+
+#[test]
+fn an_edit_of_a_meeting_pushes_only_while_the_user_organizes_it() {
+    for (served, lands) in [(hosted(), true), (INVITATION.to_owned(), false)] {
+        let served: &'static str = Box::leak(served.into());
+        let mut script = vec![Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: served,
+            headers: vec![("ETag", "\"1\"")],
+        }];
+        if lands {
+            script.push(Exchange {
+                method: "PUT",
+                path: "/cal/a.ics",
+                status: "204 No Content",
+                body: "",
+                headers: vec![],
+            });
+            script.push(Exchange {
+                method: "GET",
+                path: "/cal/a.ics",
+                status: "200 OK",
+                body: Box::leak(hosted().replace("SUMMARY:", "SUMMARY:Moved ").into()),
+                headers: vec![("ETag", "\"2\"")],
+            });
+        }
+        let (base, requests, extra, _guard) = scripted(script);
+        let (_dir, store, creds, cal) = fake_store(&base);
+        lock(&store)
+            .set_account_user_addresses(creds.account, &["me@example.com".into()])
+            .unwrap();
+        lock(&store)
+            .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), hosted().as_bytes())
+            .unwrap();
+        pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+        let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+        let seen = requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        if lands {
+            assert_eq!((report.pushed, report.conflicts), (1, 0));
+            assert!(seen[1].contains("SUMMARY:Mine"), "{}", seen[1]);
+            assert!(
+                seen[1]
+                    .contains("ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:guest@example.org")
+            );
+        } else {
+            assert_eq!((report.pushed, report.conflicts), (0, 1));
+            assert!(matches!(
+                &lock(&store).pending_changes().unwrap()[0].state,
+                ChangeState::Conflict(reason) if reason == pending::READ_ONLY
+            ));
+        }
+        assert!(extra.try_recv().is_err());
+    }
+}
+
 #[test]
 fn an_invitation_delete_conflicts_when_the_copy_is_no_longer_an_invitation() {
     for (name, served, reason) in [

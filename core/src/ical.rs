@@ -3611,23 +3611,26 @@ impl EventResource {
         organized && has_attendees && names_me
     }
 
-    /// Whether the Event is read-only for editing in v1: it has an
-    /// organizer and attendees to tell. That covers Invitations organized
-    /// by someone else and Events the user organizes with attendees —
-    /// editing those returns with sending Invitations (spec, Out of
-    /// scope). Only a Reply (and a Reminder) may still be written.
+    /// Whether the Event is another organizer's meeting, so its fields are
+    /// not the user's to change: it has an organizer and attendees to tell,
+    /// and `me` does not organize every component that names an organizer.
+    /// Without an address to tell the user by, any such Event counts as
+    /// another's. Only a Reply, a Reminder and the delete of an Invitation
+    /// may still be written.
+    pub fn organized_by_another(&self, me: &[String]) -> bool {
+        self.organizer_with_attendees()
+            && self
+                .vevents()
+                .filter_map(|event| people_in(event).organizer)
+                .any(|organizer| !organizer.is_me(me))
+    }
+
+    /// Whether the Event is a meeting: it has an organizer and attendees to
+    /// tell, whoever organizes it.
     pub fn organizer_with_attendees(&self) -> bool {
-        let cal = self.cst.decode();
-        events(&cal.components).any(|event| {
-            // Presence, not decoded text: ORGANIZER decodes as a calendar
-            // address, never as the text value `text()` reads.
-            let has = |kind: IcalPropKind| {
-                event
-                    .props
-                    .iter()
-                    .any(|prop| matches!(&prop.name, IcalPropName::Kind(k) if *k == kind))
-            };
-            has(IcalPropKind::Organizer) && has(IcalPropKind::Attendee)
+        self.vevents().any(|event| {
+            let people = people_in(event);
+            people.organizer.is_some() && !people.attendees.is_empty()
         })
     }
 
