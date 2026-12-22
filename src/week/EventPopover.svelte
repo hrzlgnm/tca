@@ -75,14 +75,7 @@
   import { CLASS_LABEL, CLASS_ICON, EVENT_CLASSES } from './event-class'
   import { spellcheck } from '../spell/spellcheck'
   import type { ApiError, AttendeeInput, ErrorField } from '../contract'
-  import {
-    DELIVERY_LABEL,
-    PARTSTAT_LABEL,
-    inputsOf,
-    parseAttendee,
-    sameAddress,
-    sameAttendees,
-  } from './attendees'
+  import { attendeeSummary, inputsOf, parseAttendee, sameAddress, sameAttendees } from './attendees'
 
   let {
     anchor,
@@ -1208,7 +1201,7 @@
           {#each detail.attendees as attendee (attendee.email)}
             <li>
               {attendee.name ?? attendee.email}{attendee.isMe ? ' (you)' : ''}
-              <span class="answer">{PARTSTAT_LABEL[attendee.partstat]}</span>
+              <span class="answer">{attendeeSummary(attendee)}</span>
             </li>
           {/each}
         </ul>
@@ -1247,14 +1240,16 @@
           {/if}
         </div>
       {/if}
-      <p class="muted">
+      <p>
         {occurrence?.calendarDisabled
           ? 'Its Calendar is disabled.'
           : occurrence?.calendarReadOnly
             ? 'Its Calendar is read-only.'
             : deletable
               ? 'Only a Reply can change it; Delete removes it.'
-              : 'Only a Reply can change it.'}
+              : occurrence?.isInvitation
+                ? 'Only a Reply can change it.'
+                : 'Only its organizer can change it.'}
       </p>
       {#if detail?.meetingUrl}
         <div class="actions">
@@ -1592,14 +1587,7 @@
                 <li class="chip">
                   {attendee.name ? `${attendee.name} <${attendee.address}>` : attendee.address}
                   {#if state}
-                    <span class="answer">
-                      {[
-                        PARTSTAT_LABEL[state.partstat],
-                        state.delivery && DELIVERY_LABEL[state.delivery],
-                      ]
-                        .filter(Boolean)
-                        .join(', ')}
-                    </span>
+                    <span class="answer">{attendeeSummary(state)}</span>
                   {/if}
                   {#if state?.delivery === 'failed' && onresend}
                     <button

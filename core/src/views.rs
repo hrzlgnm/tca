@@ -12,6 +12,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
 use crate::{
     account::account_addresses,
+    attendees,
     contract::{
         ApiError, CalendarView, Moment, OccurrenceId, OccurrenceView, Partstat, SubscriptionView,
         ZonedTime, find_event,
@@ -312,6 +313,7 @@ pub(crate) fn view(
         calendar_read_only: facts.calendar_read_only,
         calendar_disabled: facts.calendar_disabled,
         declined: facts.invitation && declined(local, one, &facts.me),
+        delivery_failed: attendees::delivery_failed(&local.event.people(&written), &facts.me),
         pending: local.pending,
         conflict: local.conflict,
     }

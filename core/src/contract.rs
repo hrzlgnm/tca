@@ -273,6 +273,9 @@ pub struct OccurrenceView {
     pub calendar_disabled: bool,
     /// An Invitation the user declined: not planned time.
     pub declined: bool,
+    /// The server could not deliver the user's Reply, or an Invitation to
+    /// an Event they organize.
+    pub delivery_failed: bool,
     pub pending: bool,
     pub conflict: bool,
 }

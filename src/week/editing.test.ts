@@ -2336,14 +2336,14 @@ test('an Event someone else organizes without me stays read-only, with no Delete
   await screen.findByRole('article', { name: /Hosted/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'Delete' })
-  expect((await findToast()).textContent).toContain('Only a Reply')
+  expect((await findToast()).textContent).toContain('Only its organizer')
   expect(sent).toEqual([])
 
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Hosted' })
   await waitFor(() => expect(popover.textContent).toContain('Organized by Boss'))
   expect(within(popover).queryByRole('button', { name: 'Delete' })).toBeNull()
-  expect(popover.textContent).toContain('Only a Reply can change it.')
+  expect(popover.textContent).toContain('Only its organizer can change it.')
 })
 
 test.each([
@@ -4582,7 +4582,7 @@ test('the organizer sees every answer and delivery, and can retry a failed one',
     'listitem',
   )
   expect(ann.textContent).toContain('Ann <ann@example.com>')
-  expect(ann.textContent).toContain('accepted, delivered')
+  expect(ann.textContent).toContain('optional, accepted, delivered')
   expect(within(ann).queryByRole('button', { name: /Retry the Invitation/ })).toBeNull()
   expect(bob.textContent).toContain('no answer yet, not delivered')
   await fireEvent.click(
@@ -4780,4 +4780,50 @@ test('a new Event invites the attendees typed for it', async () => {
     'create_event',
     { event: { attendees: [{ address: 'ann@example.com', name: null, role: 'required' }] } },
   ])
+})
+
+test('an Invitation lists the attendees in order, with role, answer and delivery', async () => {
+  const invite = standup({ isInvitation: true, readOnly: true })
+  serve([invite], {
+    get_occurrence: () => ({
+      ...hostedDetail(invite),
+      organizer: { email: 'boss@example.com', name: 'Boss', isMe: false },
+    }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Standup')
+  const list = await within(popover).findByRole('list', { name: 'Attendees' })
+  const rows = within(list).getAllByRole('listitem')
+  expect(rows.map((row) => row.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+    'Ann optional, accepted, delivered',
+    'bob@example.com no answer yet, not delivered',
+  ])
+  // Another organizer's list is not the user's to edit.
+  expect(within(popover).queryByRole('textbox', { name: 'Add attendee' })).toBeNull()
+})
+
+test.each([
+  { state: { conflict: true }, says: 'Not synced: a Conflict waits for you' },
+  { state: { pending: true, deliveryFailed: true }, says: 'Not synced yet' },
+  { state: { deliveryFailed: true }, says: 'An Invitation could not be delivered' },
+  {
+    state: { deliveryFailed: true, isInvitation: true, readOnly: true },
+    says: 'Your Reply could not be delivered',
+  },
+])('a card marks what is unsettled: $says', async ({ state, says }) => {
+  serve([
+    standup(state),
+    timed('Offsite', '', '', { ...state, allDay: true, start: '2026-12-16', end: '2026-12-17' }),
+  ])
+  render(WeekView, { zone: 'UTC' })
+  for (const name of [/Standup/, /Offsite/]) {
+    const card = await screen.findByRole('article', { name })
+    expect(card.title).toBe(says)
+    // The label names what needs the user, not a change on its way.
+    const label = card.getAttribute('aria-label')!.toLowerCase()
+    expect(label.includes(says.toLowerCase())).toBe(says !== 'Not synced yet')
+    // The mark agrees with the words: waiting to be sent is no failure yet.
+    expect(card.classList.contains('conflict')).toBe(says !== 'Not synced yet')
+    expect(card.classList.contains('pending')).toBe(says === 'Not synced yet')
+  }
 })
