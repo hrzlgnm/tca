@@ -4912,6 +4912,49 @@ test.each([
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull())
 })
 
+test('a moved Invitation is marked, tells old and new, and is settled by “Got it”', async () => {
+  const invite = standup({ isInvitation: true, readOnly: true, changed: true })
+  const week = [invite]
+  const changes = [
+    {
+      subject: 'Event',
+      time: { from: 'Mon 14 Dec 2026, 08:00–08:15', to: 'Mon 14 Dec 2026, 09:00–09:15' },
+      location: { from: 'Room 1', to: 'no place' },
+    },
+  ]
+  let waiting = changes
+  const sent = serve(week, {
+    get_occurrence: () => ({ ...hostedDetail(week[0]), invitationChanges: waiting }),
+    dismiss_invitation_changes: () => {
+      week[0] = { ...invite, changed: false }
+      waiting = []
+      return null
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Standup')
+  const card = screen.getByRole('article', { name: /Standup.*, time or place changed/ })
+  expect(card.classList.contains('changed')).toBe(true)
+  const button = await within(popover).findByRole('button', { name: 'Got it' })
+  const note = document.getElementById(button.getAttribute('aria-describedby') ?? '')
+  expect(note?.closest('[role=status]')).toBeTruthy()
+  expect(note?.textContent).toContain('Mon 14 Dec 2026, 08:00–08:15')
+  expect(note?.textContent).toContain('Mon 14 Dec 2026, 09:00–09:15')
+  expect(note?.textContent).toContain('Room 1')
+  expect(note?.textContent).toContain('no place')
+
+  await fireEvent.click(button)
+  await waitFor(() =>
+    expect(sent).toEqual([
+      ['dismiss_invitation_changes', { id: invite.id, shown: changes, displayZone: 'UTC' }],
+    ]),
+  )
+  await waitFor(() => expect(within(popover).queryByRole('button', { name: 'Got it' })).toBeNull())
+  expect(screen.queryByRole('article', { name: /time or place changed/ })).toBeNull()
+  // The popover stays open, and so does its keyboard.
+  expect(popover.contains(document.activeElement)).toBe(true)
+})
+
 test('an open popover follows an Invitation that is cancelled meanwhile', async () => {
   const invite = standup({ isInvitation: true, readOnly: true })
   const week = [invite]

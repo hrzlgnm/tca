@@ -879,6 +879,7 @@ fn get_range_joins_a_week_in_time_order_with_zoned_times() {
             "cancelled": false,
             "unscheduled": false,
             "deliveryFailed": false,
+            "changed": false,
             "pending": false,
             "conflict": false,
         })

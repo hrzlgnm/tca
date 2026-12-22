@@ -11,6 +11,7 @@
     CalendarView,
     EventClass,
     EventFields,
+    InvitationChange,
     OccurrenceDetail,
     OccurrenceView,
     Partstat,
@@ -99,6 +100,7 @@
     onretry,
     onresend,
     onsettle,
+    ondismisschanges,
     settling = false,
   }: {
     anchor: Element | null
@@ -133,6 +135,8 @@
     onresend?: (address: string) => void
     /** Settles the Conflict on the Event: sends the change again, or drops it. */
     onsettle?: (changeId: number, how: 'retry' | 'discard') => void
+    /** The user has seen what the organizer changed, as listed. */
+    ondismisschanges?: (shown: InvitationChange[]) => void
     /** The decision is on its way: the buttons wait. */
     settling?: boolean
   } = $props()
@@ -1162,6 +1166,37 @@
   {/if}
 {/snippet}
 
+{#snippet changesNote()}
+  {const changes = $derived(detail?.invitationChanges ?? [])}
+  <div class="changes-note" role="status">
+    {#if changes.length > 0}
+      <div id="changes-text">
+        <p>The organizer changed this Invitation.</p>
+        {#each changes as { subject, time, location } (subject)}
+          {const of = $derived(subject === 'Event' ? '' : `${subject}: `)}
+          {#if time}<p>{of}Time: <s>{time.from}</s> → {time.to}</p>{/if}
+          {#if location}<p>{of}Place: <s>{location.from}</s> → {location.to}</p>{/if}
+        {/each}
+      </div>
+    {/if}
+  </div>
+  {#if changes.length > 0}
+    <div class="actions">
+      <button
+        type="button"
+        aria-describedby="changes-text"
+        onclick={(event) => {
+          // The button goes away: keep the keyboard in the popover.
+          event.currentTarget.closest<HTMLElement>('.details')?.focus()
+          ondismisschanges?.(changes)
+        }}
+      >
+        Got it
+      </button>
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet trackButton(run: () => void)}
   <button type="button" class="track" onclick={run}>
     Track in Clockodo
@@ -1194,6 +1229,7 @@
       <h2>{occurrence?.title}</h2>
       {#if occurrence?.cancelled}<p class="repeat-note">Cancelled</p>{/if}
       {@render conflictNote()}
+      {@render changesNote()}
       <p>
         {#if allDay}
           {allDayDates}
@@ -1943,8 +1979,14 @@
     color: var(--fg);
   }
   /* Out of the column while empty, so it adds no gap. */
-  .conflict-note:not(:has(p)) {
+  .conflict-note:not(:has(p)),
+  .changes-note:not(:has(p)) {
     position: absolute;
+  }
+  .changes-note > div {
+    border-left: 3px solid var(--accent);
+    padding-left: 8px;
+    font-size: 12.5px;
   }
   .conflict-note p {
     border-left: 3px solid var(--danger);

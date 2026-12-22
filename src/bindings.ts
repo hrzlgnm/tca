@@ -51,6 +51,11 @@ export const commands = {
 	replyEvent: (id: OccurrenceId, partstat: Partstat, scope: Scope, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("reply_event", { id, partstat, scope, displayZone }, options),
 	retryReply: (id: OccurrenceId, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("retry_reply", { id, displayZone }, options),
 	retryInvitation: (id: OccurrenceId, address: string, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("retry_invitation", { id, address, displayZone }, options),
+	/**
+	 * Settles an Invitation's changes as seen, unless newer ones than `shown`
+	 * have arrived: the announcement then brings those to the popover.
+	 */
+	dismissInvitationChanges: (id: OccurrenceId, shown: InvitationChange[], displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_invitation_changes", { id, shown, displayZone }, options),
 	deleteEvent: (id: OccurrenceId, scope: Scope, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("delete_event", { id, scope, displayZone }, options),
 	listPendingChanges: (options?: InvokeOptions) => __TAURI_INVOKE<PendingChangeView[]>("list_pending_changes", undefined, options),
 	discardPendingChange: (changeId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_pending_change", { changeId }, options),
@@ -654,6 +659,15 @@ export type ImportedEvent = {
 	href: string,
 };
 
+/**  A changed time or place of an Invitation, in the Display zone. */
+export type InvitationChange = {
+	/**  What changed: `Event`, `Series`, or one Occurrence by its date. */
+	subject: string,
+	/**  A Series' is its first Occurrence's. */
+	time?: OldNew | null,
+	location?: OldNew | null,
+};
+
 export type JoinMeetingEvent = string;
 
 /**
@@ -734,6 +748,11 @@ export type OccurrenceDetail = {
 	 *  its own state.
 	 */
 	conflict?: ConflictView | null,
+	/**
+	 *  Every undismissed change to the Invitation's time or place, when one
+	 *  concerns this Occurrence.
+	 */
+	invitationChanges: InvitationChange[],
 };
 
 /**
@@ -799,8 +818,19 @@ export type OccurrenceView = {
 	 *  an Event they organize.
 	 */
 	deliveryFailed: boolean,
+	/**
+	 *  The organizer changed the time or place of this Invitation, or of
+	 *  its whole Series, and the user has not dismissed that yet.
+	 */
+	changed: boolean,
 	pending: boolean,
 	conflict: boolean,
+};
+
+/**  A value before and after a change, as shown. */
+export type OldNew = {
+	from: string,
+	to: string,
 };
 
 export type OpenOccurrenceEvent = OccurrenceId;

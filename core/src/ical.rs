@@ -9,6 +9,11 @@
 //! derived from them, and an edit yields new bytes that differ from the old
 //! only in the lines it touches.
 
+mod moved;
+
+pub use moved::Moved;
+pub(crate) use moved::reach;
+
 use std::{borrow::Cow, collections::HashMap, fmt, ops::Range};
 
 use ical::{

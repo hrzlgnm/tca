@@ -33,6 +33,7 @@
     type NewEvent,
     type OccurrenceDetail,
     type OccurrenceId,
+    type InvitationChange,
     type OccurrenceView,
     type OpenedIcs,
     type ReminderView,
@@ -1129,6 +1130,7 @@
       cancelled: false,
       unscheduled: false,
       deliveryFailed: false,
+      changed: false,
       conflict: false,
     }
   }
@@ -1200,12 +1202,16 @@
           ? occurrence.isInvitation
             ? 'Your Reply could not be delivered'
             : 'An Invitation could not be delivered'
-          : undefined
+          : occurrence.changed
+            ? 'The organizer changed its time or place'
+            : undefined
   /** The same for the end of the card's accessible name, unless the change
    * is merely on its way. */
   const unsettledLabel = (occurrence: OccurrenceView) => {
-    const text = unsettled(occurrence)
-    return text && (occurrence.conflict || !occurrence.pending) ? `, ${lowerFirst(text)}` : ''
+    const changed = occurrence.changed ? ', time or place changed' : ''
+    if (occurrence.pending && !occurrence.conflict) return changed
+    if (!occurrence.conflict && !occurrence.deliveryFailed) return changed
+    return `, ${lowerFirst(unsettled(occurrence) ?? '')}${changed}`
   }
   /** Its Calendar is listed and still on the server. */
   const calendarPresent = (occurrence: OccurrenceView) =>
@@ -2066,6 +2072,17 @@
       settling = false
     }
     reload()
+  }
+
+  /** The user has seen what the organizer changed. */
+  async function dismissChanges(occurrence: OccurrenceView, shown: InvitationChange[]) {
+    try {
+      await commands.dismissInvitationChanges(occurrence.id, shown, zone)
+    } catch (err) {
+      fail(err)
+    }
+    await reload()
+    await refreshDetail()
   }
 
   // Scope asked at a card before a Series is deleted.
@@ -4199,6 +4216,7 @@
               declined: bar.occurrence.declined,
               selected: key(bar.occurrence) === selectedKey,
               cancelled: bar.occurrence.cancelled,
+              changed: bar.occurrence.changed,
               pending: bar.occurrence.pending,
               conflict:
                 bar.occurrence.conflict ||
@@ -4307,6 +4325,7 @@
                       stacked: card.lane > 0 && card.lanes === 2,
                       short: card.end - card.start < 0.5,
                       cancelled: card.occurrence.cancelled,
+                      changed: card.occurrence.changed,
                       pending: card.occurrence.pending,
                       conflict:
                         card.occurrence.conflict ||
@@ -4688,6 +4707,8 @@
           ? () => editing?.occurrence && retry(editing.occurrence)
           : undefined}
         onsettle={settle}
+        ondismisschanges={(shown) =>
+          editing?.occurrence && void dismissChanges(editing.occurrence, shown)}
         {settling}
         onresend={(address) => editing?.occurrence && resend(editing.occurrence, address)}
       />
@@ -5441,6 +5462,8 @@
     font-weight: 600;
     cursor: pointer;
   }
+  .ev.changed::after,
+  .ad.changed::after,
   .ev.pending::after,
   .ev.conflict::after,
   .ad.pending::after,
@@ -5455,9 +5478,14 @@
     background: var(--muted);
   }
   /* Keeps the title and its continuation mark clear of the dot. */
+  .ad.changed,
   .ad.pending,
   .ad.conflict {
     padding-right: 16px;
+  }
+  .ev.changed::after,
+  .ad.changed::after {
+    background: var(--accent);
   }
   .ev.conflict,
   .ad.conflict {

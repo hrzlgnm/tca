@@ -53,6 +53,7 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     cancelled: false,
     unscheduled: false,
     deliveryFailed: false,
+    changed: false,
     conflict: false,
   }
 }

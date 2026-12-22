@@ -141,7 +141,7 @@ An Event with an organizer and attendees, whoever organizes it. Only its organiz
 _Avoid_: Appointment, group event
 
 **Invitation**:
-A Meeting organized by someone else in which the user is an attendee and owes a reply. In a Meeting the user organizes, what the server sends each attendee is that attendee's Invitation.
+A Meeting organized by someone else in which the user is an attendee and owes a reply. In a Meeting the user organizes, what the server sends each attendee is that attendee's Invitation. An Invitation whose organizer changed its time or place is **changed** until the user dismisses that.
 _Avoid_: Invite, meeting request
 
 **Reply**:

@@ -16,6 +16,7 @@ use tauri_plugin_notification::{Action, ActionPerformed, ActionType, Notificatio
 use tauri_specta::Event;
 use tca_core::{
     contract::{self, ApiError, ErrorKind, OccurrenceId, ReminderView},
+    invitation_changes::take_invitation_notices,
     mutex::lock,
     reminders::{Notification, Planner},
     store::Store,
@@ -36,6 +37,9 @@ pub struct ReminderRuntime {
     /// when it is tapped (#370).
     summaries: Mutex<HashMap<i32, Vec<ReminderView>>>,
     ready: Mutex<bool>,
+    /// What each notification about a changed Invitation opens (#567), by
+    /// ids below zero: the Reminders' own count up from one.
+    invitations: Mutex<HashMap<i32, OccurrenceId>>,
 }
 
 impl ReminderRuntime {
@@ -44,7 +48,21 @@ impl ReminderRuntime {
             identities: Mutex::new(HashMap::new()),
             summaries: Mutex::new(HashMap::new()),
             ready: Mutex::new(false),
+            invitations: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Files what a notification about a changed Invitation opens, under a
+    /// new id.
+    fn remember_invitation(&self, id: OccurrenceId) -> i32 {
+        let mut invitations = lock(&self.invitations);
+        let next = invitations.keys().min().map_or(-1, |least| least - 1);
+        invitations.insert(next, id);
+        next
+    }
+
+    fn invitation(&self, id: i32) -> Option<OccurrenceId> {
+        lock(&self.invitations).get(&id).cloned()
     }
 
     /// The startup screen's wait: set once the initial catch-up plan has
@@ -232,6 +250,45 @@ fn show(
     }
 }
 
+/// Tells the organizer's changes to Invitations a sync just brought in
+/// (#567). One that fails to show is only logged: its card stays marked.
+pub fn show_invitation_changes(app: &tauri::AppHandle, store: &Mutex<Store>) {
+    let notices = match take_invitation_notices(&lock(store), &display_zone(), Timestamp::now()) {
+        Ok(notices) => notices,
+        Err(err) => {
+            eprintln!(
+                "tca: could not read the changed Invitations: {}",
+                err.message
+            );
+            return;
+        }
+    };
+    let runtime = app.state::<Arc<ReminderRuntime>>();
+    for notice in notices {
+        let id = runtime.remember_invitation(notice.id);
+        let shown = app
+            .notification()
+            .builder()
+            .id(id)
+            .title(notice.title)
+            .body(notice.body)
+            .show();
+        if let Err(err) = shown {
+            eprintln!("tca: could not show a changed Invitation: {err}");
+        }
+    }
+}
+
+/// Brings the window up on one Occurrence's popover.
+fn open_occurrence(app: &tauri::AppHandle, id: OccurrenceId) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    let _ = OpenOccurrenceEvent(id).emit(app);
+}
+
 /// Plans one tick and shows what it planned, returning when to wake next.
 fn tick(
     app: &tauri::AppHandle,
@@ -335,6 +392,12 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
                 }
                 return;
             }
+            if let Some(id) = action_runtime.invitation(notification.id()) {
+                if action.action_id() == "tap" {
+                    open_occurrence(&action_app, id);
+                }
+                return;
+            }
             let Some(identity) = action_runtime.identity(notification.id()) else {
                 return;
             };
@@ -355,12 +418,7 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
                         uid: identity.uid,
                         recurrence_id: identity.recurrence_id,
                     };
-                    if let Some(window) = action_app.get_webview_window("main") {
-                        let _ = window.unminimize();
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                    }
-                    let _ = OpenOccurrenceEvent(id).emit(&action_app);
+                    open_occurrence(&action_app, id);
                 }
                 "snooze" => {
                     if let Ok(store) = action_accounts.store.as_ref() {

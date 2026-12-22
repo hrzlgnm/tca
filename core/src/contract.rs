@@ -28,6 +28,7 @@ use crate::{
     },
     import,
     intent::Intent,
+    invitation_changes::{self, InvitationChange},
     pending::{self, PendingError},
     preferences,
     store::{
@@ -282,6 +283,9 @@ pub struct OccurrenceView {
     /// The server could not deliver the user's Reply, or an Invitation to
     /// an Event they organize.
     pub delivery_failed: bool,
+    /// The organizer changed the time or place of this Invitation, or of
+    /// its whole Series, and the user has not dismissed that yet.
+    pub changed: bool,
     pub pending: bool,
     pub conflict: bool,
 }
@@ -615,6 +619,9 @@ pub struct OccurrenceDetail {
     /// The change the server did not take, other than a Reply, which has
     /// its own state.
     pub conflict: Option<ConflictView>,
+    /// Every undismissed change to the Invitation's time or place, when one
+    /// concerns this Occurrence.
+    pub invitation_changes: Vec<InvitationChange>,
 }
 
 /// A Conflict on the shown Event, as the popover explains and settles it.
@@ -2029,8 +2036,15 @@ pub fn get_occurrence(
     } else {
         Vec::new()
     };
+    let occurrence = views::view(&local, &one, &facts, &display);
+    let invitation_changes = if occurrence.changed {
+        let moved = invitation_changes::unseen(&local, &display);
+        invitation_changes::told(&local.event, &moved, &display)
+    } else {
+        Vec::new()
+    };
     Ok(OccurrenceDetail {
-        occurrence: views::view(&local, &one, &facts, &display),
+        occurrence,
         calendar_name: context.calendar_name(local.calendar),
         location: local
             .event
@@ -2065,6 +2079,7 @@ pub fn get_occurrence(
         recurrence: local.event.recurrence_view(one.recurrence_id.as_deref()),
         meeting_url: meeting_url(&local.event.to_bytes()),
         conflict: conflict_on(store, &local)?,
+        invitation_changes,
     })
 }
 

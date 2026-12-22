@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use jiff::{Timestamp, tz::TimeZone};
 
 use crate::{
     account::account_addresses,
@@ -17,13 +17,10 @@ use crate::{
         ApiError, CalendarView, Moment, OccurrenceId, OccurrenceView, Partstat, SubscriptionView,
         ZonedTime, find_event,
     },
-    ical::{Placed, When},
+    ical::{Moved, Placed, When, reach},
+    invitation_changes,
     store::{AccountId, CalendarId, LocalEvent, Store, StoredCalendar},
 };
-
-/// How far from its identity an Override may have moved and still be
-/// found by [`find_placed`].
-const OVERRIDE_REACH_DAYS: i64 = 400;
 
 /// What the store knows around an Event: whose Calendar it is in.
 pub(crate) struct Context {
@@ -54,6 +51,19 @@ pub(crate) struct Facts {
     /// The user's addresses in the Event's Calendar, for what differs per
     /// Occurrence.
     me: Vec<String>,
+    /// Changes to its time or place the user has not dismissed.
+    moved: Vec<Moved>,
+}
+
+impl Facts {
+    /// Whether an undismissed change concerns the Occurrence `identity`
+    /// names: its own, or its whole Series'.
+    fn changed(&self, identity: Option<&str>) -> bool {
+        self.moved.iter().any(|one| match &one.recurrence_id {
+            None => self.series || identity.is_none(),
+            own => own.as_deref() == identity,
+        })
+    }
 }
 
 impl Context {
@@ -169,6 +179,8 @@ impl Context {
         let calendar_read_only = self.unwritable_calendars.contains(&local.calendar.raw());
         Facts {
             me: me.to_vec(),
+            // Which Occurrences moved is the same in every zone.
+            moved: invitation_changes::unseen(local, &TimeZone::UTC),
             series: local.event.is_series(),
             invitation: self.is_invitation(local),
             unscheduled: self.unscheduled(local),
@@ -190,15 +202,7 @@ pub(crate) fn find_placed(
     display: &TimeZone,
 ) -> Option<Placed> {
     let window = match id.recurrence_id.as_deref() {
-        Some(identity) => {
-            let day: Date = jiff::fmt::strtime::parse("%Y%m%d", identity.get(..8)?)
-                .ok()?
-                .to_date()
-                .ok()?;
-            let at = day.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp();
-            let reach = jiff::SignedDuration::from_hours(24 * OVERRIDE_REACH_DAYS);
-            at.saturating_sub(reach).ok()?..at.saturating_add(reach).ok()?
-        }
+        Some(identity) => reach(identity)?,
         // Every Occurrence of a Series has an identity; a one-off has a
         // single Occurrence, wherever get_range found it.
         None if local.event.is_series() => return None,
@@ -331,6 +335,7 @@ pub(crate) fn view(
         unscheduled: facts.unscheduled,
         cancelled: local.event.occurrence_cancelled(&written),
         delivery_failed: attendees::delivery_failed(&local.event.people(&written), &facts.me),
+        changed: facts.changed(one.recurrence_id.as_deref()),
         pending: local.pending,
         conflict: local.conflict,
     }
@@ -418,6 +423,8 @@ pub(crate) fn calendar_view(calendar: StoredCalendar, context: &Context) -> Cale
 
 #[cfg(test)]
 mod tests {
+    use jiff::civil::Date;
+
     use super::*;
     use crate::ical::EventResource;
 
@@ -473,6 +480,7 @@ END:VCALENDAR\r\n";
             event: EventResource::parse(raw.as_bytes()).unwrap(),
             pending: false,
             conflict: false,
+            last_seen: None,
         }
     }
 

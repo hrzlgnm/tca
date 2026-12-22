@@ -12,6 +12,7 @@ mod editing;
 pub mod ical;
 mod import;
 pub mod intent;
+pub mod invitation_changes;
 pub mod known_words;
 pub mod mutex;
 pub mod pending;

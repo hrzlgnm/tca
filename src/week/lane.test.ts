@@ -71,6 +71,7 @@ function event(start: string, end: string, more: Partial<OccurrenceView> = {}): 
     cancelled: false,
     unscheduled: false,
     deliveryFailed: false,
+    changed: false,
     conflict: false,
     ...more,
   }

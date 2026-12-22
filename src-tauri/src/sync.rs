@@ -671,6 +671,8 @@ impl BackgroundSync {
             account: account.raw(),
             calendars,
         }]);
+        // Whatever else failed, what did arrive is told.
+        crate::reminders::show_invitation_changes(&self.app, store);
         match sync_error {
             None => self.announce(ids),
             Some(SyncError::Unauthorized) => {
