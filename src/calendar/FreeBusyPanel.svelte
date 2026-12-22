@@ -15,7 +15,7 @@
     type OccurrenceId,
   } from '../contract'
   import type { WallTime } from '../shared/layout'
-  import { addDays, wallExists } from '../shared/layout'
+  import { addDays, wallExists, zonedInstants } from '../shared/layout'
   import Spinner from '../Spinner.svelte'
 
   let {
@@ -193,17 +193,40 @@
   // unknown; what is unknown can't be checked and so can't block.
   // On the wall clock, the scale the slots are searched on: each block's
   // real length from its wall start keeps a fall-back interval whole.
+  // Real instants: across a fall-back the wall clock repeats, so wall
+  // minutes alone would understate a block that crosses the change.
   const blocking = $derived(
     rows
       .filter((row) => row.required)
-      .flatMap((row) =>
-        row.busy.map(({ left, length }): [number, number] => [left, left + length]),
-      ),
+      .flatMap((row) => row.busy.map(({ from, to }): [number, number] => [from, to])),
   )
 
-  /** Whether `span` minutes from `at` miss every blocking period. */
-  const fits = (at: number, span: number) =>
-    !blocking.some(([busyFrom, busyTo]) => at < busyTo && busyFrom < at + span)
+  const passes = (wall: string) =>
+    zonedInstants(wall, zone).map((instant) => Date.parse(instant) / 60_000)
+
+  /** The real spans a slot may occupy: every pass the form could pick for
+   * its start and end. */
+  const spansOf = (at: number, length: number): [number, number][] => {
+    const spans: [number, number][] = []
+    for (const from of passes(wallOf(at))) {
+      for (const to of passes(wallOf(at + length))) {
+        if (to > from) spans.push([from, to])
+      }
+    }
+    return spans
+  }
+
+  /** Whether a slot misses every blocking period on every pass the form
+   * could use for it. */
+  const fits = (at: number, length: number) => {
+    const spans = spansOf(at, length)
+    return (
+      spans.length > 0 &&
+      spans.every(
+        ([from, to]) => !blocking.some(([busyFrom, busyTo]) => from < busyTo && busyFrom < to),
+      )
+    )
+  }
 
   let announced = $state('')
   function search(direction: 1 | -1) {

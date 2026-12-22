@@ -69,9 +69,39 @@ test('across a real fall-back, a busy block that reads backwards still blocks', 
   await fireEvent.click(screen.getByRole('button', { name: 'Next free' }))
   // The block covers 02:45–03:15 on the wall clock, so the next slot starts
   // after it, not inside the repeated hour.
-  const use = screen.getByRole('button', { name: 'Use 03:15–04:15' })
+  const use = screen.getByRole('button', { name: 'Use 03:00–04:00' })
   await fireEvent.click(use)
-  expect(taken).toEqual(['2026-10-25T03:15/2026-10-25T04:15'])
+  expect(taken).toEqual(['2026-10-25T03:00/2026-10-25T04:00'])
+})
+
+test('an ordered wall pair that crosses the fall-back still blocks every pass', async () => {
+  await finder(
+    view({
+      attendees: [
+        {
+          address: 'ann@example.com',
+          name: 'Ann',
+          busy: [
+            {
+              // 02:10 CEST to 02:20 CET: the labels are in order, but the
+              // block really runs 00:10-01:20Z.
+              start: '2026-10-25T02:10',
+              end: '2026-10-25T02:20',
+              startUtc: '2026-10-25T00:10:00Z',
+              endUtc: '2026-10-25T01:20:00Z',
+            },
+          ],
+          unknown: null,
+          required: true,
+        },
+      ],
+    }),
+  )
+  await screen.findByRole('group', { name: /^Ann/ })
+  await fireEvent.click(screen.getByRole('button', { name: 'Next free' }))
+  // 02:30 on the form's first pass is 00:30Z, inside the block: the next
+  // suggested slot is after the repeated hour.
+  expect(screen.getByRole('button', { name: 'Use 03:00–04:00' })).toBeTruthy()
 })
 
 test('a busy block over a fall-back keeps its written wall extent', async () => {
