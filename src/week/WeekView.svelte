@@ -4155,7 +4155,9 @@
               declined: bar.occurrence.declined,
               selected: key(bar.occurrence) === selectedKey,
               pending: bar.occurrence.pending,
-              conflict: bar.occurrence.conflict || bar.occurrence.deliveryFailed,
+              conflict:
+                bar.occurrence.conflict ||
+                (bar.occurrence.deliveryFailed && !bar.occurrence.pending),
             },
           ]}
           title={unsettled(bar.occurrence)}
@@ -4259,7 +4261,9 @@
                       stacked: card.lane > 0 && card.lanes === 2,
                       short: card.end - card.start < 0.5,
                       pending: card.occurrence.pending,
-                      conflict: card.occurrence.conflict || card.occurrence.deliveryFailed,
+                      conflict:
+                        card.occurrence.conflict ||
+                        (card.occurrence.deliveryFailed && !card.occurrence.pending),
                     },
                   ]}
                   data-key={ghostly ? 'ghost' : key(card.occurrence)}
@@ -5398,11 +5402,11 @@
   }
   .ev.conflict,
   .ad.conflict {
-    border-color: #d9473f;
+    border-color: var(--danger);
   }
   .ev.conflict::after,
   .ad.conflict::after {
-    background: #d9473f;
+    background: var(--danger);
   }
   .t {
     font-weight: 600;
