@@ -45,6 +45,8 @@ test('a failed read shows the error and keeps the switch from saving blindly', a
   expect(toggle().indeterminate).toBe(true)
 
   await fireEvent.click(toggle())
+  // Still unknown after the ignored activation: mixed, not a definite on.
+  expect(toggle().indeterminate).toBe(true)
   expect(calls.some(([cmd]) => cmd === 'set_reminder_sound')).toBe(false)
 })
 

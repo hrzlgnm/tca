@@ -49,6 +49,9 @@
     // saved (or the stored one before the read), not a flip it would drop.
     if (!ready || pending.busy) {
       enabled = saving ?? stored
+      // The browser clears a mixed switch on activation, and `ready` did not
+      // change, so the effect above won't put it back: restore it here.
+      if (switchInput) switchInput.indeterminate = !ready
       return
     }
     const wanted = enabled
