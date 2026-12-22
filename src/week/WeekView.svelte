@@ -4583,8 +4583,11 @@
   {/if}
 
   {#if tracking}
-    {const opening = $derived(tracking.opening)}
-    {#key tracking.target.kind === 'event' ? key(tracking.target.occurrence) : tracking.target.kind === 'manual' ? `${tracking.target.span.start}/${tracking.target.span.end}` : `entry:${tracking.target.entry.id}:${tracking.target.apply}:${tracking.target.entry.start}`}
+    {#key tracking.target.kind === 'event' ? key(tracking.target.occurrence) : tracking.target.kind === 'manual' ? `${tracking.target.span.start}/${tracking.target.span.end}` : `entry:${tracking.opening}`}
+      <!-- Fixed for this dialog's life, so not a $derived: a late save must
+           name the opening that asked, not the one open by then (#517). -->
+      <!-- svelte-ignore state_referenced_locally -->
+      {const opening = tracking.opening}
       <TrackDialog
         anchor={tracking.anchor}
         target={tracking.target}
