@@ -1194,10 +1194,11 @@
             ? 'Your Reply could not be delivered'
             : 'An Invitation could not be delivered'
           : undefined
-  /** The same, for the end of the card's accessible name. */
+  /** The same for the end of the card's accessible name, unless the change
+   * is merely on its way. */
   const unsettledLabel = (occurrence: OccurrenceView) => {
     const text = unsettled(occurrence)
-    return text ? `, ${lowerFirst(text)}` : ''
+    return text && (occurrence.conflict || !occurrence.pending) ? `, ${lowerFirst(text)}` : ''
   }
   /** Its Calendar is listed and still on the server. */
   const calendarPresent = (occurrence: OccurrenceView) =>

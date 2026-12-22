@@ -4819,7 +4819,9 @@ test.each([
   for (const name of [/Standup/, /Offsite/]) {
     const card = await screen.findByRole('article', { name })
     expect(card.title).toBe(says)
-    expect(card.getAttribute('aria-label')?.toLowerCase()).toContain(says.toLowerCase())
+    // The label names what needs the user, not a change on its way.
+    const label = card.getAttribute('aria-label')!.toLowerCase()
+    expect(label.includes(says.toLowerCase())).toBe(says !== 'Not synced yet')
     // The mark agrees with the words: waiting to be sent is no failure yet.
     expect(card.classList.contains('conflict')).toBe(says !== 'Not synced yet')
     expect(card.classList.contains('pending')).toBe(says === 'Not synced yet')
