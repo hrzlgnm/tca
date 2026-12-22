@@ -591,9 +591,9 @@ impl Sync {
                     // Settle only on what we actually wrote: the
                     // read-back, canonicalized by a parse round-trip
                     // on both sides, must equal the bytes sent. Field
-                    // inference (`holds_in`) cannot tell a rightly
-                    // applied edit from a coincidentally matching
-                    // Primary with stale components.
+                    // inference cannot tell a rightly applied edit
+                    // from a coincidentally matching Primary with
+                    // stale components.
                     let settled = stored.confirmed
                         || parse_fresh(&raw).is_ok_and(|read_back| {
                             parse_fresh(&event.to_bytes())

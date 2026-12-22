@@ -16,7 +16,13 @@ use tca_core::ical::{
     Changes, Edit, EditError, EffectiveWeekdays, EventResource, Occurrence, Recurrence,
     RecurrenceChange, RecurrenceEnd, RecurrenceFrequency, RecurrenceKind, Reminder, When,
 };
-use tca_core::intent::Intent;
+
+/// Asserts `event` serializes canonically: parsing its bytes yields them
+/// unchanged, so a read-back of a PUT can be settled by comparison.
+fn assert_canonical(event: &EventResource) {
+    let written = event.to_bytes();
+    assert_eq!(EventResource::parse(&written).unwrap().to_bytes(), written);
+}
 
 fn corpus_dirs() -> [PathBuf; 2] {
     let tests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests");
@@ -2098,32 +2104,31 @@ DTEND:20261216T110000Z\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     let mut event = EventResource::parse(raw).unwrap();
     event.try_apply(&edit).unwrap();
     assert_eq!(event.summary().as_deref(), Some("Renamed"));
-    // A read-back of the PUT settles it rather than sending it again.
-    let read_back = EventResource::parse(std::str::from_utf8(&event.to_bytes()).unwrap()).unwrap();
-    assert!(Intent::Edit(edit).holds_in(&read_back));
+    // The written bytes reparse to themselves, so a read-back of the PUT
+    // is byte-identical and can be settled by comparison.
+    assert_canonical(&event);
 }
 
 #[test]
-fn a_retained_overrides_delete_holds_only_once_its_component_is_gone() {
+fn a_retained_overrides_delete_is_idempotent() {
     let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:kept@tca\r\nDTSTAMP:20261201T000000Z\r\n\
 DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\nSUMMARY:Kept\r\nEND:VEVENT\r\n\
 BEGIN:VEVENT\r\nUID:kept@tca\r\nDTSTAMP:20261201T000000Z\r\n\
 RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T113000Z\r\n\
 DTEND:20261222T123000Z\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-    let intent = Intent::Exclude {
-        recurrence_id: "20261222T100000Z".into(),
-    };
     let mut event = EventResource::parse(raw).unwrap();
-    // Still there: the delete has not happened.
-    assert!(!intent.holds_in(&event));
     event.exclude_occurrence("20261222T100000Z").unwrap();
-    // The Override is gone and the Primary stays: the delete holds, and
-    // repeating it changes nothing more.
+    // The Override is gone and the Primary stays.
     assert_eq!(event.summary().as_deref(), Some("Kept"));
-    assert!(intent.holds_in(&event));
+    let once = event.to_bytes();
+    let text = String::from_utf8(once.clone()).unwrap();
+    assert!(!text.contains("RECURRENCE-ID"), "{text}");
+    assert!(!text.contains("SUMMARY:Moved"), "{text}");
+    assert_canonical(&event);
+    // Repeating the delete changes nothing more.
     event.exclude_occurrence("20261222T100000Z").unwrap();
-    assert!(intent.holds_in(&event));
+    assert_eq!(event.to_bytes(), once);
 }
 
 #[test]
@@ -2538,39 +2543,6 @@ fn a_this_one_edit_on_an_rdate_period_ends_the_override_at_the_period_end() {
     assert!(text.contains("DTSTART:20261218T090000Z"), "{text}");
     assert!(text.contains("DTEND:20261218T093000Z"), "{text}");
     assert!(!text.contains("DTEND:20261218T100000Z"), "{text}");
-}
-
-#[test]
-fn a_timed_update_does_not_hold_over_stale_components() {
-    // The Primary already shows the edited times, but its EXDATE still
-    // names the old 09:00 identity: a zero-shift reapply proves
-    // nothing, and the stale EXDATE must not settle the intent.
-    let wrap = |body: &str| {
-        EventResource::parse(
-            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
-        )
-        .unwrap()
-    };
-    let event = wrap(
-        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
-         DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
-         RRULE:FREQ=WEEKLY;COUNT=4\r\nSUMMARY:Weekly\r\nEXDATE:20261222T090000Z\r\n\
-         END:VEVENT\r\n",
-    );
-    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
-    let intent = tca_core::intent::Intent::Edit(Edit::Update(Changes {
-        times: Some((at("2026-12-15T10:00:00Z"), at("2026-12-15T11:00:00Z"))),
-        ..Changes::default()
-    }));
-    assert!(!intent.holds_in(&event));
-    // And it does hold once the EXDATE names a generated occurrence.
-    let fixed = wrap(
-        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
-         DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
-         RRULE:FREQ=WEEKLY;COUNT=4\r\nSUMMARY:Weekly\r\nEXDATE:20261222T100000Z\r\n\
-         END:VEVENT\r\n",
-    );
-    assert!(intent.holds_in(&fixed));
 }
 
 #[test]
