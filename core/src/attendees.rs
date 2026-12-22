@@ -31,6 +31,18 @@ pub struct AttendeesEdit {
     pub after: Vec<AttendeeInput>,
 }
 
+/// The first status code of a `SCHEDULE-STATUS`, which may be a quoted,
+/// comma-separated list of them (RFC 6638 §7.3).
+pub(crate) fn schedule_code(status: &str) -> &str {
+    status
+        .trim()
+        .trim_matches('"')
+        .split(',')
+        .next()
+        .unwrap_or_default()
+        .trim()
+}
+
 /// How far the server got with an attendee's Invitation.
 #[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,11 +57,13 @@ impl DeliveryState {
     /// Reads a `SCHEDULE-STATUS` (RFC 6638 §3.2.9); `None` when the server
     /// wrote none, or one that says nothing about delivery.
     pub(crate) fn of(status: Option<&str>) -> Option<Self> {
-        match status?.trim() {
+        match schedule_code(status?) {
             "1.0" => Some(Self::Pending),
             "1.1" => Some(Self::Sent),
-            status if status.starts_with("1.2") || status.starts_with('2') => Some(Self::Delivered),
-            status if status.starts_with(['3', '5']) => Some(Self::Failed),
+            // The rest of iTIP's 2.x reports a request the server changed
+            // or ignored parts of, which is no word on delivery.
+            "1.2" | "2.0" => Some(Self::Delivered),
+            code if code.starts_with(['3', '5']) => Some(Self::Failed),
             _ => None,
         }
     }

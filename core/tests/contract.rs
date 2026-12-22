@@ -7491,12 +7491,17 @@ fn each_attendees_delivery_reads_from_the_resource() {
     let mut f = fixture();
     let hosted = add_meeting(&mut f, "me@example.org", "one@example.org");
     for (status, delivery) in [
-        ("1.0", "pending"),
-        ("1.1", "sent"),
-        ("1.2", "delivered"),
-        ("2.0", "delivered"),
-        ("3.7", "failed"),
-        ("5.1", "failed"),
+        ("1.0", json!("pending")),
+        ("1.1", json!("sent")),
+        ("\"1.1,5.1\"", json!("sent")),
+        ("1.2", json!("delivered")),
+        ("\"1.2\"", json!("delivered")),
+        ("2.0", json!("delivered")),
+        // An ignored parameter, and no code at all: no word on delivery.
+        ("2.3", Value::Null),
+        ("1.20", Value::Null),
+        ("3.7", json!("failed")),
+        ("5.1", json!("failed")),
     ] {
         let raw = f
             .store
