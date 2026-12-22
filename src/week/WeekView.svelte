@@ -89,12 +89,13 @@
     duration,
     laneBox,
     moveEntry,
-    onResizeStrip,
     placeRuns,
+    resizeEdge,
     resizeEntry,
     squeezed,
     untracked,
     type LaneRun,
+    type ResizeEdge,
   } from './lane'
   import AbsenceDialog from './AbsenceDialog.svelte'
   import {
@@ -1138,6 +1139,11 @@
       length: Math.round((Date.parse(to) - Date.parse(from)) / 60_000),
     }
   }
+
+  /** How long a wall span on `occurrence` really lasts, for a drag
+   * preview: the resolved span, or the labels when it doesn't resolve. */
+  const spanLength = (occurrence: OccurrenceView, start: WallTime, end: WallTime): number =>
+    span(at(occurrence, start, end))?.length ?? wallMinutes(start, end)
 
   /** The shown day and times of a timed Occurrence, for the live status
    * line: a keyboard move or resize is announced as it is drawn. */
@@ -2338,6 +2344,8 @@
   })
   let drag: {
     kind: 'create' | 'move' | 'resize'
+    /** Which end a resize grabbed (#550); null for every other kind. */
+    edge: ResizeEdge | null
     occurrence: OccurrenceView | null
     x: number
     y: number
@@ -2375,9 +2383,11 @@
    * a drag. */
   type EntryDrag = {
     entry: TimeEntryView
-    /** What the gesture changes: a move keeps the length, a resize only
-     * the end (#508). */
+    /** What the gesture changes: a move keeps the length, a resize one
+     * end (#508, #550). */
     kind: 'move' | 'resize'
+    /** Which end a resize grabbed; null for a move. */
+    edge: ResizeEdge | null
     /** Minutes from the press point back to the entry's start. */
     offset: number
     /** The pointer's wall time at the press: a resize moves by the
@@ -2400,7 +2410,7 @@
     const { entry } = pending
     if (pending.kind === 'resize') {
       const delta = Math.round(wallMinutes(pending.press, point) / SNAP) * SNAP
-      const placed = resizeEntry(entry, delta, zone)
+      const placed = resizeEntry(entry, delta, zone, pending.edge ?? 'end')
       if (!placed) return null
       return { startWall: wallAt(placed.start, zone), start: placed.start, end: placed.end }
     }
@@ -2466,11 +2476,13 @@
       const entry = entryById(Number(card.dataset.key.slice(LANE_PREFIX.length)))
       const pressPoint = entry ? pointAt(event.clientX, event.clientY) : null
       if (entry && pressPoint && !entryReason(entry) && !dropping.has(entry.id)) {
-        // The bottom strip resizes, the rest moves (#508).
+        // An edge strip resizes that end, the rest moves (#508, #550).
         const box = card.getBoundingClientRect()
+        const edge = resizeEdge(box, event.clientY)
         entryDrag = {
           entry,
-          kind: onResizeStrip(box, event.clientY) ? 'resize' : 'move',
+          kind: edge ? 'resize' : 'move',
+          edge,
           offset: wallMinutes(wallAt(entry.start, zone), pressPoint),
           press: pressPoint,
           x: event.clientX,
@@ -2513,6 +2525,7 @@
     // above did not take (a needs-login lane) starts nothing there.
     if (view === 'entries') return
     let kind: 'create' | 'move' | 'resize' = 'create'
+    let edge: ResizeEdge | null = null
     let origin = { start: point, end: shiftWall(point, SNAP), length: SNAP }
     if (occurrence) {
       const times = span(occurrence)
@@ -2521,11 +2534,24 @@
       // across a fall-back; the drag must start from that length.
       origin = { ...times, length: moved.get(key(occurrence))?.length ?? times.length }
       const box = card!.getBoundingClientRect()
-      kind = movable(occurrence) && event.clientY > box.bottom - 6 ? 'resize' : 'move'
+      const grabbed = movable(occurrence) ? resizeEdge(box, event.clientY) : null
+      // A continuation piece has no strip for the end it does not hold.
+      const allowed = card!.dataset.edges?.split(' ').filter(Boolean) ?? []
+      edge = grabbed && allowed.includes(grabbed) ? grabbed : null
+      kind = edge ? 'resize' : 'move'
     }
     // Days count too: the press may be on a later day's piece of the card.
     const grip = wallMinutes(origin.start, point)
-    drag = { kind, occurrence, x: event.clientX, y: event.clientY, grip, origin, travelled: false }
+    drag = {
+      kind,
+      edge,
+      occurrence,
+      x: event.clientX,
+      y: event.clientY,
+      grip,
+      origin,
+      travelled: false,
+    }
     grid?.setPointerCapture?.(event.pointerId)
   }
 
@@ -2842,11 +2868,17 @@
       const [start, end] = point < origin.start ? [point, origin.start] : [origin.start, point]
       ghost = { title: '', start, end: end > start ? end : shiftWall(start, SNAP) }
     } else if (occurrence && movable(occurrence)) {
-      if (drag.kind === 'resize') {
+      if (drag.kind === 'resize' && drag.edge === 'start') {
+        // The start keeps at most one snap step before the fixed end, and
+        // never past where it already is: an Event shorter than a snap
+        // step can only be extended, never lengthened by a shrink.
+        const oneBefore = shiftWall(origin.end, -SNAP)
+        const latest = origin.start > oneBefore ? origin.start : oneBefore
+        const start = point < latest ? point : latest
+        show(occurrence, start, origin.end, spanLength(occurrence, start, origin.end))
+      } else if (drag.kind === 'resize') {
         const end = point > origin.start ? point : shiftWall(origin.start, SNAP)
-        const length =
-          span(at(occurrence, origin.start, end))?.length ?? wallMinutes(origin.start, end)
-        show(occurrence, origin.start, end, length)
+        show(occurrence, origin.start, end, spanLength(occurrence, origin.start, end))
       } else {
         const start = shiftWall(point, -drag.grip)
         show(occurrence, start, shiftWall(start, origin.length), origin.length)
@@ -4155,6 +4187,16 @@
                 {@const to = clockText(card.endLabel)}
                 {@const ghostly = isGhost(card.occurrence)}
                 {@const classOf = classMark(card.occurrence.class)}
+                {@const times = span(card.occurrence)}
+                {@const day = visibleDays[card.day]}
+                <!-- Only the piece holding an end may resize it: a
+                     continuation piece starts at 0 or ends at 24. -->
+                {@const startHere = !!times && splitWall(times.start).day === day}
+                {@const endHere =
+                  !!times &&
+                  (splitWall(times.end).day === day ||
+                    (splitWall(times.end).minutes === 0 &&
+                      addDays(day, 1) === splitWall(times.end).day))}
                 <article
                   class="ev"
                   class:ghost={ghostly}
@@ -4162,6 +4204,7 @@
                   class:selected={key(card.occurrence) === selectedKey}
                   class:movable={movable(card.occurrence)}
                   data-key={ghostly ? 'ghost' : key(card.occurrence)}
+                  data-edges={`${startHere ? 'start' : ''} ${endHere ? 'end' : ''}`.trim()}
                   aria-current={key(card.occurrence) === selectedKey || undefined}
                   class:stacked={card.lane > 0 && card.lanes === 2}
                   class:short={card.end - card.start < 0.5}
@@ -4211,6 +4254,10 @@
                   {/if}
                   {#if card.occurrence.description && card.end - card.start >= 1}
                     <div class="d">{card.occurrence.description}</div>
+                  {/if}
+                  {#if movable(card.occurrence)}
+                    {#if startHere}<span class="edge start" aria-hidden="true"></span>{/if}
+                    {#if endHere}<span class="edge end" aria-hidden="true"></span>{/if}
                   {/if}
                 </article>
               {/each}
@@ -4325,7 +4372,8 @@
                     </span>
                   {/if}
                   {#if entry && !lock && !projected && !entryReason(entry)}
-                    <span class="grip" aria-hidden="true"></span>
+                    <span class="grip start" aria-hidden="true"></span>
+                    <span class="grip end" aria-hidden="true"></span>
                   {/if}
                 </button>
               {/each}
@@ -5149,14 +5197,49 @@
     /* A finger drags it rather than scrolling the grid. */
     touch-action: none;
   }
-  .ev.movable::before {
-    content: '';
+  /* Both ends of a movable card and of an editable entry resize it
+   * (#508, #550): the strip stays transparent, and a small pill inside it
+   * shows on hover or focus. One rule for both, tinted per surface. */
+  .ev .edge,
+  .run .grip {
     position: absolute;
     left: 0;
     right: 0;
-    bottom: 0;
     height: 6px;
     cursor: ns-resize;
+  }
+  .ev .edge.start,
+  .run .grip.start {
+    top: 0;
+  }
+  .ev .edge.end,
+  .run .grip.end {
+    bottom: 0;
+  }
+  .ev .edge::before,
+  .run .grip::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 18px;
+    height: 2px;
+    margin: -1px 0 0 -9px;
+    border-radius: 1px;
+    opacity: 0;
+  }
+  .ev .edge::before {
+    background: color-mix(in srgb, var(--c) 50%, var(--fg));
+  }
+  .run .grip::before {
+    background: color-mix(in srgb, var(--customer-color, var(--muted)) 50%, var(--fg));
+  }
+  /* A card is never focused itself: its keyboard state is the selection. */
+  .ev:hover .edge::before,
+  .ev.selected .edge::before,
+  .run:hover .grip::before,
+  .run:focus-visible .grip::before {
+    opacity: 1;
   }
   .ev.selected,
   .ad.selected {
@@ -5431,18 +5514,6 @@
     color: var(--muted);
     font-variant-numeric: tabular-nums;
     max-width: 100%;
-  }
-  /* The bottom strip resizes the entry (#508): its cursor says so, and a
-   * small handle shows on hover or keyboard focus. */
-  .run .grip {
-    position: absolute;
-    inset: auto 0 0 0;
-    height: 6px;
-    cursor: ns-resize;
-  }
-  .run:hover .grip,
-  .run:focus-visible .grip {
-    background: color-mix(in srgb, var(--customer-color, var(--muted)) 45%, transparent);
   }
   .untracked {
     box-sizing: border-box;
