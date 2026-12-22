@@ -3410,14 +3410,7 @@ impl Store {
         if before_raw == raw {
             return Ok(unchanged(last_seen));
         }
-        let me = self
-            .calendar(calendar)?
-            .and_then(|calendar| calendar.account)
-            .map(|account| self.accounts().map(|all| (account, all)))
-            .transpose()?
-            .and_then(|(account, all)| all.into_iter().find(|one| one.id == account))
-            .map(|account| account_addresses(&account))
-            .unwrap_or_default();
+        let me = self.user_addresses(calendar)?;
         if me.is_empty() || !event.is_invitation(&me) {
             return Ok(unchanged(None));
         }
@@ -3425,8 +3418,8 @@ impl Store {
         let Ok(before) = EventResource::parse(&before_raw) else {
             return Ok(unchanged(None));
         };
-        // Only whether it moved matters here, which no zone changes.
-        let moved = |since: &EventResource| !event.moved_since(since, &TimeZone::UTC).is_empty();
+        // The Display zone is the reader's, who tells what really moved.
+        let moved = |since: &EventResource| event.may_have_moved_since(since);
         let last_seen = last_seen.unwrap_or(before_raw);
         let waits = EventResource::parse(&last_seen).is_ok_and(|seen| moved(&seen));
         let arrived = moved(&before);
@@ -3439,6 +3432,18 @@ impl Store {
                 now: event,
             }),
         })
+    }
+
+    /// The addresses the user is known by in `calendar`'s Account; empty
+    /// when none is known.
+    pub(crate) fn user_addresses(&self, calendar: CalendarId) -> Result<Vec<String>, StoreError> {
+        let account = self.calendar(calendar)?.and_then(|one| one.account);
+        Ok(self
+            .accounts()?
+            .iter()
+            .find(|one| Some(one.id) == account)
+            .map(account_addresses)
+            .unwrap_or_default())
     }
 
     /// The changes to Invitations stored since the last call.

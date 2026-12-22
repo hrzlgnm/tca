@@ -201,7 +201,7 @@ pub enum Scope {
 
 /// A point in time as the UI gets it: a timed value, or a plain date for
 /// an All-day Event.
-#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Moment {
     Timed(ZonedTime),
@@ -1977,7 +1977,7 @@ pub fn get_occurrence(
     let one = views::find_placed(&local, id, &display)
         .ok_or_else(|| ApiError::not_found("that Occurrence no longer exists"))?;
     let context = views::Context::of(store)?;
-    let facts = context.facts(&local);
+    let facts = context.facts(&local, &display);
     let me = context.me(local.calendar);
     let written = local.event.written_or_whole(one.recurrence_id.as_deref());
     let people = local.event.people(&written);
@@ -2039,7 +2039,7 @@ pub fn get_occurrence(
     let occurrence = views::view(&local, &one, &facts, &display);
     let invitation_changes = if occurrence.changed {
         let moved = invitation_changes::unseen(&local, &display);
-        invitation_changes::told(&local.event, &moved, &display)
+        invitation_changes::describe(&local.event, &moved, &display)
     } else {
         Vec::new()
     };

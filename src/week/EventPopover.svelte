@@ -78,6 +78,7 @@
   import type { ApiError, AttendeeInput, ErrorField } from '../contract'
   import { attendeeSummary, inputsOf, parseAttendee, sameAddress, sameAttendees } from './attendees'
   import { conflictText, readOnlyReason } from './explain'
+  import { partText, placeText, spanText } from './invitation-changes'
 
   let {
     anchor,
@@ -1172,10 +1173,15 @@
     {#if changes.length > 0}
       <div id="changes-text">
         <p>The organizer changed this Invitation.</p>
-        {#each changes as { subject, time, location } (subject)}
-          {const of = $derived(subject === 'Event' ? '' : `${subject}: `)}
-          {#if time}<p>{of}Time: <s>{time.from}</s> → {time.to}</p>{/if}
-          {#if location}<p>{of}Place: <s>{location.from}</s> → {location.to}</p>{/if}
+        {#each changes as change (change.recurrenceId)}
+          {const { time, location } = $derived(change)}
+          {const of = $derived(partText(change, zone))}
+          {#if time}<p>
+              {of}Time: <s>{spanText(time.from, zone)}</s> → {spanText(time.to, zone)}
+            </p>{/if}
+          {#if location}<p>
+              {of}Place: <s>{placeText(location.from)}</s> → {placeText(location.to)}
+            </p>{/if}
         {/each}
       </div>
     {/if}

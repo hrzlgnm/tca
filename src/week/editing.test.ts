@@ -4915,11 +4915,25 @@ test.each([
 test('a moved Invitation is marked, tells old and new, and is settled by “Got it”', async () => {
   const invite = standup({ isInvitation: true, readOnly: true, changed: true })
   const week = [invite]
+  const span = (start: string, end: string) => ({ start: zoned(start), end: zoned(end) })
   const changes = [
     {
-      subject: 'Event',
-      time: { from: 'Mon 14 Dec 2026, 08:00–08:15', to: 'Mon 14 Dec 2026, 09:00–09:15' },
-      location: { from: 'Room 1', to: 'no place' },
+      part: 'occurrence',
+      recurrenceId: '20261214T080000Z',
+      before: span('2026-12-14T08:00:00Z', '2026-12-14T08:15:00Z'),
+      time: {
+        from: span('2026-12-14T08:00:00Z', '2026-12-14T08:15:00Z'),
+        to: span('2026-12-14T23:50:00Z', '2026-12-15T00:05:00Z'),
+      },
+      location: { from: 'Room 1', to: null },
+    },
+    // A second one on the same day.
+    {
+      part: 'occurrence',
+      recurrenceId: '20261214T100000Z',
+      before: span('2026-12-14T10:00:00Z', '2026-12-14T10:15:00Z'),
+      time: null,
+      location: { from: 'Room 1', to: 'Room 2' },
     },
   ]
   let waiting = changes
@@ -4938,8 +4952,10 @@ test('a moved Invitation is marked, tells old and new, and is settled by “Got 
   const button = await within(popover).findByRole('button', { name: 'Got it' })
   const note = document.getElementById(button.getAttribute('aria-describedby') ?? '')
   expect(note?.closest('[role=status]')).toBeTruthy()
-  expect(note?.textContent).toContain('Mon 14 Dec 2026, 08:00–08:15')
-  expect(note?.textContent).toContain('Mon 14 Dec 2026, 09:00–09:15')
+  expect(note?.textContent).toContain(
+    'Occurrence of Mon, 14 Dec 2026: Time: Mon, 14 Dec 2026, 08:00–08:15',
+  )
+  expect(note?.textContent).toContain('Mon, 14 Dec 2026, 23:50 – Tue, 15 Dec 2026, 00:05')
   expect(note?.textContent).toContain('Room 1')
   expect(note?.textContent).toContain('no place')
 

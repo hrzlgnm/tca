@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 
 use crate::{
     account::account_addresses,
@@ -174,13 +174,12 @@ impl Context {
         !self.scheduling(local.calendar) && local.event.organized_by_me(self.me(local.calendar))
     }
 
-    pub(crate) fn facts(&self, local: &LocalEvent) -> Facts {
+    pub(crate) fn facts(&self, local: &LocalEvent, display: &TimeZone) -> Facts {
         let me = self.me(local.calendar);
         let calendar_read_only = self.unwritable_calendars.contains(&local.calendar.raw());
         Facts {
             me: me.to_vec(),
-            // Which Occurrences moved is the same in every zone.
-            moved: invitation_changes::unseen(local, &TimeZone::UTC),
+            moved: invitation_changes::unseen(local, display),
             series: local.event.is_series(),
             invitation: self.is_invitation(local),
             unscheduled: self.unscheduled(local),
@@ -224,7 +223,7 @@ pub(crate) fn expand_events(
 ) -> Vec<(Timestamp, OccurrenceView)> {
     let mut placed = Vec::new();
     for local in events {
-        let facts = context.facts(local);
+        let facts = context.facts(local, display);
         for one in local.event.placed(window.clone(), display) {
             let at = sort_key(&one, display);
             placed.push((at, view(local, &one, &facts, display)));
@@ -243,7 +242,7 @@ pub(crate) fn upserted(
     let Ok(local) = find_event(store, id) else {
         return vec![];
     };
-    let facts = context.facts(&local);
+    let facts = context.facts(&local, display);
     find_placed(&local, id, display)
         .map(|one| view(&local, &one, &facts, display))
         .into_iter()
@@ -266,7 +265,7 @@ pub(crate) fn upserted_window(
     ) else {
         return vec![];
     };
-    let facts = context.facts(local);
+    let facts = context.facts(local, display);
     local
         .event
         .placed(from..to, display)
@@ -275,35 +274,44 @@ pub(crate) fn upserted_window(
         .collect()
 }
 
+/// `when` as the UI gets it: `written` is its wall clock in `zone`, else
+/// the Display zone's.
+pub(crate) fn moments(
+    when: When,
+    zone: Option<&str>,
+    written: Option<(DateTime, DateTime)>,
+    display: &TimeZone,
+) -> (Moment, Moment) {
+    match when {
+        When::AllDay { start, end } => (
+            Moment::Date(start.to_string()),
+            Moment::Date(end.to_string()),
+        ),
+        When::Timed { start, end } => {
+            let moment = |at: Timestamp, written: Option<DateTime>| {
+                let local = written.unwrap_or_else(|| display.to_datetime(at));
+                Moment::Timed(ZonedTime {
+                    local: local.strftime("%Y-%m-%dT%H:%M:%S").to_string(),
+                    zone_id: zone.map(ToOwned::to_owned),
+                    instant_utc: at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                })
+            };
+            (
+                moment(start, written.map(|(start, _)| start)),
+                moment(end, written.map(|(_, end)| end)),
+            )
+        }
+    }
+}
+
 pub(crate) fn view(
     local: &LocalEvent,
     one: &Placed,
     facts: &Facts,
     display: &TimeZone,
 ) -> OccurrenceView {
-    let (all_day, start, end) = match one.occurrence.when {
-        When::AllDay { start, end } => (
-            true,
-            Moment::Date(start.to_string()),
-            Moment::Date(end.to_string()),
-        ),
-        When::Timed { start, end } => {
-            let moment = |at: Timestamp, written: Option<jiff::civil::DateTime>| {
-                let local =
-                    written.unwrap_or_else(|| at.to_zoned_datetime(display.clone()).datetime());
-                Moment::Timed(ZonedTime {
-                    local: local.strftime("%Y-%m-%dT%H:%M:%S").to_string(),
-                    zone_id: one.zone.clone(),
-                    instant_utc: at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
-                })
-            };
-            (
-                false,
-                moment(start, one.local.map(|(start, _)| start)),
-                moment(end, one.local.map(|(_, end)| end)),
-            )
-        }
-    };
+    let all_day = matches!(one.occurrence.when, When::AllDay { .. });
+    let (start, end) = moments(one.occurrence.when, one.zone.as_deref(), one.local, display);
     let written = local.event.written_or_whole(one.recurrence_id.as_deref());
     OccurrenceView {
         id: OccurrenceId {

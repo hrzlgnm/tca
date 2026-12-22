@@ -6,9 +6,9 @@
 
 use jiff::Timestamp;
 use tca_core::{
-    contract::{self, OccurrenceId, RangeQuery},
+    contract::{self, Moment, OccurrenceId, RangeQuery},
     invitation_changes::{
-        InvitationChange, InvitationNotice, OldNew, dismiss_invitation_changes,
+        ChangedPart, InvitationChange, InvitationNotice, dismiss_invitation_changes,
         take_invitation_notices,
     },
     store::{CalendarId, NewAccount, Store},
@@ -112,11 +112,30 @@ impl Fixture {
     }
 }
 
-fn old_new(from: &str, to: &str) -> Option<OldNew> {
-    Some(OldNew {
-        from: from.into(),
-        to: to.into(),
-    })
+/// `start/end` as written on the Display zone's clock, or as dates.
+fn span(start: &Moment, end: &Moment) -> String {
+    let text = |moment: &Moment| match moment {
+        Moment::Timed(at) => at.local.clone(),
+        Moment::Date(day) => day.clone(),
+    };
+    format!("{}/{}", text(start), text(end))
+}
+
+fn time(change: &InvitationChange) -> Option<(String, String)> {
+    let change = change.time.as_ref()?;
+    Some((
+        span(&change.from.start, &change.from.end),
+        span(&change.to.start, &change.to.end),
+    ))
+}
+
+fn place(change: &InvitationChange) -> Option<(Option<&str>, Option<&str>)> {
+    let change = change.location.as_ref()?;
+    Some((change.from.as_deref(), change.to.as_deref()))
+}
+
+fn pair(from: &str, to: &str) -> Option<(String, String)> {
+    Some((from.into(), to.into()))
 }
 
 fn series(body: &str, overrides: &str) -> String {
@@ -150,14 +169,17 @@ fn a_moved_invitation_tells_old_and_new_once_and_stays_marked() {
         .replace("Room 1", "Room 2");
     f.sync(&moved);
     f.sync(&moved);
-    let change = InvitationChange {
-        subject: "Event".into(),
-        time: old_new(
-            "Wed 16 Dec 2026, 15:00–16:00",
-            "Wed 23 Dec 2026, 17:00–18:00",
-        ),
-        location: old_new("Room 1", "Room 2"),
-    };
+    let shown = f.changes(None);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].part, ChangedPart::Event);
+    assert_eq!(
+        time(&shown[0]),
+        pair(
+            "2026-12-16T15:00:00/2026-12-16T16:00:00",
+            "2026-12-23T17:00:00/2026-12-23T18:00:00"
+        )
+    );
+    assert_eq!(place(&shown[0]), Some((Some("Room 1"), Some("Room 2"))));
     let notices = f.notices();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].id, f.id(None));
@@ -173,9 +195,9 @@ fn a_moved_invitation_tells_old_and_new_once_and_stays_marked() {
     f.store = Store::open(&f.path).unwrap();
     assert_eq!(f.notices(), []);
     assert_eq!(f.marked(), [None]);
-    assert_eq!(f.changes(None), std::slice::from_ref(&change));
+    assert_eq!(f.changes(None), shown);
 
-    dismiss_invitation_changes(&f.store, &f.id(None), &[change], ZONE).unwrap();
+    dismiss_invitation_changes(&f.store, &f.id(None), &shown, ZONE).unwrap();
     assert_eq!(f.marked(), []);
     assert_eq!(f.changes(None), []);
 }
@@ -224,7 +246,10 @@ fn unseen_changes_add_up_and_a_change_taken_back_clears_the_mark() {
     let first = f.changes(None);
     f.notices();
     f.sync(&INVITE.replace("Room 1", "Room 3"));
-    assert_eq!(f.changes(None)[0].location, old_new("Room 1", "Room 3"));
+    assert_eq!(
+        place(&f.changes(None)[0]),
+        Some((Some("Room 1"), Some("Room 3")))
+    );
     assert_eq!(f.notices()[0].body, "New place: Room 3 (was Room 2)");
 
     // Dismissing what was shown before the newer change keeps the newer one.
@@ -241,7 +266,7 @@ fn a_removed_place_says_so() {
     let mut f = fixture();
     f.sync(INVITE);
     f.sync(&INVITE.replace("LOCATION:Room 1\r\n", ""));
-    assert_eq!(f.changes(None)[0].location, old_new("Room 1", "no place"));
+    assert_eq!(place(&f.changes(None)[0]), Some((Some("Room 1"), None)));
 }
 
 #[test]
@@ -255,17 +280,17 @@ fn a_moved_series_names_the_series_and_marks_every_occurrence() {
         "",
     ));
     assert_eq!(f.marked().len(), 4);
+    let changes = f.changes(Some("20261222T120000Z"));
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].part, ChangedPart::Series);
     assert_eq!(
-        f.changes(Some("20261222T120000Z")),
-        [InvitationChange {
-            subject: "Series".into(),
-            time: old_new(
-                "Tue 15 Dec 2026, 11:00–12:00",
-                "Tue 15 Dec 2026, 13:00–14:00"
-            ),
-            location: None,
-        }]
+        time(&changes[0]),
+        pair(
+            "2026-12-15T11:00:00/2026-12-15T12:00:00",
+            "2026-12-15T13:00:00/2026-12-15T14:00:00"
+        )
     );
+    assert_eq!(place(&changes[0]), None);
     let notices = f.notices();
     assert!(notices[0].body.starts_with("Series: New time: "));
     assert_eq!(
@@ -286,17 +311,17 @@ fn one_moved_occurrence_names_and_marks_only_itself() {
     f.sync(&series(AT_TEN, &moved));
     let identity = "20261222T100000Z";
     assert_eq!(f.marked(), [Some(identity.to_owned())]);
+    let changes = f.changes(Some(identity));
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].part, ChangedPart::Occurrence);
     assert_eq!(
-        f.changes(Some(identity)),
-        [InvitationChange {
-            subject: "Occurrence of Tue 22 Dec 2026".into(),
-            time: old_new(
-                "Tue 22 Dec 2026, 11:00–12:00",
-                "Wed 23 Dec 2026, 11:00–12:00"
-            ),
-            location: None,
-        }]
+        time(&changes[0]),
+        pair(
+            "2026-12-22T11:00:00/2026-12-22T12:00:00",
+            "2026-12-23T11:00:00/2026-12-23T12:00:00"
+        )
     );
+    assert_eq!(place(&changes[0]), None);
     assert_eq!(f.changes(Some("20261215T100000Z")), []);
     assert_eq!(f.notices()[0].id, f.id(Some(identity)));
 
@@ -317,7 +342,7 @@ fn an_occurrence_only_renamed_or_following_its_series_is_not_named() {
     f.sync(&series(AT_TEN, &renamed).replace("Room 1", "Room 2"));
     let changes = f.changes(Some("20261222T100000Z"));
     assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].subject, "Series");
+    assert_eq!(changes[0].part, ChangedPart::Series);
 }
 
 #[test]
@@ -335,14 +360,9 @@ fn an_invitation_to_one_occurrence_names_that_occurrence() {
     let notices = f.notices();
     assert_eq!(notices.len(), 1);
     let detail = contract::get_occurrence(&f.store, &notices[0].id, ZONE).unwrap();
-    assert_eq!(
-        detail.invitation_changes[0].location,
-        old_new("Room 1", "Room 2")
-    );
-    assert_eq!(
-        detail.invitation_changes[0].subject,
-        "Occurrence of Tue 22 Dec 2026"
-    );
+    let change = &detail.invitation_changes[0];
+    assert_eq!(place(change), Some((Some("Room 1"), Some("Room 2"))));
+    assert_eq!(change.part, ChangedPart::Occurrence);
 }
 
 #[test]
@@ -362,7 +382,77 @@ fn an_all_day_invitation_tells_its_dates() {
     f.sync(&day("20261216", "20261217"));
     f.sync(&day("20261217", "20261219"));
     assert_eq!(
-        f.changes(None)[0].time,
-        old_new("Wed 16 Dec 2026", "Thu 17 Dec 2026 – Fri 18 Dec 2026")
+        time(&f.changes(None)[0]),
+        pair("2026-12-16/2026-12-17", "2026-12-17/2026-12-19")
+    );
+    assert_eq!(
+        f.notices()[0].body,
+        "New time: Thu 17 Dec 2026 – Fri 18 Dec 2026 (was Wed 16 Dec 2026)"
+    );
+}
+
+/// Floating times lie where the Display zone puts them: whether one written
+/// in a zone since has moved is told there, the same by card and popover.
+#[test]
+fn a_floating_time_given_a_zone_moved_only_if_it_did_for_the_user() {
+    let floating = INVITE
+        .replace(
+            "DTSTART;TZID=America/New_York:20261216T090000",
+            "DTSTART:20261216T150000",
+        )
+        .replace(
+            "DTEND;TZID=America/New_York:20261216T100000",
+            "DTEND:20261216T160000",
+        );
+    let mut f = fixture();
+    f.sync(&floating);
+    f.sync(INVITE);
+    assert_eq!(f.marked(), [], "15:00 in Berlin either way");
+    assert_eq!(f.changes(None), []);
+    assert_eq!(f.notices(), []);
+
+    let mut f = fixture();
+    f.sync(&floating);
+    f.sync(
+        &floating
+            .replace("T150000", "T150000Z")
+            .replace("T160000", "T160000Z"),
+    );
+    assert_eq!(f.marked(), [None], "16:00 in Berlin now");
+    assert_eq!(f.changes(None).len(), 1);
+    assert_eq!(f.notices().len(), 1);
+}
+
+/// An Occurrence is named by its day in the Display zone, not by the
+/// Series' own clock, and two on one day stay apart.
+#[test]
+fn occurrences_are_named_by_the_users_day_and_told_apart() {
+    let mut f = fixture();
+    let late = "DTSTART;TZID=America/New_York:20261215T200000\r\n\
+DTEND;TZID=America/New_York:20261215T210000\r\n";
+    let rule = |raw: String| raw.replace("FREQ=WEEKLY", "FREQ=WEEKLY;BYHOUR=20,22");
+    let moved = |hour: &str| {
+        over(
+            &format!("20261222T{hour}0000"),
+            &format!(
+                "DTSTART;TZID=America/New_York:20261222T{hour}3000\r\n\
+DTEND;TZID=America/New_York:20261222T{hour}4500\r\n"
+            ),
+        )
+        .replace("RECURRENCE-ID:", "RECURRENCE-ID;TZID=America/New_York:")
+    };
+    f.sync(&rule(series(late, "")));
+    f.sync(&rule(series(late, &(moved("20") + &moved("22")))));
+    let changes = f.changes(Some("20261222T200000"));
+    assert_eq!(changes.len(), 2);
+    assert_ne!(changes[0].recurrence_id, changes[1].recurrence_id);
+    assert_eq!(
+        span(&changes[0].before.start, &changes[0].before.end),
+        "2026-12-23T02:00:00/2026-12-23T03:00:00"
+    );
+    assert!(
+        f.notices()[0]
+            .body
+            .starts_with("Occurrence of Wed 23 Dec 2026: New time: ")
     );
 }

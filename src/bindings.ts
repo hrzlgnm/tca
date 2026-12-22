@@ -490,6 +490,15 @@ export type CategoryColorView = {
 	color: string,
 };
 
+/**  What of an Event changed. */
+export type ChangedPart = 
+/**  A one-off Event. */
+"event" | 
+/**  Every Occurrence. */
+"series" | 
+/**  A single Occurrence. */
+"occurrence";
+
 /**  What to book on: the ids a Tracking mapping stores. */
 export type Choice = {
 	customerId: number,
@@ -659,13 +668,15 @@ export type ImportedEvent = {
 	href: string,
 };
 
-/**  A changed time or place of an Invitation, in the Display zone. */
+/**  A changed time or place of an Invitation. */
 export type InvitationChange = {
-	/**  What changed: `Event`, `Series`, or one Occurrence by its date. */
-	subject: string,
-	/**  A Series' is its first Occurrence's. */
-	time?: OldNew | null,
-	location?: OldNew | null,
+	part: ChangedPart,
+	/**  The changed Occurrence's identity; `null` for the whole Event. */
+	recurrenceId?: string | null,
+	/**  When it was before the change; a Series' first Occurrence. */
+	before: TimeSpan,
+	time?: TimeChange | null,
+	location?: PlaceChange | null,
 };
 
 export type JoinMeetingEvent = string;
@@ -827,12 +838,6 @@ export type OccurrenceView = {
 	conflict: boolean,
 };
 
-/**  A value before and after a change, as shown. */
-export type OldNew = {
-	from: string,
-	to: string,
-};
-
 export type OpenOccurrenceEvent = OccurrenceId;
 
 export type OpenRemindersEvent = number;
@@ -916,6 +921,12 @@ export type Pickers = {
 	projects: PickProject[],
 	subprojects: PickSubproject[],
 	services: PickService[],
+};
+
+/**  `null` on a side without a place. */
+export type PlaceChange = {
+	from?: string | null,
+	to?: string | null,
 };
 
 /**  One Reminder in an Occurrence's plan. */
@@ -1141,6 +1152,11 @@ export type SyncStatus = {
 
 export type SyncStatusChangedEvent = SyncActivity;
 
+export type TimeChange = {
+	from: TimeSpan,
+	to: TimeSpan,
+};
+
 /**  One known customer's Clockodo and tca-local color settings. */
 export type TimeCustomerColorView = {
 	customerId: number,
@@ -1201,6 +1217,12 @@ export type TimeEntryView = {
 	serviceId?: number | null,
 	/**  The local override, else Clockodo's customer color; absent when unknown. */
 	colorCode?: number | null,
+};
+
+/**  A start and end, told in the Display zone. */
+export type TimeSpan = {
+	start: Moment,
+	end: Moment,
 };
 
 /**  The connected Time tracker as the UI sees it; never its API key. */

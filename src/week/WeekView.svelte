@@ -5486,6 +5486,8 @@
   .ev.changed::after,
   .ad.changed::after {
     background: var(--accent);
+    /* Its edge stays 3:1 on any Calendar's tint (ADR 0014). */
+    box-shadow: 0 0 0 1.5px var(--surface);
   }
   .ev.conflict,
   .ad.conflict {

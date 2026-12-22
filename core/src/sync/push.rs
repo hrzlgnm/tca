@@ -18,7 +18,7 @@ use jiff::Timestamp;
 use url::Url;
 
 use crate::{
-    account::{account_addresses, checked_url},
+    account::checked_url,
     ical::{EditError, EventResource, SplitError, is_task_only},
     intent::{Intent, SplitPhase},
     mutex::lock,
@@ -438,7 +438,7 @@ impl Sync {
                 &fresh.raw,
                 None,
             )?;
-            let me = me_in(store, calendar)?;
+            let me = lock(store).user_addresses(calendar.id)?;
             // Another Event at this href is the replay's to refuse: whose it is
             // says nothing about the one the user changed.
             if !intent.is_reply()
@@ -877,7 +877,7 @@ impl Sync {
             // from the stored row. The phase is claimed only now,
             // after the read: an unreadable source (401, outage) must
             // not trap the move in Attempted.
-            let me = me_in(store, calendar)?;
+            let me = lock(store).user_addresses(calendar.id)?;
             let put_raw = match self.read_resource(creds, &source_url) {
                 Ok(Some(fresh)) => {
                     copied_etag = fresh.etag.clone();
@@ -1364,7 +1364,7 @@ impl Sync {
             // action. An unreadable copy can't be told, so it is not
             // deleted either.
             if invitation {
-                let me = me_in(store, calendar)?;
+                let me = lock(store).user_addresses(calendar.id)?;
                 // No address to tell the user by: never guess the Event is
                 // theirs to delete.
                 if me.is_empty() {
@@ -1393,7 +1393,7 @@ impl Sync {
             // another organizer's, unless it is an Invitation: deleting one
             // whole is the user's choice.
             if !invitation && let Ok(event) = EventResource::parse(&fresh.raw) {
-                let me = me_in(store, calendar)?;
+                let me = lock(store).user_addresses(calendar.id)?;
                 if event.organized_by_another(&me) && (me.is_empty() || !event.is_invitation(&me)) {
                     return Ok(Outcome::at(
                         OutcomeKind::Conflict(pending::READ_ONLY.into()),
@@ -1637,7 +1637,7 @@ impl Sync {
             // A head that became another organizer's is not the user's to
             // truncate. One already truncated and confirmed is left alone:
             // only the saved tail, the user's own Series, is still to land.
-            let me = me_in(store, calendar)?;
+            let me = lock(store).user_addresses(calendar.id)?;
             let refusal = if event.replaced_for(split_changes.as_ref()) {
                 Some(pending::EVENT_GONE)
             } else if event.organized_by_another(&me)
@@ -2076,7 +2076,7 @@ fn keep_refused_meeting(
     if !matches!(outcome.kind, OutcomeKind::ReadOnlyCalendar) {
         return Ok(outcome);
     }
-    let me = me_in(store, calendar)?;
+    let me = lock(store).user_addresses(calendar.id)?;
     let intent = Intent::from_stored(&change.kind, &change.intent);
     // The server's copies as well as the local view: a delete hides the
     // Event there, and an edit may have taken its last attendee away.
@@ -2108,17 +2108,6 @@ fn keep_refused_meeting(
         OutcomeKind::Conflict(pending::SCHEDULING_REFUSED.into()),
         outcome.revision,
     ))
-}
-
-/// The addresses the user is known by in `calendar`'s Account; empty when
-/// none is known.
-fn me_in(store: &Mutex<Store>, calendar: &StoredCalendar) -> Result<Vec<String>, SyncError> {
-    Ok(lock(store)
-        .accounts()?
-        .iter()
-        .find(|account| Some(account.id) == calendar.account)
-        .map(account_addresses)
-        .unwrap_or_default())
 }
 
 fn parse_fresh(raw: &[u8]) -> Result<EventResource, ()> {

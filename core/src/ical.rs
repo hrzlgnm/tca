@@ -5979,15 +5979,29 @@ fn text<'c>(component: &'c IcalComponent<'_>, kind: IcalPropKind) -> Option<&'c 
 
 /// When an instant happens; `None` past the end of jiff's range.
 fn when_of(instant: &IcalRecurInstant, display: &TimeZone) -> Option<When> {
-    // The crate reads Floating and All-day times as if on UTC: their seconds
-    // are a wall clock reading.
+    when_at(
+        (instant.start, instant.end),
+        instant.date,
+        instant.floating,
+        display,
+    )
+}
+
+/// A span in seconds as the crate tells it: Floating and All-day times are
+/// read as if on UTC, so their seconds are a wall clock reading.
+fn when_at(
+    (start, end): (i64, i64),
+    date: bool,
+    floating: bool,
+    display: &TimeZone,
+) -> Option<When> {
     let wall = |seconds: i64| Some(TimeZone::UTC.to_datetime(timestamp(seconds)?));
-    Some(if instant.date {
+    Some(if date {
         When::AllDay {
-            start: wall(instant.start)?.date(),
-            end: wall(instant.end)?.date(),
+            start: wall(start)?.date(),
+            end: wall(end)?.date(),
         }
-    } else if instant.floating {
+    } else if floating {
         let place = |seconds| {
             display
                 .to_ambiguous_timestamp(wall(seconds)?)
@@ -5995,13 +6009,13 @@ fn when_of(instant: &IcalRecurInstant, display: &TimeZone) -> Option<When> {
                 .ok()
         };
         When::Timed {
-            start: place(instant.start)?,
-            end: place(instant.end)?,
+            start: place(start)?,
+            end: place(end)?,
         }
     } else {
         When::Timed {
-            start: timestamp(instant.start)?,
-            end: timestamp(instant.end)?,
+            start: timestamp(start)?,
+            end: timestamp(end)?,
         }
     })
 }

@@ -11,7 +11,7 @@ use std::{
 
 use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 
-use super::{EventResource, Placed, When, has_recurrence_id, prop_line, timestamp};
+use super::{EventResource, Placed, When, has_recurrence_id, prop_line, when_at};
 
 /// How far from its identity an Override may have moved and still be found.
 const OVERRIDE_REACH: SignedDuration = SignedDuration::from_hours(24 * 400);
@@ -22,6 +22,8 @@ pub struct Moved {
     /// The Occurrence's identity, as [`Placed::recurrence_id`] gives it;
     /// `None` for the whole Event.
     pub recurrence_id: Option<String>,
+    /// When it was before.
+    pub before: When,
     pub when: Option<(When, When)>,
     /// `None` on a side without a place.
     pub location: Option<(Option<String>, Option<String>)>,
@@ -37,6 +39,7 @@ impl Moved {
     fn between(recurrence_id: Option<String>, was: Spot, now: Spot) -> Option<Self> {
         let one = Self {
             recurrence_id,
+            before: was.when,
             when: (was.when != now.when).then_some((was.when, now.when)),
             location: (was.location != now.location).then_some((was.location, now.location)),
         };
@@ -55,11 +58,21 @@ pub(crate) fn reach(identity: &str) -> Option<Range<Timestamp>> {
 }
 
 impl EventResource {
+    /// Whether anything moved since `before` in some Display zone. Only a
+    /// change between Floating and zoned time depends on the zone, and two
+    /// zones that never agree can't both miss that.
+    pub(crate) fn may_have_moved_since(&self, before: &Self) -> bool {
+        [TimeZone::UTC, TimeZone::fixed(jiff::tz::offset(1))]
+            .iter()
+            .any(|zone| !self.moved_since(before, zone).is_empty())
+    }
+
     /// What moved since `before`, an earlier copy: the whole Event first,
     /// then single Occurrences whose Override says otherwise than the whole.
     /// Compared by instant, so a copy the server only wrote differently has
     /// moved nothing. An Occurrence only one of the copies has, such as one
-    /// a moved Series renamed or one called off, is not told apart.
+    /// a moved Series renamed or one called off, is not told apart. Neither is
+    /// a Series whose rule changed while its first Occurrence stayed put.
     pub fn moved_since(&self, before: &Self, display: &TimeZone) -> Vec<Moved> {
         let whole = match (before.whole_spot(display), self.whole_spot(display)) {
             (Some(was), Some(now)) => Moved::between(None, was, now),
@@ -108,30 +121,12 @@ impl EventResource {
     /// Override's.
     fn whole_spot(&self, display: &TimeZone) -> Option<Spot> {
         self.primary()?;
-        let (start, end) = self.times()?;
-        let civil = |seconds| Some(TimeZone::UTC.to_datetime(timestamp(seconds)?));
-        let when = if self.is_all_day() {
-            When::AllDay {
-                start: civil(start)?.date(),
-                end: civil(end)?.date(),
-            }
-        } else if self.is_floating() {
-            let place = |seconds| {
-                display
-                    .to_ambiguous_timestamp(civil(seconds)?)
-                    .compatible()
-                    .ok()
-            };
-            When::Timed {
-                start: place(start)?,
-                end: place(end)?,
-            }
-        } else {
-            When::Timed {
-                start: timestamp(start)?,
-                end: timestamp(end)?,
-            }
-        };
+        let when = when_at(
+            self.times()?,
+            self.is_all_day(),
+            self.is_floating(),
+            display,
+        )?;
         Some(Spot {
             when,
             location: self.place(""),

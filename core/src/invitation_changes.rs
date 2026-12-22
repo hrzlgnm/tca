@@ -2,38 +2,68 @@
 // SPDX-License-Identifier: MIT
 
 //! An organizer's change to an Invitation's time or place (issue #567), told
-//! in words: in the popover until the user dismisses it, and once as a
+//! in the popover until the user dismisses it, and in words, once, as a
 //! desktop notification when sync brings it in.
 
 use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    contract::{ApiError, OccurrenceId, display_zone, find_event},
+    contract::{ApiError, Moment, OccurrenceId, display_zone, find_event},
     ical::{EventResource, Moved, When},
     store::{ArrivedChange, LocalEvent, Store},
+    views::moments,
 };
 
 /// How far ahead a Series' next Occurrence is looked for.
 const NEXT_REACH: SignedDuration = SignedDuration::from_hours(24 * 400);
 
-/// A value before and after a change, as shown.
-#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What of an Event changed.
+#[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OldNew {
-    pub from: String,
-    pub to: String,
+pub enum ChangedPart {
+    /// A one-off Event.
+    Event,
+    /// Every Occurrence.
+    Series,
+    /// A single Occurrence.
+    Occurrence,
 }
 
-/// A changed time or place of an Invitation, in the Display zone.
+/// A start and end, told in the Display zone.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeSpan {
+    pub start: Moment,
+    pub end: Moment,
+}
+
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeChange {
+    pub from: TimeSpan,
+    pub to: TimeSpan,
+}
+
+/// `null` on a side without a place.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaceChange {
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+/// A changed time or place of an Invitation.
 #[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InvitationChange {
-    /// What changed: `Event`, `Series`, or one Occurrence by its date.
-    pub subject: String,
-    /// A Series' is its first Occurrence's.
-    pub time: Option<OldNew>,
-    pub location: Option<OldNew>,
+    pub part: ChangedPart,
+    /// The changed Occurrence's identity; `null` for the whole Event.
+    pub recurrence_id: Option<String>,
+    /// When it was before the change; a Series' first Occurrence.
+    pub before: TimeSpan,
+    pub time: Option<TimeChange>,
+    pub location: Option<PlaceChange>,
 }
 
 /// A desktop notification about a change that just arrived.
@@ -54,28 +84,38 @@ pub(crate) fn unseen(local: &LocalEvent, display: &TimeZone) -> Vec<Moved> {
         .unwrap_or_default()
 }
 
-/// `moved` as the popover lists it.
-pub(crate) fn told(
+fn part(event: &EventResource, moved: &Moved) -> ChangedPart {
+    match moved.recurrence_id {
+        Some(_) => ChangedPart::Occurrence,
+        None if event.is_series() => ChangedPart::Series,
+        None => ChangedPart::Event,
+    }
+}
+
+/// `moved` as the popover gets it.
+pub(crate) fn describe(
     event: &EventResource,
     moved: &[Moved],
     display: &TimeZone,
 ) -> Vec<InvitationChange> {
+    let span = |when| {
+        let (start, end) = moments(when, display.iana_name(), None, display);
+        TimeSpan { start, end }
+    };
     moved
         .iter()
         .map(|one| InvitationChange {
-            subject: match one.recurrence_id.as_deref() {
-                Some(identity) => format!("Occurrence of {}", identity_day(identity)),
-                None if event.is_series() => "Series".into(),
-                None => "Event".into(),
-            },
-            time: one.when.map(|(from, to)| OldNew {
-                from: when_text(from, display),
-                to: when_text(to, display),
+            part: part(event, one),
+            recurrence_id: one.recurrence_id.clone(),
+            before: span(one.before),
+            time: one.when.map(|(from, to)| TimeChange {
+                from: span(from),
+                to: span(to),
             }),
-            location: one.location.clone().map(|(from, to)| OldNew {
-                from: from.unwrap_or_else(|| "no place".into()),
-                to: to.unwrap_or_else(|| "no place".into()),
-            }),
+            location: one
+                .location
+                .clone()
+                .map(|(from, to)| PlaceChange { from, to }),
         })
         .collect()
 }
@@ -90,7 +130,7 @@ pub fn dismiss_invitation_changes(
 ) -> Result<(), ApiError> {
     let display = display_zone(zone)?;
     let local = find_event(store, id)?;
-    if told(&local.event, &unseen(&local, &display), &display) == shown {
+    if describe(&local.event, &unseen(&local, &display), &display) == shown {
         store.forget_last_seen(local.calendar, &local.href)?;
     }
     Ok(())
@@ -131,17 +171,31 @@ fn notice(
     };
     find_event(store, &id).ok()?;
     let mut lines = Vec::new();
-    for change in told(event, &moved, display) {
-        let subject = if change.subject == "Event" {
-            String::new()
-        } else {
-            format!("{}: ", change.subject)
+    for one in &moved {
+        let subject = match part(event, one) {
+            ChangedPart::Event => String::new(),
+            ChangedPart::Series => "Series: ".into(),
+            ChangedPart::Occurrence => {
+                format!(
+                    "Occurrence of {}: ",
+                    day_text(first_day(one.before, display))
+                )
+            }
         };
-        if let Some(OldNew { from, to }) = change.time {
-            lines.push(format!("{subject}New time: {to} (was {from})"));
+        if let Some((from, to)) = one.when {
+            lines.push(format!(
+                "{subject}New time: {} (was {})",
+                when_text(to, display),
+                when_text(from, display)
+            ));
         }
-        if let Some(OldNew { from, to }) = change.location {
-            lines.push(format!("{subject}New place: {to} (was {from})"));
+        if let Some((from, to)) = &one.location {
+            let place = |place: &Option<String>| place.clone().unwrap_or_else(|| "no place".into());
+            lines.push(format!(
+                "{subject}New place: {} (was {})",
+                place(to),
+                place(from)
+            ));
         }
     }
     let written = event.written_or_whole(id.recurrence_id.as_deref());
@@ -174,11 +228,11 @@ fn next_identity(event: &EventResource, display: &TimeZone, now: Timestamp) -> O
     next.recurrence_id
 }
 
-fn identity_day(identity: &str) -> String {
-    identity
-        .get(..8)
-        .and_then(|day| Date::strptime("%Y%m%d", day).ok())
-        .map_or_else(|| identity.to_owned(), day_text)
+fn first_day(when: When, display: &TimeZone) -> Date {
+    match when {
+        When::AllDay { start, .. } => start,
+        When::Timed { start, .. } => display.to_datetime(start).date(),
+    }
 }
 
 fn day_text(day: Date) -> String {
