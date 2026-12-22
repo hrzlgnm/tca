@@ -4640,6 +4640,40 @@ test('an attendee added again with another name or role is a change', async () =
   })
 })
 
+test('a comma in a name is part of it, one after an address ends it', async () => {
+  const { popover } = await openHosted()
+  const input = within(popover).getByRole('textbox', { name: 'Add attendee' }) as HTMLInputElement
+  const comma = async (value: string) => {
+    await fireEvent.input(input, { target: { value } })
+    return !(await fireEvent.keyDown(input, { key: ',' }))
+  }
+  expect(await comma('Lee')).toBe(false)
+  expect(within(popover).queryByRole('alert')).toBeNull()
+  expect(await comma('Lee, Cy <cy@example.com>')).toBe(true)
+  expect(within(popover).getByRole('list', { name: 'Attendees' }).textContent).toContain('Lee, Cy')
+})
+
+test('adding the first attendee takes back a Calendar chosen before', async () => {
+  const event = standup()
+  const calendars = [aCalendar({ id: 1, name: 'Work' }), aCalendar({ id: 2, name: 'Home' })]
+  const sent = serve([event], { list_calendars: calendars })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  const picker = within(popover).getByRole('combobox', { name: 'Calendar' })
+  await fireEvent.click(picker)
+  await fireEvent.click(within(popover).getByRole('option', { name: 'Home' }))
+  const input = await within(popover).findByRole('textbox', { name: 'Add attendee' })
+  await fireEvent.input(input, { target: { value: 'cy@example.com' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  expect(picker.textContent).toContain('Work')
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(Object.keys(sent[0][1].fields as object)).toEqual(['attendees'])
+})
+
 test('a removed attendee leaves the focus in the field', async () => {
   const { popover } = await openHosted()
   await fireEvent.click(

@@ -205,7 +205,11 @@
     if (event.isComposing || event.keyCode === 229) {
       if (event.key === 'Enter') event.preventDefault()
       event.stopPropagation()
-    } else if ((event.key === 'Enter' && attendeeInput.trim()) || event.key === ',') {
+    } else if (
+      (event.key === 'Enter' && attendeeInput.trim()) ||
+      // A comma ends an address; before one it may belong to a name.
+      (event.key === ',' && (!attendeeInput.trim() || parseAttendee(attendeeInput)))
+    ) {
       event.preventDefault()
       event.stopPropagation()
       commitAttendee()
@@ -612,6 +616,10 @@
   )
   /** Moving a Meeting would cancel it for its attendees, so it stays. */
   const staysPut = $derived(!isNew && (attendees.length > 0 || !!detail?.attendees.length))
+  // A Calendar chosen before the Event had attendees is no choice any more.
+  $effect.pre(() => {
+    if (staysPut && occurrence) calendarId = occurrence.id.calendarId
+  })
   const moveChoices = $derived(
     choices.filter((calendar) =>
       staysPut ? calendar.id === occurrence?.id.calendarId : calendar.accountId === accountId,
