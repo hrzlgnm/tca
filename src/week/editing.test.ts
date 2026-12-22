@@ -2311,14 +2311,14 @@ test('Delete on a selected Invitation deletes the whole resource, gone at once',
   releaseDelete()
 })
 
-test('an Event I organize with attendees stays read-only, with no Delete', async () => {
+test('an Event someone else organizes without me stays read-only, with no Delete', async () => {
   const hosted = timed('Hosted', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
     readOnly: true,
   })
   const sent = serve([hosted], {
     get_occurrence: () =>
       aDetail(hosted, {
-        organizer: { email: 'me@example.com', name: 'Me', isMe: false },
+        organizer: { email: 'boss@example.com', name: 'Boss', isMe: false },
         attendees: [
           {
             email: 'other@example.com',
@@ -2340,7 +2340,7 @@ test('an Event I organize with attendees stays read-only, with no Delete', async
 
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Hosted' })
-  await waitFor(() => expect(popover.textContent).toContain('Organized by Me'))
+  await waitFor(() => expect(popover.textContent).toContain('Organized by Boss'))
   expect(within(popover).queryByRole('button', { name: 'Delete' })).toBeNull()
   expect(popover.textContent).toContain('Only a Reply can change it.')
 })
