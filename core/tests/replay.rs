@@ -5599,6 +5599,56 @@ fn an_invitation_names_its_organizer_even_if_the_server_lost_it() {
 }
 
 #[test]
+fn a_split_that_invites_names_its_organizer_even_if_the_server_lost_it() {
+    let series = hosted().replace("SUMMARY:", "RRULE:FREQ=DAILY;COUNT=5\r\nSUMMARY:");
+    let bare: String = series
+        .split_inclusive("\r\n")
+        .filter(|line| !line.starts_with("ATTENDEE") && !line.starts_with("ORGANIZER"))
+        .collect();
+    // What the server returns once the old Series is truncated.
+    let head = bare.replace("COUNT=5", "UNTIL=20261216T085959Z");
+    let served_tail = series.replace("UID:invite@tca", "UID:tail@tca");
+    let meeting = Meeting::new(
+        &series,
+        vec![
+            answer("GET", "/cal/a.ics", "200 OK", &bare, Some("\"2\"")),
+            answer("PUT", "/cal/a.ics", "204 No Content", "", Some("\"3\"")),
+            answer("GET", "/cal/a.ics", "200 OK", &head, Some("\"3\"")),
+            answer("PUT", "/cal/tail.ics", "201 Created", "", Some("\"1\"")),
+            answer(
+                "GET",
+                "/cal/tail.ics",
+                "200 OK",
+                &served_tail,
+                Some("\"1\""),
+            ),
+        ],
+    );
+    pending::queue_split(
+        &mut lock(&meeting.store),
+        &meeting.target(),
+        "20261216T090000Z",
+        "tail@tca",
+        "/cal/tail.ics",
+        Some(Changes {
+            organizer: Some("mailto:me@example.com".into()),
+            attendees: vec![guest("new@example.org")],
+            ..Changes::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(meeting.push().conflicts, 0);
+    let requests = meeting.requests();
+    let tail = requests
+        .iter()
+        .find(|request| request.starts_with("PUT /cal/tail.ics"))
+        .unwrap()
+        .replace("\r\n ", "");
+    assert!(tail.contains("mailto:new@example.org"), "{tail}");
+    assert!(tail.contains("ORGANIZER:mailto:me@example.com"), "{tail}");
+}
+
+#[test]
 fn a_reply_survives_the_organizers_update_and_writes_only_its_answer() {
     let updated = INVITATION.replace("SUMMARY:", "SEQUENCE:7\r\nLOCATION:Moved here\r\nSUMMARY:");
     let answered = updated.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED");
@@ -6024,4 +6074,62 @@ fn a_resend_for_one_occurrence_reads_its_status_however_the_server_spells_it() {
     .unwrap();
     let report = meeting.push();
     assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+}
+
+#[test]
+fn an_organizer_update_that_loses_the_race_replays_over_the_new_copy() {
+    let answered = hosted().replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED");
+    let stored = answered.replace("SUMMARY:", "SEQUENCE:1\r\nLOCATION:Room 2\r\nSUMMARY:");
+    let meeting = Meeting::new(
+        &hosted(),
+        vec![
+            answer("GET", "/cal/a.ics", "200 OK", &hosted(), Some("\"1\"")),
+            // The guest's answer lands in between.
+            answer("PUT", "/cal/a.ics", "412 Precondition Failed", "", None),
+            answer("GET", "/cal/a.ics", "200 OK", &answered, Some("\"2\"")),
+            answer("PUT", "/cal/a.ics", "204 No Content", "", None),
+            answer("GET", "/cal/a.ics", "200 OK", &stored, Some("\"3\"")),
+        ],
+    );
+    pending::queue_edit(
+        &lock(&meeting.store),
+        &meeting.target(),
+        Changes {
+            location: Some("Room 2".into()),
+            ..Changes::default()
+        },
+    )
+    .unwrap();
+    let report = meeting.push();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    let second = meeting.requests()[3].replace("\r\n ", "");
+    assert!(second.contains("PARTSTAT=ACCEPTED"), "{second}");
+    assert!(second.contains("LOCATION:Room 2"), "{second}");
+    assert!(second.contains("SEQUENCE:1\r\n"), "{second}");
+}
+
+#[test]
+fn an_organizers_cancel_checks_the_etag_itself() {
+    // SOGo ignores If-Match on DELETE, so a changed copy must stop the
+    // delete before it is sent, and an unchanged one goes out once.
+    for (etag, cancels) in [("\"1\"", true), ("\"2\"", false)] {
+        let etag: &'static str = etag;
+        let mut script = vec![answer("GET", "/cal/a.ics", "200 OK", &hosted(), Some(etag))];
+        if cancels {
+            script.push(answer("DELETE", "/cal/a.ics", "204 No Content", "", None));
+        }
+        let meeting = Meeting::new(&hosted(), script);
+        pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), false).unwrap();
+        let report = meeting.push();
+        meeting.requests();
+        if cancels {
+            assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+        } else {
+            assert_eq!((report.pushed, report.conflicts), (0, 1), "{report:?}");
+            assert_eq!(
+                meeting.only_state(),
+                ChangeState::Conflict(pending::DELETE_RACES_EDIT.into())
+            );
+        }
+    }
 }
