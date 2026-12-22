@@ -27,7 +27,7 @@ const domainOf = (path: string): Domain => {
 const owned: [Domain, RegExp][] = [
   [
     'Calendar',
-    /^(Occurrence|Calendar|Event|Attendee|Series|Reminder|Partstat|Scope|Person|Invitation|NewEvent|MutationResult|Category|Import|Ics|OpenedIcs|OpenOccurrence|OpenReminders|Recurrence|Reply|Conflict|Pending|Subscription|PlannedReminder|StartupReminders|Delivery|JoinMeeting|CopyMeeting)/,
+    /^(Occurrence|Calendar|Event|Attendee|Series|Reminder|Partstat|Scope|Person|Invitation|NewEvent|MutationResult|Category|Import|Ics|OpenedIcs|OpenOccurrence|OpenReminders|Recurrence|Reply|Conflict|Pending|Subscription|PlannedReminder|StartupReminders|Delivery|JoinMeeting|CopyMeeting|Account|Added|Form$|Preview$|ChangedPart|PlaceChange|RepeatChange|TimeChange|TimeEdit|EffectiveWeekdays)/,
   ],
   [
     'Time tracking',
@@ -35,13 +35,19 @@ const owned: [Domain, RegExp][] = [
   ],
 ]
 
+/** Core types both domains may use. */
+const sharedTypes =
+  /^(ApiError|ErrorField|ErrorKind|Moment|SpellingSuggestion|SyncActivity|SyncOutcome|SyncOutcomeEvent|SyncStatus|SyncStatusChangedEvent|TimeSpan|ZonedTime)$/
+
 /** What a source imports: each specifier with the names taken from it. */
 function imports(source: string): { from: string; names: string[] }[] {
   const found = [
-    ...source.matchAll(/(?:import|export)\s+(?:type\s+)?([^'";]*?)\s*from\s*['"]([^'"]+)['"]/g),
+    ...source.matchAll(
+      /(?:import|export)\s+(?:type\s+)?([\w$*{},\s]*?)\s*from\s*['"]([^'"]+)['"]/g,
+    ),
     ...source.matchAll(/import\s*()['"]([^'"]+)['"]/g),
     // A dynamic import takes the whole module, as `import * as` does.
-    ...[...source.matchAll(/import\s*\(\s*['"]([^'"]+)['"]/g)].map(([all, from]) => [
+    ...[...source.matchAll(/import\s*\(\s*['"`]([^'"`]+)['"`]/g)].map(([all, from]) => [
       all,
       '*',
       from,
@@ -99,12 +105,24 @@ test('the check sees both domains and every form of import', () => {
   expect(domains).toEqual(new Set(['Calendar', 'Time tracking', 'shared']))
   expect(
     imports(
-      `import A, { type B, c as d } from './a'\nimport type { E } from "x"\nimport './b'\nawait import('./c')`,
+      `export const n = 1\nimport A, { type B, c as d } from './a'\nimport type { E } from "x"\nimport './b'\nawait import('./c')\nimport(\`./d\`)`,
     ),
   ).toEqual([
     { from: './a', names: ['A', 'B', 'c'] },
     { from: 'x', names: ['E'] },
     { from: './b', names: [''] },
     { from: './c', names: ['*'] },
+    { from: './d', names: ['*'] },
   ])
+})
+
+test('every core type has one owner, or is shared', () => {
+  const types = [...sources['./bindings.ts'].matchAll(/^export type (\w+)/gm)].map(
+    ([, name]) => name,
+  )
+  expect(types.length).toBeGreaterThan(0)
+  const owners = (name: string) =>
+    owned.filter(([, names]) => names.test(name)).length + (sharedTypes.test(name) ? 1 : 0)
+  // A new type listed here belongs in `owned` or `sharedTypes` above.
+  expect(types.filter((name) => owners(name) !== 1)).toEqual([])
 })
