@@ -1388,7 +1388,7 @@ impl TimeTracker {
             Ok(customers) => Some(customers),
             Err(err) => {
                 Record::new(
-                    Level::Debug,
+                    Level::Warn,
                     Category::Tracking,
                     Operation::new("customer_colors"),
                 )
@@ -1413,7 +1413,7 @@ impl TimeTracker {
                 None
             }
             Err(err) => {
-                Record::new(Level::Debug, Category::Tracking, Operation::new("absences"))
+                Record::new(Level::Warn, Category::Tracking, Operation::new("absences"))
                     .with_error(&err)
                     .emit();
                 None
