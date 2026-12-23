@@ -75,7 +75,15 @@ fn no_rust_production_code_prints_to_a_console() {
     }
     let found = offending(
         paths,
-        &["eprintln!", "println!", "eprint!", "print!", "dbg!"],
+        &[
+            "eprintln!",
+            "println!",
+            "eprint!",
+            "print!",
+            "dbg!",
+            "stderr()",
+            "stdout()",
+        ],
     );
     assert!(
         found.is_empty(),
