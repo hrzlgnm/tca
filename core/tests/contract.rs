@@ -8591,6 +8591,40 @@ fn a_planned_event_neither_renames_nor_reorders_people_already_met() {
     );
 }
 
+#[test]
+fn a_garbled_name_is_never_suggested() {
+    let f = fixture();
+    let cal = empty_calendar(&f, "garbled");
+    for (uid, start, attendee) in [
+        (
+            "intact",
+            "20261101T100000Z",
+            "ATTENDEE;CN=Ann Göbel:mailto:ann@example.org",
+        ),
+        // The two halves of an umlaut, each decoded on its own.
+        (
+            "garbled-ann",
+            "20261201T100000Z",
+            "ATTENDEE;CN=Ann G\u{FFFD}\u{FFFD}bel:mailto:ann@example.org",
+        ),
+        (
+            "garbled-bob",
+            "20261102T100000Z",
+            "ATTENDEE;CN=Bob G\u{FFFD}\u{FFFD}bel:mailto:bob@example.org",
+        ),
+    ] {
+        store_people(&f, cal, uid, &[&format!("DTSTART:{start}"), attendee]);
+    }
+    assert_eq!(
+        suggested(&f, cal),
+        json!([
+            // The name an intact Event gave stays.
+            { "email": "ann@example.org", "name": "Ann Göbel" },
+            { "email": "bob@example.org", "name": null },
+        ])
+    );
+}
+
 /// A Calendar on a scheduling server whose people were met before today:
 /// Ann long ago, Bob yesterday.
 fn calendar_with_ann_and_bob(f: &Fixture) -> CalendarId {
