@@ -200,6 +200,50 @@ pub struct OccurrenceView {
     pub conflict: bool,
 }
 
+/// One block of time an attendee is busy, as wall clock in the Display
+/// zone (`YYYY-MM-DDTHH:MM`).
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BusyPeriod {
+    /// Wall clock in the Display zone, `YYYY-MM-DDTHH:MM`.
+    pub start: String,
+    pub end: String,
+    /// The same endpoints as RFC 3339 UTC instants: across a DST change the
+    /// wall clock may read backwards, the instants never do.
+    pub start_utc: String,
+    pub end_utc: String,
+}
+
+/// One attendee's availability for a meeting being planned.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttendeeAvailability {
+    pub address: String,
+    pub name: Option<String>,
+    /// Busy blocks inside the asked range, merged and in order.
+    pub busy: Vec<BusyPeriod>,
+    /// Why the answer is not complete, when it isn't (a failed query, or a
+    /// busy list cut at the cap): never read as free.
+    pub unknown: Option<String>,
+    /// Required attendees decide a common free time; optional ones don't.
+    pub required: bool,
+}
+
+/// What the find-a-time dialog shows: the attendees' busy time, the user's
+/// own, and why the server couldn't be asked when it couldn't.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FreeBusyView {
+    pub attendees: Vec<AttendeeAvailability>,
+    pub own: Vec<BusyPeriod>,
+    /// The asked range, wall clock in the Display zone.
+    pub from: String,
+    pub to: String,
+    /// Why nobody could be asked, when nobody could: the own row still
+    /// stands.
+    pub unavailable: Option<String>,
+}
+
 /// Whether a Reminder firing at its trigger is held back by what was
 /// recorded for it in any Calendar holding the Event, the copies being one
 /// Reminder: dismissed or shown already, or snoozed past `to`. A due

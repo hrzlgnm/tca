@@ -9,6 +9,7 @@ pub mod attendees;
 pub mod contract;
 mod dav;
 mod editing;
+pub mod free_busy;
 mod http;
 pub mod ical;
 mod import;

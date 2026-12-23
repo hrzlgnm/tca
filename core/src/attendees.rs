@@ -213,6 +213,6 @@ fn check_name(name: Option<&str>) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn same(one: &str, other: &str) -> bool {
+pub(crate) fn same(one: &str, other: &str) -> bool {
     one.eq_ignore_ascii_case(other)
 }

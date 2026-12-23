@@ -263,11 +263,16 @@ impl Sync {
         creds: &Credentials,
         base: &Url,
     ) -> Result<(), SyncError> {
+        // Also once more for an Account whose scheduling was probed before
+        // the outbox was kept: it has none stored yet.
         let unprobed = lock(store)
             .accounts()?
             .into_iter()
             .find(|account| account.id == creds.account)
-            .is_some_and(|account| !account.scheduling_probed);
+            .is_some_and(|account| {
+                !account.scheduling_probed
+                    || (account.scheduling_available && account.outbox_url.is_none())
+            });
         if !unprobed {
             return Ok(());
         }
@@ -280,6 +285,7 @@ impl Sync {
         };
         let store = lock(store);
         store.set_account_user_addresses(creds.account, &found.user_addresses)?;
+        store.set_account_outbox_url(creds.account, found.outbox_url.as_deref())?;
         store.set_account_scheduling(creds.account, found.scheduling_available)?;
         Ok(())
     }
@@ -539,7 +545,14 @@ impl Sync {
             },
         ) {
             Ok(found) => {
-                lock(store).set_account_user_addresses(creds.account, &found.user_addresses)?;
+                {
+                    let store = lock(store);
+                    store.set_account_user_addresses(creds.account, &found.user_addresses)?;
+                    store.set_account_outbox_url(creds.account, found.outbox_url.as_deref())?;
+                    // The Finder reads this flag: a server that gained
+                    // scheduling must show it without a re-login.
+                    store.set_account_scheduling(creds.account, found.scheduling_available)?;
+                }
                 Ok(AccountSyncReport {
                     account: creds.account.raw(),
                     calendars: self.refresh_calendars(store, creds.account, &found.calendars)?,
