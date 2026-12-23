@@ -1,3 +1,7 @@
+-- The Store's first shipped schema, version 1 (ADR 0006). Never edit it once
+-- released, not even to add a column: a Store that exists would not get the
+-- change. Append a migration to MIGRATIONS in store.rs instead.
+
 -- Account and Calendar ids cross to the UI, which can hold one past its
 -- removal: AUTOINCREMENT keeps a removed id from naming a newer row.
 CREATE TABLE accounts (
