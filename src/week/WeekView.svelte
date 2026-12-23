@@ -1526,6 +1526,9 @@
    * today's when shown, else the first shown day (#128). */
   function bookAbsenceNow(anchor: Element | null) {
     if (!absenceBookable) return
+    // The form's anchor stays pressable while it is open: a new form would
+    // drop the draft, and let an uncertain booking be sent again.
+    if (bookingAbsence) return
     const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
     const selectedSpan = selected ? span(selected) : null
     const selectedDay = selected

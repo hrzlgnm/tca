@@ -5,6 +5,7 @@
 
 import { mdiAirplaneTakeoff } from '@mdi/js'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
+import { tick } from 'svelte'
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import type {
   AbsenceView,
@@ -1053,6 +1054,26 @@ test('Enter on a focused Absence bar does not open the selected Event', async ()
   const bar = await screen.findByRole('button', { name: /Holiday from quota, approved/ })
   await fireEvent.keyDown(bar, { key: 'Enter' })
   expect(calls.map(([cmd]) => cmd)).not.toContain('get_occurrence')
+})
+
+test('pressing the header button again keeps the open form and its uncertain booking', async () => {
+  const calls = await openAbsenceForm({
+    tracker: ada,
+    bookError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
+  })
+  await fireEvent.input(screen.getByLabelText(/Start date/), { target: { value: '2026-12-17' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
+  await screen.findByRole('alert')
+
+  await fireEvent.click(await absenceButton())
+  await tick()
+
+  // The same form: its draft stays, and it can't book a second time.
+  expect(screen.getByLabelText(/Start date/)).toHaveProperty('value', '2026-12-17')
+  const book = screen.getByRole('button', { name: 'Book Absence' })
+  expect(book).toHaveProperty('disabled', true)
+  await fireEvent.click(book)
+  expect(calls.filter(([cmd]) => cmd === 'book_absence')).toHaveLength(1)
 })
 
 test('an outside press while booking keeps the form open', async () => {
