@@ -13,8 +13,33 @@ use std::fmt;
 use crate::{
     ical::{EventResource, ParseError, SplitError},
     intent::Intent,
+    logging::{Category, Field, Level, Operation, Record},
     store::{CalendarId, ChangeId, ChangeState, Store, StoreError, Target},
 };
+
+/// Emits one Pending-lifecycle record for a queueing attempt, then hands
+/// the result on unchanged: the change's id on success, its sanitised kind
+/// on failure. `operation` names the mutation that queued it.
+fn queued<T>(
+    operation: Operation,
+    result: Result<T, PendingError>,
+    change: impl FnOnce(&T) -> Option<i64>,
+) -> Result<T, PendingError> {
+    match &result {
+        Ok(value) => {
+            let mut record = Record::new(Level::Debug, Category::Pending, operation)
+                .field(Field::Kind("queued"));
+            if let Some(id) = change(value) {
+                record = record.field(Field::Id("change", id));
+            }
+            record.emit();
+        }
+        Err(err) => Record::new(Level::Warn, Category::Pending, operation)
+            .with_error(err)
+            .emit(),
+    }
+    result
+}
 
 /// A Conflict's machine-readable reason, stored beside the row and mapped
 /// to the actions the UI offers: what the user can still decide.
@@ -205,7 +230,10 @@ pub fn queue_create(
         href: href.into(),
         recurrence_id: String::new(),
     };
-    Ok(store.queue_local_row(calendar, href, raw, &target, kind, &payload)?)
+    let result = store
+        .queue_local_row(calendar, href, raw, &target, kind, &payload)
+        .map_err(PendingError::from);
+    queued(Operation::new("create"), result, |id| Some(id.raw()))
 }
 
 /// Queues a retitle of the Event the target names.
@@ -216,7 +244,10 @@ pub fn queue_retitle(
 ) -> Result<ChangeId, PendingError> {
     let intent = Intent::Edit(crate::ical::Edit::SetSummary(summary.into()));
     let (kind, payload) = intent.to_stored();
-    Ok(store.queue_change(target, kind, &payload)?)
+    let result = store
+        .queue_change(target, kind, &payload)
+        .map_err(PendingError::from);
+    queued(Operation::new("retitle"), result, |id| Some(id.raw()))
 }
 
 /// Ties an attendee change to the Event `target` holds now, so a replay never
@@ -243,7 +274,10 @@ pub fn queue_edit(
     let changes = tied_to_event(store, target, changes)?;
     let intent = Intent::Edit(crate::ical::Edit::Update(changes));
     let (kind, payload) = intent.to_stored();
-    Ok(store.queue_change(target, kind, &payload)?)
+    let result = store
+        .queue_change(target, kind, &payload)
+        .map_err(PendingError::from);
+    queued(Operation::new("edit"), result, |id| Some(id.raw()))
 }
 
 /// Queues a "this one" edit: the intent replays over the server copy at
@@ -259,7 +293,10 @@ pub fn queue_override(
         changes: tied_to_event(store, target, changes)?,
     });
     let (kind, payload) = intent.to_stored();
-    Ok(store.queue_change(target, kind, &payload)?)
+    let result = store
+        .queue_change(target, kind, &payload)
+        .map_err(PendingError::from);
+    queued(Operation::new("override"), result, |id| Some(id.raw()))
 }
 
 /// Queues a "this one" delete: exclusion of one Occurrence.
@@ -272,14 +309,20 @@ pub fn queue_exclude(
         recurrence_id: recurrence_id.into(),
     };
     let (kind, payload) = intent.to_stored();
-    Ok(store.queue_change(target, kind, &payload)?)
+    let result = store
+        .queue_change(target, kind, &payload)
+        .map_err(PendingError::from);
+    queued(Operation::new("exclude"), result, |id| Some(id.raw()))
 }
 
 /// Queues a "this and following" delete: the Series ends before `at`.
 pub fn queue_truncate(store: &Store, target: &Target, at: &str) -> Result<ChangeId, PendingError> {
     let intent = Intent::Truncate { at: at.into() };
     let (kind, payload) = intent.to_stored();
-    Ok(store.queue_change(target, kind, &payload)?)
+    let result = store
+        .queue_change(target, kind, &payload)
+        .map_err(PendingError::from);
+    queued(Operation::new("truncate"), result, |id| Some(id.raw()))
 }
 
 /// Queues a Reply, amending the pending or conflicted one on the same
@@ -325,7 +368,10 @@ fn queue_reply_intent(
         uid: uid.into(),
     });
     let (kind, payload) = intent.to_stored();
-    Ok(store.queue_change_amending(target, kind, &payload)?)
+    let result = store
+        .queue_change_amending(target, kind, &payload)
+        .map_err(PendingError::from);
+    queued(Operation::new("reply"), result, |id| Some(id.raw()))
 }
 
 /// Queues the user's delete of the Event the target names, and applies it
@@ -517,6 +563,21 @@ pub fn queue_move(
 /// its local row with it — nothing ever reached the server — and a
 /// Split takes its new Series' row and everything queued on it after.
 pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), PendingError> {
+    let result = discard_change_inner(store, change);
+    match &result {
+        Ok(()) => Record::new(Level::Info, Category::Pending, Operation::PENDING)
+            .field(Field::Kind("discarded"))
+            .field(Field::Id("change", change.raw()))
+            .emit(),
+        Err(err) => Record::new(Level::Warn, Category::Pending, Operation::PENDING)
+            .with_error(err)
+            .field(Field::Id("change", change.raw()))
+            .emit(),
+    }
+    result
+}
+
+fn discard_change_inner(store: &mut Store, change: ChangeId) -> Result<(), PendingError> {
     if store.is_in_flight(change) {
         return Err(PendingError::InFlight);
     }
@@ -701,9 +762,21 @@ fn find_change(
 /// server-side edit this replays the race — the forced form is the
 /// resolution that deletes anyway.
 pub fn retry_change(store: &Store, change: ChangeId) -> Result<(), PendingError> {
-    find_change(store, change)?;
-    store.mark_pending(change)?;
-    Ok(())
+    let result = find_change(store, change).and_then(|_| {
+        store.mark_pending(change)?;
+        Ok(())
+    });
+    match &result {
+        Ok(()) => Record::new(Level::Info, Category::Pending, Operation::PENDING)
+            .field(Field::Kind("retried"))
+            .field(Field::Id("change", change.raw()))
+            .emit(),
+        Err(err) => Record::new(Level::Warn, Category::Pending, Operation::PENDING)
+            .with_error(err)
+            .field(Field::Id("change", change.raw()))
+            .emit(),
+    }
+    result
 }
 
 /// "Delete anyway": a delete that raced a server-side edit deletes the
