@@ -31,8 +31,8 @@ use crate::{
     mutex::lock,
     store::{Store, StoreError},
     tracking::store::{
-        StoredAbsence, StoredNonbusinessDay, StoredTimeCustomerColor, StoredTimeEntry,
-        StoredTimeTracker,
+        StoredAbsence, StoredNonbusinessDay, StoredTargetHours, StoredTimeCustomerColor,
+        StoredTimeEntry, StoredTimeTracker, TargetSchedule,
     },
 };
 
@@ -644,6 +644,23 @@ impl Api {
         Ok(found)
     }
 
+    /// The user's own target-hour settings (#601): every row, whatever its
+    /// validity. Another user's rows are dropped.
+    fn target_hours(
+        &self,
+        login: Login<'_>,
+        user_id: i64,
+    ) -> Result<Vec<StoredTargetHours>, TrackerError> {
+        let reply: TargetHoursReply =
+            self.get("targethours", &[("users_id", user_id.to_string())], login)?;
+        Ok(reply
+            .targethours
+            .into_iter()
+            .filter(|row| row.users_id == user_id)
+            .map(RawTargetHours::stored)
+            .collect())
+    }
+
     /// `POST /v4/absences`: never retried, since it isn't idempotent.
     /// The approval status is never sent — Clockodo assigns it (#128).
     fn create_absence(
@@ -1121,6 +1138,94 @@ struct RawNonbusinessDay {
     evaluated_date: String,
 }
 
+#[derive(Deserialize)]
+struct TargetHoursReply {
+    targethours: Vec<RawTargetHours>,
+}
+
+/// One `TargetHourV1`: only the fields the week's target needs.
+#[derive(Deserialize)]
+struct RawTargetHours {
+    id: i64,
+    users_id: i64,
+    date_since: String,
+    #[serde(default)]
+    date_until: Option<String>,
+    #[serde(flatten)]
+    schedule: RawTargetSchedule,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum RawTargetSchedule {
+    Weekly {
+        monday: f64,
+        tuesday: f64,
+        wednesday: f64,
+        thursday: f64,
+        friday: f64,
+        saturday: f64,
+        sunday: f64,
+    },
+    Monthly {
+        monthly_target: f64,
+        workday_monday: bool,
+        workday_tuesday: bool,
+        workday_wednesday: bool,
+        workday_thursday: bool,
+        workday_friday: bool,
+        workday_saturday: bool,
+        workday_sunday: bool,
+    },
+}
+
+impl RawTargetHours {
+    fn stored(self) -> StoredTargetHours {
+        StoredTargetHours {
+            id: self.id,
+            user_id: self.users_id,
+            since: self.date_since,
+            until: self.date_until,
+            schedule: match self.schedule {
+                RawTargetSchedule::Weekly {
+                    monday,
+                    tuesday,
+                    wednesday,
+                    thursday,
+                    friday,
+                    saturday,
+                    sunday,
+                } => TargetSchedule::Weekly {
+                    hours: [
+                        monday, tuesday, wednesday, thursday, friday, saturday, sunday,
+                    ],
+                },
+                RawTargetSchedule::Monthly {
+                    monthly_target,
+                    workday_monday,
+                    workday_tuesday,
+                    workday_wednesday,
+                    workday_thursday,
+                    workday_friday,
+                    workday_saturday,
+                    workday_sunday,
+                } => TargetSchedule::Monthly {
+                    target: monthly_target,
+                    workdays: [
+                        workday_monday,
+                        workday_tuesday,
+                        workday_wednesday,
+                        workday_thursday,
+                        workday_friday,
+                        workday_saturday,
+                        workday_sunday,
+                    ],
+                },
+            },
+        }
+    }
+}
+
 /// One `AbsenceV4`, day- or hour-based: only the fields the lane reads.
 #[derive(Deserialize)]
 struct RawAbsence {
@@ -1515,6 +1620,20 @@ impl TimeTracker {
                     None
                 }
             };
+        // So are Target hours (#601).
+        let target_hours = match self.api.target_hours(login, tracker.user_id) {
+            Ok(rows) => Some(rows),
+            Err(err) => {
+                Record::new(
+                    Level::Warn,
+                    Category::Tracking,
+                    Operation::new("target_hours"),
+                )
+                .with_error(&err)
+                .emit();
+                None
+            }
+        };
         let mut store = lock(store);
         // Connected anew while Clockodo answered: that answer is someone
         // else's, or older than the new connection.
@@ -1529,6 +1648,7 @@ impl TimeTracker {
             nonbusiness_days
                 .as_deref()
                 .map(|found| (&nonbusiness_years[..], found)),
+            target_hours.as_deref(),
         )?;
         // The Absence read was refused: the good Time-entry answer above is
         // kept, but the tracker needs login, as after a refused entry read.

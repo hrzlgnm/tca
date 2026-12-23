@@ -43,18 +43,32 @@ fn fake_clockodo_answering(
     absence_reply: (&'static str, &'static str),
     nonbusiness_reply: impl Fn(&str) -> (&'static str, &'static str) + Send + Sync + 'static,
 ) -> (Url, RawRequests) {
+    fake_clockodo_with_targets(replies, absence_reply, nonbusiness_reply, |_| {
+        ("200 OK", EMPTY_TARGET_HOURS)
+    })
+}
+
+/// As [`fake_clockodo_answering`], with the answer each target-hours read
+/// gets for its request line.
+fn fake_clockodo_with_targets(
+    replies: Vec<(&'static str, &'static str)>,
+    absence_reply: (&'static str, &'static str),
+    nonbusiness_reply: impl Fn(&str) -> (&'static str, &'static str) + Send + Sync + 'static,
+    targets_reply: impl Fn(&str) -> (&'static str, &'static str) + Send + Sync + 'static,
+) -> (Url, RawRequests) {
     let replies = Mutex::new(replies.into_iter());
     let server = Http::serve_with(move |exchange| {
         let request = exchange.request().raw().to_owned();
-        // A refresh also reads the user's Absences (#128) and Nonbusiness
-        // days (#600): answer those
-        // without spending a queued reply, so the Time-entry scripts stay
+        // A refresh also reads the user's Absences (#128), Nonbusiness days
+        // (#600) and Target hours (#601): answer those without spending a queued reply, so the Time-entry scripts stay
         // unchanged. Any other request with no reply left closes the
         // connection: the test fails fast instead of hanging.
         let (status, body) = if request.contains("/v4/absences") {
             absence_reply
         } else if request.contains("/v2/usersNonbusinessDays") {
             nonbusiness_reply(request.lines().next().unwrap_or_default())
+        } else if request.contains("/api/targethours") {
+            targets_reply(request.lines().next().unwrap_or_default())
         } else {
             replies.lock().unwrap().next()?
         };
@@ -244,6 +258,7 @@ fn without_a_keyring_nothing_connects() {
 
 use jiff::Timestamp;
 use tca_core::tracking::clockodo::Refresh;
+use tca_core::tracking::store::{StoredTargetHours, TargetSchedule};
 use tca_core::tracking::views::{self, TimeTrackingRangeQuery};
 
 const PAGE_1: &str = r#"{"paging":{"items_per_page":2,"current_page":1,"count_pages":2,"count_items":3},
@@ -260,6 +275,7 @@ const PAGE_2: &str = r#"{"paging":{"items_per_page":2,"current_page":2,"count_pa
  ]}"#;
 const EMPTY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":0},"entries":[]}"#;
 const EMPTY_ABSENCES: &str = r#"{"data":[]}"#;
+const EMPTY_TARGET_HOURS: &str = r#"{"targethours":[]}"#;
 const EMPTY_NONBUSINESS_DAYS: &str = r#"{"paging":{"items_per_page":100,"current_page":1,"count_pages":1,"count_items":0},"data":[]}"#;
 const EMPTY_CUSTOMERS: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":0},"data":[]}"#;
 const COLORED_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
@@ -1229,4 +1245,167 @@ fn another_login_starts_without_the_previous_ones_nonbusiness_days() {
     assert_eq!(cached(), 1, "the same Clockodo user keeps them");
     tracker.connect(&store, "bob@example.org", "key").unwrap();
     assert_eq!(cached(), 0, "Ada's days aren't Bob's");
+}
+
+/// Two of Ada's rows, one of each kind, and a co-worker's Clockodo should
+/// not have sent: 20 hours a week until 2026-12-15, then 184 a month.
+const TARGETS: &str = r#"{"targethours":[
+  {"id":1,"users_id":42,"type":"weekly","surcharge_models_id":null,"date_since":"2026-01-01","date_until":"2026-12-15","test_data":false,
+   "monday":4.5,"tuesday":4,"wednesday":4,"thursday":4,"friday":3.5,"saturday":0,"sunday":0,
+   "compensation_daily":0,"absence_fixed_credit":false},
+  {"id":2,"users_id":42,"type":"monthly","surcharge_models_id":3,"date_since":"2026-12-16","date_until":null,"test_data":false,
+   "workday_monday":true,"workday_tuesday":true,"workday_wednesday":true,"workday_thursday":true,"workday_friday":true,
+   "workday_saturday":false,"workday_sunday":false,"monthly_target":184,"compensation_monthly":0.5},
+  {"id":3,"users_id":43,"type":"weekly","surcharge_models_id":null,"date_since":"2026-12-17","date_until":null,"test_data":false,
+   "monday":1,"tuesday":1,"wednesday":1,"thursday":1,"friday":1,"saturday":1,"sunday":1,
+   "compensation_daily":0,"absence_fixed_credit":false}
+ ]}"#;
+
+/// The Target hours the range from `from` to `to` answers, as (date, hours).
+fn targets(store: &Mutex<Store>, from: &str, to: &str) -> Vec<(String, f64)> {
+    let query = TimeTrackingRangeQuery {
+        from_date: from.into(),
+        to_date: to.into(),
+        display_zone: "UTC".into(),
+    };
+    views::get_time_tracking_range(&lock(store), &query)
+        .unwrap()
+        .targets
+        .into_iter()
+        .map(|target| (target.date, target.ms as f64 / 3_600_000.0))
+        .collect()
+}
+
+#[test]
+fn a_refresh_reads_the_users_target_hours_for_each_date() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&asked);
+    let (base, _requests) = fake_clockodo_with_targets(
+        vec![
+            ("200 OK", ME),
+            ("200 OK", EMPTY),
+            ("200 OK", EMPTY_CUSTOMERS),
+        ],
+        ("200 OK", EMPTY_ABSENCES),
+        |_| ("200 OK", EMPTY_NONBUSINESS_DAYS),
+        move |line| {
+            lock(&log).push(line.to_owned());
+            ("200 OK", TARGETS)
+        },
+    );
+    let (tracker, _keyring, _dir, store) = setup(base);
+    tracker.connect(&store, "ada@example.org", "key").unwrap();
+    let (from, to) = (at("2026-12-14T00:00:00Z"), at("2026-12-21T00:00:00Z"));
+    // The targets alone are a change worth announcing.
+    assert_eq!(tracker.refresh(&store, from, to).unwrap(), Refresh::Changed);
+    assert_eq!(*lock(&asked), ["GET /api/targethours?users_id=42 HTTP/1.1"]);
+    let day = |date: &str, hours: f64| (date.to_owned(), hours);
+    // December 2026 has 23 workdays: 8 hours of the monthly 184 each. The
+    // weekend is covered, so it is a zero rather than nothing.
+    assert_eq!(
+        targets(&store, "2026-12-14", "2026-12-20"),
+        [
+            day("2026-12-14", 4.5),
+            day("2026-12-15", 4.0),
+            day("2026-12-16", 8.0),
+            day("2026-12-17", 8.0),
+            day("2026-12-18", 8.0),
+            day("2026-12-19", 0.0),
+            day("2026-12-20", 0.0),
+        ]
+    );
+    // Before the first row nothing is set at all.
+    assert_eq!(
+        targets(&store, "2025-12-30", "2026-01-01"),
+        [day("2026-01-01", 4.0)]
+    );
+
+    tracker.disconnect(&store).unwrap();
+    assert_eq!(targets(&store, "2026-12-14", "2026-12-20"), []);
+}
+
+#[test]
+fn a_failed_target_read_keeps_the_last_ones_and_the_refresh() {
+    let answers = Mutex::new(
+        vec![
+            ("200 OK", TARGETS),
+            ("500 Internal Server Error", "{}"),
+            // Refused here alone, the key still works for the entries.
+            ("401 Unauthorized", "{}"),
+            ("200 OK", TARGETS),
+            ("200 OK", EMPTY_TARGET_HOURS),
+        ]
+        .into_iter(),
+    );
+    let (base, _requests) = fake_clockodo_with_targets(
+        vec![
+            ("200 OK", ME),
+            ("200 OK", EMPTY),
+            ("200 OK", EMPTY_CUSTOMERS),
+            ("200 OK", COLORED_ENTRY),
+            ("200 OK", EMPTY_CUSTOMERS),
+            ("200 OK", COLORED_ENTRY),
+            ("200 OK", EMPTY_CUSTOMERS),
+            ("200 OK", COLORED_ENTRY),
+            ("200 OK", EMPTY_CUSTOMERS),
+            ("200 OK", COLORED_ENTRY),
+            ("200 OK", EMPTY_CUSTOMERS),
+        ],
+        ("200 OK", EMPTY_ABSENCES),
+        |_| ("200 OK", EMPTY_NONBUSINESS_DAYS),
+        move |_| lock(&answers).next().unwrap(),
+    );
+    let (tracker, _keyring, _dir, store) = setup(base);
+    tracker.connect(&store, "ada@example.org", "key").unwrap();
+    let (from, to) = (at("2026-12-14T00:00:00Z"), at("2026-12-16T00:00:00Z"));
+    let cached = || targets(&store, "2026-12-14", "2026-12-20").len();
+    assert_eq!(tracker.refresh(&store, from, to).unwrap(), Refresh::Changed);
+    assert_eq!(cached(), 7);
+
+    let (refreshed, records) = logging::capture(|| tracker.refresh(&store, from, to));
+    assert_eq!(refreshed.unwrap(), Refresh::Changed, "the entry is new");
+    assert_warned(&records, "target_hours");
+    assert_eq!(cached(), 7);
+
+    let refresh = || tracker.refresh(&store, from, to).unwrap();
+    assert_eq!(refresh(), Refresh::Unchanged);
+    assert!(!tracker.status(&store).unwrap().unwrap().needs_login);
+    assert_eq!(cached(), 7);
+    assert_eq!(refresh(), Refresh::Unchanged, "the same rows again");
+    assert_eq!(refresh(), Refresh::Changed, "a removed target");
+    assert_eq!(cached(), 0);
+}
+
+#[test]
+fn target_hours_belong_to_the_connected_login() {
+    const BOB: &str = r#"{"data":{"id":7,"name":"Bob","email":"bob@example.org"}}"#;
+    let (base, _requests) = fake_clockodo(vec![("200 OK", ME), ("200 OK", ME), ("200 OK", BOB)]);
+    let (tracker, _keyring, _dir, store) = setup(base);
+    let row = |id, user_id, since: &str, hours| StoredTargetHours {
+        id,
+        user_id,
+        since: since.into(),
+        until: None,
+        schedule: TargetSchedule::Weekly { hours: [hours; 7] },
+    };
+    let rows = [
+        row(1, 42, "2026-01-01", 8.0),
+        row(2, 42, "2026-12-14", 0.0),
+        row(3, 7, "2026-12-14", 6.0),
+    ];
+    tracker.connect(&store, "ada@example.org", "key").unwrap();
+    lock(&store)
+        .replace_time_tracker_cache(0..1, &[], None, None, None, Some(&rows))
+        .unwrap();
+    let cached = || targets(&store, "2026-12-13", "2026-12-14");
+    // The later row wins, its zero included, and Bob's never counts.
+    let adas = [
+        ("2026-12-13".to_owned(), 8.0),
+        ("2026-12-14".to_owned(), 0.0),
+    ];
+    assert_eq!(cached(), adas);
+    tracker.connect(&store, "ada@example.org", "new").unwrap();
+    assert_eq!(cached(), adas, "the same Clockodo user keeps them");
+    tracker.connect(&store, "bob@example.org", "key").unwrap();
+    assert_eq!(cached(), [], "nothing is kept for another login");
 }

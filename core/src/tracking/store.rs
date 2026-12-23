@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 //! Time tracking's tables in the shared [`Store`]: the connected Time
-//! tracker, its cached Time entries, Absences and Nonbusiness days, the Tracking mappings and
-//! the booking preferences.
+//! tracker, its cached Time entries, Absences, Nonbusiness days and Target
+//! hours, the Tracking mappings and the booking preferences.
 
 use std::collections::BTreeSet;
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::store::{Store, StoreError};
 
@@ -403,6 +403,97 @@ fn replace_nonbusiness_days_in(
     Ok(cached != days.iter().cloned().collect())
 }
 
+/// One of a user's target-hour settings (#601), valid from `since` to
+/// `until`, both included; without an `until` it has no end.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredTargetHours {
+    pub id: i64,
+    pub user_id: i64,
+    /// A plain calendar date, as `until` is.
+    pub since: String,
+    pub until: Option<String>,
+    pub schedule: TargetSchedule,
+}
+
+/// How a target-hour setting spreads its hours. Weekdays start on Monday.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TargetSchedule {
+    /// Each weekday's own hours.
+    Weekly { hours: [f64; 7] },
+    /// A month's hours, over the month's workdays.
+    Monthly { target: f64, workdays: [bool; 7] },
+}
+
+/// The cached target-hour settings of every user, by id.
+fn all_target_hours(conn: &Connection) -> Result<Vec<StoredTargetHours>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, user_id, date_since, date_until, monthly_target,
+                monday, tuesday, wednesday, thursday, friday, saturday, sunday
+         FROM target_hours ORDER BY id",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            let mut weekdays = [0.0; 7];
+            for (day, value) in weekdays.iter_mut().enumerate() {
+                *value = row.get(5 + day)?;
+            }
+            Ok(StoredTargetHours {
+                id: row.get(0)?,
+                user_id: row.get(1)?,
+                since: row.get(2)?,
+                until: row.get(3)?,
+                schedule: match row.get(4)? {
+                    Some(target) => TargetSchedule::Monthly {
+                        target,
+                        workdays: weekdays.map(|flag| flag != 0.0),
+                    },
+                    None => TargetSchedule::Weekly { hours: weekdays },
+                },
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
+/// Replaces the cached target-hour settings with `rows`, inside an open
+/// transaction. Returns whether anything changed.
+fn replace_target_hours_in(
+    tx: &Transaction<'_>,
+    rows: &[StoredTargetHours],
+) -> Result<bool, StoreError> {
+    let cached = all_target_hours(tx)?;
+    tx.execute("DELETE FROM target_hours", [])?;
+    for row in rows {
+        let (monthly_target, days) = match &row.schedule {
+            TargetSchedule::Weekly { hours } => (None, *hours),
+            TargetSchedule::Monthly { target, workdays } => {
+                (Some(*target), workdays.map(|on| f64::from(u8::from(on))))
+            }
+        };
+        tx.execute(
+            "INSERT OR REPLACE INTO target_hours
+             (id, user_id, date_since, date_until, monthly_target,
+              monday, tuesday, wednesday, thursday, friday, saturday, sunday)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                row.id,
+                row.user_id,
+                row.since,
+                row.until,
+                monthly_target,
+                days[0],
+                days[1],
+                days[2],
+                days[3],
+                days[4],
+                days[5],
+                days[6],
+            ],
+        )?;
+    }
+    Ok(cached != all_target_hours(tx)?)
+}
+
 /// [`Store::replace_absences`] inside an open transaction.
 fn replace_absences_in(
     tx: &Transaction<'_>,
@@ -486,6 +577,8 @@ impl Store {
                 .map_err(StoreError::from)?;
             tx.execute("DELETE FROM nonbusiness_days", [])
                 .map_err(StoreError::from)?;
+            tx.execute("DELETE FROM target_hours", [])
+                .map_err(StoreError::from)?;
             tx.execute("DELETE FROM time_customer_colors", [])
                 .map_err(StoreError::from)?;
             tx.execute("DELETE FROM time_customer_booking_preferences", [])
@@ -539,6 +632,7 @@ impl Store {
         tx.execute("DELETE FROM time_entries", [])?;
         tx.execute("DELETE FROM absences", [])?;
         tx.execute("DELETE FROM nonbusiness_days", [])?;
+        tx.execute("DELETE FROM target_hours", [])?;
         tx.execute("DELETE FROM time_customer_colors", [])?;
         tx.execute("DELETE FROM time_customer_booking_preferences", [])?;
         tx.commit()?;
@@ -775,9 +869,9 @@ impl Store {
     }
 
     /// Replaces one Clockodo refresh's cached answers in one transaction:
-    /// the Time entries for `window`, and the customer colors, Absences and
-    /// Nonbusiness days when the refresh read them, the last two with the
-    /// years read. A failed write leaves the
+    /// the Time entries for `window`, and the customer colors, Absences,
+    /// Nonbusiness days and Target hours when the refresh read them, Absences
+    /// and Nonbusiness days with the years read. A failed write leaves the
     /// cache as it was, so a refresh never commits part of its answer and
     /// then fails without announcing it (ADR 0007, #284). Returns whether
     /// anything changed.
@@ -788,6 +882,7 @@ impl Store {
         customers: Option<&[StoredTimeCustomerColor]>,
         absences: Option<(&[i64], &[StoredAbsence])>,
         nonbusiness_days: Option<(&[i64], &[StoredNonbusinessDay])>,
+        target_hours: Option<&[StoredTargetHours]>,
     ) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
         let mut changed = replace_time_entries_in(&tx, window, entries)?;
@@ -799,6 +894,9 @@ impl Store {
         }
         if let Some((years, days)) = nonbusiness_days {
             changed |= replace_nonbusiness_days_in(&tx, years, days)?;
+        }
+        if let Some(rows) = target_hours {
+            changed |= replace_target_hours_in(&tx, rows)?;
         }
         tx.commit()?;
         Ok(changed)
@@ -884,6 +982,17 @@ impl Store {
             .query_map([from, to], stored_nonbusiness_day_row)?
             .collect::<Result<_, _>>()?;
         Ok(days)
+    }
+
+    /// The connected login's cached target-hour settings, by id: none
+    /// without a Time tracker, and never another user's.
+    pub fn target_hours(&self) -> Result<Vec<StoredTargetHours>, StoreError> {
+        let Some(tracker) = self.time_tracker()? else {
+            return Ok(Vec::new());
+        };
+        let mut rows = all_target_hours(&self.conn)?;
+        rows.retain(|row| row.user_id == tracker.user_id);
+        Ok(rows)
     }
 
     /// Records one Absence in the cache (#128): a booking Clockodo has
@@ -1115,6 +1224,7 @@ mod tests {
                     Some(std::slice::from_ref(&customer)),
                     Some((&[2026], std::slice::from_ref(&absence))),
                     None,
+                    None,
                 )
                 .unwrap()
         );
@@ -1150,6 +1260,7 @@ mod tests {
                     Some(std::slice::from_ref(&revised_customer)),
                     Some((&[2026], std::slice::from_ref(&revised_absence))),
                     None,
+                    None,
                 )
                 .is_err()
         );
@@ -1180,6 +1291,7 @@ mod tests {
                     std::slice::from_ref(&revised_entry),
                     Some(std::slice::from_ref(&revised_customer)),
                     Some((&[2026], std::slice::from_ref(&revised_absence))),
+                    None,
                     None,
                 )
                 .unwrap()
@@ -1213,7 +1325,7 @@ mod tests {
         let new_year = |date| day(1, date, "New Year");
         let mut replace = |years: &[i64], days: &[StoredNonbusinessDay]| {
             let changed = store
-                .replace_time_tracker_cache(0..1, &[], None, None, Some((years, days)))
+                .replace_time_tracker_cache(0..1, &[], None, None, Some((years, days)), None)
                 .unwrap();
             let all = store
                 .nonbusiness_days_between("2000-01-01", "2099-12-31")
