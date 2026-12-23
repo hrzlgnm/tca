@@ -38,17 +38,41 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["deb"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png"],
+    "targets": [
+      "deb"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png"
+    ],
     "fileAssociations": [
       {
-        "ext": ["ics"],
+        "ext": [
+          "ics"
+        ],
         "name": "iCalendar",
         "description": "iCalendar calendar file",
         "mimeType": "text/calendar",
         "role": "Editor",
         "rank": "Default"
       }
-    ]
+    ],
+    "category": "Office",
+    "shortDescription": "Desktop calendar for CalDAV",
+    "longDescription": "A local-first desktop calendar for CalDAV, with Clockodo time tracking.",
+    "homepage": "https://github.com/hrzlgnm/tca",
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/share/doc/tca/Geist-OFL.txt": "../LICENSES/Geist-OFL.txt",
+          "/usr/share/doc/tca/dictionary-de_DE.txt": "../src/spell/dictionaries/de_DE/license",
+          "/usr/share/doc/tca/dictionary-en_US.txt": "../src/spell/dictionaries/en_US/license"
+        }
+      }
+    }
   }
 }
