@@ -95,7 +95,7 @@ struct FileSink {
 
 impl FileSink {
     fn start(path: PathBuf, filter: Filter, max_bytes: u64, keep: usize) -> Result<Self, String> {
-        let (lines, queue) = mpsc::sync_channel(QUEUE);
+        let (lines, queue) = mpsc::sync_channel::<String>(QUEUE);
         let mut file = RotatingFile::new(path, max_bytes, keep);
         thread::Builder::new()
             .name("tca-log".into())
