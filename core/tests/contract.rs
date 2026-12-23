@@ -8757,3 +8757,36 @@ fn an_added_date_before_the_first_one_counts_as_the_start() {
         json!([{ "email": "ann@example.org", "name": null }])
     );
 }
+
+#[test]
+fn an_invitation_to_single_occurrences_teaches_its_people() {
+    let f = fixture();
+    let cal = empty_calendar(&f, "single");
+    // The server sends only the invited Occurrences, never the Series.
+    store_people(
+        &f,
+        cal,
+        "single",
+        &[
+            "RECURRENCE-ID;TZID=America/New_York:20261214T090000",
+            "DTSTART;TZID=America/New_York:20261214T100000",
+            "DTEND;TZID=America/New_York:20261214T110000",
+            "ORGANIZER;CN=Olga Boss:mailto:olga@example.org",
+            "END:VEVENT",
+            "BEGIN:VEVENT",
+            "UID:single",
+            "DTSTAMP:20261201T000000Z",
+            "RECURRENCE-ID;TZID=America/New_York:20270114T090000",
+            "DTSTART;TZID=America/New_York:20270114T100000",
+            "DTEND;TZID=America/New_York:20270114T110000",
+            "ORGANIZER;CN=Olga Boss:mailto:olga@example.org",
+        ],
+    );
+    let at =
+        |now: &str| json_of(contract::list_attendee_suggestions(&f.store, cal.raw(), now).unwrap());
+    assert_eq!(at("2026-12-14T14:59:59Z"), json!([]));
+    assert_eq!(
+        at("2026-12-14T15:00:00Z"),
+        json!([{ "email": "olga@example.org", "name": "Olga Boss" }])
+    );
+}
