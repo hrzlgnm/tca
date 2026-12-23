@@ -27,6 +27,7 @@ use crate::{
         bare_address, wall_seconds,
     },
     intent::Intent,
+    logging::Sanitized,
 };
 
 /// Schema migrations, in order: the database's `user_version` counts how
@@ -4898,6 +4899,28 @@ const REMINDER_BUILD_BUDGET: usize = 32;
 /// resolved in the Display zone. The same margin the iCalendar expansion
 /// uses for its own clock walks.
 const REMINDER_CLOCK_SLACK: i64 = 48 * 60 * 60;
+
+impl Sanitized for StoreError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Sqlite(_) => "store_sqlite",
+            Self::Intent(_) => "store_intent",
+            Self::Parse(_) => "store_parse",
+            Self::NotALocalRow(_) => "store_row",
+        }
+    }
+}
+
+impl Sanitized for OpenError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Io(_) => "store_io",
+            Self::Sqlite(_) => "store_sqlite",
+            Self::Corrupt(_) => "store_corrupt",
+            Self::NewerSchema { .. } => "store_newer_schema",
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

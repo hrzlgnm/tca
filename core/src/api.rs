@@ -9,7 +9,7 @@ use std::fmt;
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::Serialize;
 
-use crate::store::StoreError;
+use crate::{logging, logging::Sanitized, store::StoreError};
 
 /// The longest range either domain's range read answers, in days: a leap
 /// year.
@@ -29,6 +29,10 @@ pub struct ApiError {
     /// presence, not the kind, is what opens the Advanced field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tried: Option<Vec<String>>,
+    /// On `internal` only: the short reference of the redacted record this
+    /// failure left in the log, so a report can be tied to that exact event.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostic_id: Option<String>,
 }
 
 /// The closed set of error kinds (ADR 0007, ADR 0022). `internal` covers a
@@ -48,6 +52,24 @@ pub enum ErrorKind {
     Internal,
 }
 
+impl ErrorKind {
+    /// The closed record name, shared by the log and the forwarder's check.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Validation => "validation",
+            Self::NotFound => "not_found",
+            Self::ReadOnly => "read_only",
+            Self::NeedsLogin => "needs_login",
+            Self::Network => "network",
+            Self::DoubleBooking => "double_booking",
+            Self::StaleMapping => "stale_mapping",
+            Self::AlreadySynced => "already_synced",
+            Self::BookingUncertain => "booking_uncertain",
+            Self::Internal => "internal",
+        }
+    }
+}
+
 /// The form field a validation refusal is about: only the fields the repeat
 /// form marks today.
 #[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -61,11 +83,31 @@ pub enum ErrorField {
 
 impl ApiError {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        // A failure the user cannot act on leaves one redacted record, and
+        // the error carries its short reference: the message stays generic
+        // in the UI, and the reference finds the event in the log.
+        let diagnostic_id = matches!(kind, ErrorKind::Internal).then(|| {
+            let id = logging::next_operation_id();
+            logging::Record::new(
+                logging::Level::Error,
+                logging::Category::Command,
+                logging::Operation::COMMAND,
+            )
+            .operation_id(id)
+            .field(logging::Field::Kind("internal"))
+            .field(logging::Field::Id(
+                "diagnostic",
+                i64::try_from(id).unwrap_or(i64::MAX),
+            ))
+            .emit();
+            format!("{id:06x}")
+        });
         Self {
             kind,
             message: message.into(),
             field: None,
             tried: None,
+            diagnostic_id,
         }
     }
 
@@ -145,4 +187,37 @@ pub fn range_window(
 pub(crate) fn display_zone(name: &str) -> Result<TimeZone, ApiError> {
     TimeZone::get(name)
         .map_err(|_| ApiError::validation(format!("{name:?} is not a known time zone")))
+}
+
+impl Sanitized for ApiError {
+    fn kind(&self) -> &'static str {
+        self.kind.name()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_internal_error_carries_a_reference_to_its_redacted_record() {
+        let (error, records) = logging::capture(|| ApiError::new(ErrorKind::Internal, "CANARY"));
+        let reference = error
+            .diagnostic_id
+            .expect("internal errors carry a reference");
+        assert_eq!(records.len(), 1);
+        let line = records[0].to_string();
+        assert!(!line.contains("CANARY"), "{line}");
+        assert!(line.contains("kind=internal"), "{line}");
+        let id = i64::from_str_radix(&reference, 16).unwrap();
+        assert!(line.contains(&format!("diagnostic={id}")), "{line}");
+        assert_eq!(records[0].operation_id as i64, id);
+    }
+
+    #[test]
+    fn an_actionable_error_mints_no_reference_and_no_record() {
+        let (error, records) = logging::capture(|| ApiError::validation("bad range"));
+        assert!(error.diagnostic_id.is_none());
+        assert!(records.is_empty());
+    }
 }

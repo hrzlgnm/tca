@@ -76,11 +76,19 @@ const ERROR_FIELDS: Record<ErrorField, true> = {
  * specifics only survive when present. */
 export function apiError(err: unknown): ApiError {
   if (err && typeof err === 'object' && 'kind' in err && 'message' in err) {
-    const { kind, message, field, tried } = err as Record<string, unknown>
-    const error: ApiError = { kind, message: String(message) } as ApiError
+    const { kind, message, field, tried, diagnosticId } = err as Record<string, unknown>
+    const reference = typeof diagnosticId === 'string' ? diagnosticId : undefined
+    // An internal failure is never shown raw: the generic message plus the
+    // short reference that finds its record in the log.
+    const shown =
+      kind === 'internal' && reference
+        ? `Something went wrong inside tca (ref ${reference}).`
+        : String(message)
+    const error: ApiError = { kind, message: shown } as ApiError
     if (typeof field === 'string' && Object.hasOwn(ERROR_FIELDS, field))
       error.field = field as ErrorField
     if (Array.isArray(tried)) error.tried = tried.map(String)
+    if (reference) error.diagnosticId = reference
     // At the wrapper, every rejection leaves the same structural record:
     // the kind only, at debug unless the user cannot act on it.
     forwardLog({
@@ -88,6 +96,7 @@ export function apiError(err: unknown): ApiError {
       category: 'frontend',
       operation: 'command',
       errorKind: typeof kind === 'string' ? kind : undefined,
+      diagnosticId: reference,
     })
     return error
   }

@@ -16,7 +16,7 @@ use std::{
 };
 
 use tauri::Manager;
-use tca_core::logging::{Filter, Level, Record, Sink};
+use tca_core::logging::{Category, Field, Filter, Level, Operation, Record, Sink};
 
 use crate::identity;
 
@@ -43,7 +43,45 @@ pub fn init(app: &tauri::App) -> Result<(), String> {
         default_level(),
     );
     let sink = FileSink::start(dir.join(LOG_FILE), filter, MAX_BYTES, KEEP)?;
-    tca_core::logging::install_global(sink).map_err(|err| err.to_string())
+    tca_core::logging::install_global(sink).map_err(|err| err.to_string())?;
+    install_panic_hook();
+    Ok(())
+}
+
+/// Installs the panic hook: one structural record for a panic, never its
+/// payload text. The payload is only measured; the location is the source
+/// line and column plus a closed thread kind, never a path (a build path can
+/// name the user).
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let mut record = Record::new(Level::Error, Category::Panic, Operation::PANIC)
+            .field(Field::Kind("panic"));
+        if let Some(location) = info.location() {
+            record = record
+                .field(Field::Count("line", location.line().into()))
+                .field(Field::Count("column", location.column().into()));
+        }
+        let thread = std::thread::current();
+        record = record.field(Field::Text("thread", thread_kind(thread.name())));
+        let payload = info.payload();
+        let bytes = payload
+            .downcast_ref::<&str>()
+            .map(|text| text.len())
+            .or_else(|| payload.downcast_ref::<String>().map(String::len))
+            .unwrap_or(0);
+        record.field(Field::Bytes("payload", bytes as u64)).emit();
+    }));
+}
+
+/// A closed name for the panicking thread; anything else is `other`.
+fn thread_kind(name: Option<&str>) -> &'static str {
+    match name {
+        Some("main") => "main",
+        Some("tca-log") => "log",
+        Some("tca-sync-schedule") => "sync_schedule",
+        Some(name) if name.starts_with("tca-") => "worker",
+        _ => "other",
+    }
 }
 
 /// `info` in release builds, `debug` in debug builds: the filter's fallback

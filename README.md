@@ -15,3 +15,39 @@ pnpm format                             # Prettier (CI runs pnpm format:check)
 docker compose up -d --wait radicale    # Radicale rig with seeded fixtures, on 127.0.0.1:5233
 cargo test --workspace                  # needs the rig; rebuild it with --build after changing fixtures
 ```
+
+## Logs
+
+tca keeps one log file, safe to attach to a bug report:
+
+- Linux: `~/.local/share/com.github.hrzlgnm.tca/logs/tca.log`
+- macOS: `~/Library/Logs/com.github.hrzlgnm.tca/tca.log`
+- Windows: `%LOCALAPPDATA%\com.github.hrzlgnm.tca\logs\tca.log`
+
+A development build uses the `com.github.hrzlgnm.tca.dev` identifier instead,
+so it never writes into the release app's log. The file rotates by size
+(`tca.log.1` … `tca.log.3` are the older ones) and stays under a few
+megabytes in total.
+
+The level is `info` in release builds and `debug` in debug builds. Set
+`TCA_LOG` to raise or quiet it, with optional per-category directives:
+
+```sh
+TCA_LOG=trace tca                       # everything, at maximum verbosity
+TCA_LOG=sync=trace,store=warn,info tca   # sync verbosely, the store quietly
+```
+
+Categories are `startup`, `store`, `account`, `discovery`, `sync`,
+`mutation`, `pending`, `reminder`, `tracking`, `frontend`, `command` and
+`panic`.
+
+The log is safe to share **because of how it is written**, not because you
+are expected to edit it: records only carry structure (levels, categories,
+operation names, error kinds, HTTP status codes, counts, sizes, durations,
+flags and local numeric ids). Event titles and notes, attendee names and
+addresses, Calendar and Account names, URLs, user names, hrefs, UIDs, ETags,
+sync tokens, Time tracker names and notes, passwords and API keys never
+reach it, at any verbosity. There is no setting that reveals them.
+
+A failure you cannot act on shows a short reference such as `ref 4f2a1c` in
+the window; the matching record is in the log with that id.

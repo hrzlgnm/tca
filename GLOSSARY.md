@@ -199,3 +199,7 @@ _Avoid_: Assignment, rule, template
 **Coffee break**:
 A 15-minute **Time entry** in the fixed 10:00–10:15 slot on a weekday (Mon–Fri) the user has enabled for it. tca prompts for it but never books it unasked; the Customer, Project, Service, billable choice and description remembered from the first booking — or a later edit — are reused. An overlapping **Time entry** is split around it; a day with an **Absence** has none.
 _Avoid_: Break, coffee entry
+
+**Diagnostic log**:
+The redacted, shareable record of what tca did: structured records only, kept in one size-bounded rotating file. It never contains Event, Account, Calendar or Time tracker content, at any verbosity, so it can be attached to a report as is. A failure the user cannot act on carries a short **Diagnostic reference** into it.
+_Avoid_: Debug log, trace, dump

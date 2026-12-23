@@ -16,7 +16,7 @@ use url::Url;
 
 use crate::{
     account::checked_url,
-    logging::{self, Category, Field, Level, Operation},
+    logging::{self, Category, Field, Level, Operation, Sanitized},
 };
 
 const DAV: &str = "DAV:";
@@ -1171,6 +1171,37 @@ fn last_segment(href: &str) -> String {
         .next()
         .unwrap_or(href)
         .to_owned()
+}
+
+impl Sanitized for DavError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Unauthorized => "unauthorized",
+            Self::StaleSyncToken => "stale_sync_token",
+            Self::PreconditionFailed => "precondition_failed",
+            Self::SyncUnsupported => "sync_unsupported",
+            Self::Forbidden => "forbidden",
+            Self::AlreadyExists => "already_exists",
+            Self::NotFound => "not_found",
+            Self::Rejected(_) => "rejected",
+            Self::BadRedirect(_) => "bad_redirect",
+            Self::Http(_) => "http",
+            Self::Unexpected(_) => "unexpected",
+        }
+    }
+
+    fn status(&self) -> Option<u16> {
+        match self {
+            Self::Unauthorized => Some(401),
+            Self::StaleSyncToken | Self::Forbidden => Some(403),
+            Self::PreconditionFailed | Self::AlreadyExists => Some(412),
+            Self::SyncUnsupported => Some(405),
+            Self::NotFound => Some(404),
+            Self::Rejected(status) => Some(*status),
+            Self::Http(error) => error.status().map(|status| status.as_u16()),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]

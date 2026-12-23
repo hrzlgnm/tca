@@ -23,6 +23,7 @@ use crate::{
     contract::{ApiError, ErrorKind},
     dav::{self, DavCollection, DavError, FeedAnswer},
     ical::{FeedSnapshot, SnapshotError, feed_snapshot},
+    logging::Sanitized,
     mutex::lock,
     store::{
         CalendarId, FeedRows, FeedValidators, Store, StoreError, StoredCalendar, SubscriptionKind,
@@ -669,6 +670,28 @@ fn sync_failure(host: &str, err: SyncError) -> SubscriptionError {
             host,
             why: other.to_string(),
         },
+    }
+}
+
+impl Sanitized for SubscriptionError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::InvalidUrl => "invalid_url",
+            Self::Insecure { .. } => "insecure",
+            Self::CredentialsInUrl => "credentials_in_url",
+            Self::NeedsLogin { .. } => "needs_login",
+            Self::NotACalendar { .. } => "not_a_calendar",
+            Self::NotOneCalendar { .. } => "not_one_calendar",
+            Self::Message { .. } => "message",
+            Self::AlreadySubscribed => "already_subscribed",
+            Self::Unreachable { .. } => "unreachable",
+            Self::UnknownSubscription => "unknown_subscription",
+            Self::Store(_) => "store",
+        }
+    }
+
+    fn status(&self) -> Option<u16> {
+        matches!(self, Self::NeedsLogin { .. }).then_some(401)
     }
 }
 

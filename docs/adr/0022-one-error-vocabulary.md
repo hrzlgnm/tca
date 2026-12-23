@@ -12,6 +12,8 @@ The contract now owns one closed semantic union, `ApiError`:
 
 The frontend mirrors it as one TS union and one parser; an unknown kind passes through as the core sent it, and the optional specifics only survive when present.
 
+Amended by [ADR 0025](0025-diagnostic-logging-is-structural.md): `ApiError` gains an optional `diagnosticId`, present only on `internal` failures, and one frontend-to-core logging command accepts a closed structural payload.
+
 ## Consequences
 
 - One Rust error type on every command, and one mapping per underlying error type, all in the core.

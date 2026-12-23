@@ -13,12 +13,10 @@ import { restoreTheme } from './theme'
 installDragGuard()
 restoreTheme()
 // Unhandled frontend failures reach the same sink, with no payload at all.
-window.addEventListener('unhandledrejection', () =>
-  forwardLog({ level: 'error', category: 'frontend', operation: 'unhandled' }),
-)
-window.addEventListener('error', () =>
-  forwardLog({ level: 'error', category: 'frontend', operation: 'unhandled' }),
-)
+const forwardUnhandled = () =>
+  forwardLog({ level: 'error', category: 'frontend', operation: 'unhandled' })
+window.addEventListener('unhandledrejection', forwardUnhandled)
+window.addEventListener('error', forwardUnhandled)
 // Parsing the spelling dictionaries takes half a second: do it while the
 // app is idle, not when the first Event dialog opens.
 if ('requestIdleCallback' in window) requestIdleCallback(() => preloadDictionaries())

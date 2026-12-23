@@ -16,7 +16,7 @@ use url::Url;
 use crate::{
     contract::{ApiError, ErrorKind},
     dav::{self, DavError, Login},
-    logging::{self, Category, Field, Level, Operation},
+    logging::{self, Category, Field, Level, Operation, Sanitized},
     mutex::lock,
     store::{AccountId, NewAccount, Store, StoreError, StoredAccount},
 };
@@ -571,6 +571,30 @@ fn is_local(url: &Url) -> bool {
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
+    }
+}
+
+impl Sanitized for SetupError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::InvalidAddress(_) => "invalid_address",
+            Self::Insecure(_) => "insecure",
+            Self::CredentialsInUrl => "credentials_in_url",
+            Self::NoKeyring => "no_keyring",
+            Self::NeedsServerUrl { .. } => "needs_server_url",
+            Self::WrongLogin => "wrong_login",
+            Self::NoCalendars(_) => "no_calendars",
+            Self::NoEmailAddress => "no_email_address",
+            Self::AccountExists => "account_exists",
+            Self::UnknownAccount => "unknown_account",
+            Self::Server(_) => "server",
+            Self::Keyring(_) => "keyring",
+            Self::Store(_) => "store",
+        }
+    }
+
+    fn status(&self) -> Option<u16> {
+        matches!(self, Self::WrongLogin).then_some(401)
     }
 }
 

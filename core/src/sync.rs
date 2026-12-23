@@ -34,7 +34,7 @@ use crate::{
     dav::{self, DavError, Login},
     ical::{EventResource, is_task_only},
     intent::{Intent, SplitPhase},
-    logging::{self, Category, Field, Level, Operation, Record},
+    logging::{self, Category, Field, Level, Operation, Record, Sanitized},
     mutex::lock,
     pending,
     store::{
@@ -811,9 +811,14 @@ impl Sync {
             // One entry owns the claim, the ownership checks, the replay and
             // what the attempt settles at; this loop only counts and keeps
             // the per-resource ordering.
+            Record::new(Level::Trace, Category::Pending, Operation::PENDING)
+                .field(Field::Id("change", change.id.raw()))
+                .field(Field::Id("calendar", calendar.id.raw()))
+                .field(Field::Kind("attempted"))
+                .emit();
             let outcome = self.push(store, creds, calendar, change, now)?;
-            let change_fields = |kind: &'static str| {
-                Record::new(Level::Debug, Category::Sync, Operation::SYNC_PUSH)
+            let change_fields = |operation: Operation, kind: &'static str| {
+                Record::new(Level::Debug, Category::Sync, operation)
                     .field(Field::Id("change", change.id.raw()))
                     .field(Field::Id("calendar", calendar.id.raw()))
                     .field(Field::Kind(kind))
@@ -821,7 +826,7 @@ impl Sync {
             match outcome.kind {
                 OutcomeKind::Pushed => {
                     report.pushed += 1;
-                    change_fields("pushed").emit();
+                    change_fields(Operation::SYNC_PUSH, "settled").emit();
                 }
                 OutcomeKind::Discarded => {}
                 // Removed or settled since the run read it, or sending
@@ -834,7 +839,7 @@ impl Sync {
                 }
                 OutcomeKind::Conflict(_) => {
                     report.conflicts += 1;
-                    change_fields("conflict").emit();
+                    change_fields(Operation::SYNC_CONFLICT, "conflicted").emit();
                     blocked.extend(hrefs);
                 }
                 // The Conflict could not be marked at its own revision:
@@ -843,9 +848,9 @@ impl Sync {
                 kind @ (OutcomeKind::RetryLater | OutcomeKind::NoValidator) => {
                     if matches!(kind, OutcomeKind::NoValidator) {
                         report.no_validator += 1;
-                        change_fields("no_validator").emit();
+                        change_fields(Operation::SYNC_PUSH, "no_validator").emit();
                     } else {
-                        change_fields("retry_later").emit();
+                        change_fields(Operation::SYNC_PUSH, "retry_later").emit();
                     }
                     report.deferred += 1;
                     blocked.extend(hrefs);
@@ -894,6 +899,13 @@ impl Sync {
         let mut fetched = 0;
         let mut removed = 0;
         let mut reconciled = false;
+        let note_reconcile = |fetched: u32, removed: u32| {
+            Record::new(Level::Debug, Category::Sync, Operation::SYNC_RECONCILE)
+                .field(Field::Id("calendar", calendar.id.raw()))
+                .field(Field::Count("fetched", fetched.into()))
+                .field(Field::Count("removed", removed.into()))
+                .emit();
+        };
         let (token, ctag) =
             match dav::sync_collection(&self.client, url, login, state.sync_token.as_deref()) {
                 Ok((url, report)) => {
@@ -906,6 +918,7 @@ impl Sync {
                     removed += r;
                     if force_reconcile || full_due || ctag != state.ctag {
                         let (f, r) = self.reconcile(store, &url, login, calendar.id, &deleted)?;
+                        note_reconcile(f, r);
                         fetched += f;
                         removed += r;
                         reconciled = true;
@@ -922,6 +935,7 @@ impl Sync {
                     fetched += f;
                     removed += r;
                     let (f, r) = self.reconcile(store, &url, login, calendar.id, &deleted)?;
+                    note_reconcile(f, r);
                     fetched += f;
                     removed += r;
                     reconciled = true;
@@ -934,6 +948,7 @@ impl Sync {
                     if force_reconcile || full_due || ctag != state.ctag {
                         let (f, r) =
                             self.reconcile(store, url, login, calendar.id, &HashSet::new())?;
+                        note_reconcile(f, r);
                         fetched += f;
                         removed += r;
                         reconciled = true;
@@ -1551,4 +1566,32 @@ fn resource_url(calendar: &Url, path: &str) -> Result<Url, SyncError> {
     calendar
         .join(path)
         .map_err(|_| SyncError::Setup(format!("the resource path {path:?} does not resolve")))
+}
+
+impl Sanitized for SyncError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Unauthorized => "unauthorized",
+            Self::PreconditionFailed => "precondition_failed",
+            Self::AlreadyExists => "already_exists",
+            Self::Forbidden => "forbidden",
+            Self::NotFound => "not_found",
+            Self::Rejected(_) => "rejected",
+            Self::Setup(_) => "setup",
+            Self::Server(_) => "server",
+            Self::Store(_) => "store",
+            Self::Dormant => "dormant",
+        }
+    }
+
+    fn status(&self) -> Option<u16> {
+        match self {
+            Self::Unauthorized => Some(401),
+            Self::PreconditionFailed | Self::AlreadyExists => Some(412),
+            Self::Forbidden => Some(403),
+            Self::NotFound => Some(404),
+            Self::Rejected(status) => Some(*status),
+            _ => None,
+        }
+    }
 }

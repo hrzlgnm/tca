@@ -129,6 +129,14 @@ test('a rejected command reads as its kind and message', () => {
   expect(
     apiError({ kind: 'validation', message: 'bad', field: 'weekdays', tried: ['https://a'] }),
   ).toEqual({ kind: 'validation', message: 'bad', field: 'weekdays', tried: ['https://a'] })
+  // An internal failure with a reference shows the generic message and it.
+  expect(
+    apiError({ kind: 'internal', message: 'local store: disk on fire', diagnosticId: '4f2a' }),
+  ).toEqual({
+    kind: 'internal',
+    message: 'Something went wrong inside tca (ref 4f2a).',
+    diagnosticId: '4f2a',
+  })
   // An unknown field is dropped; the kind passes through as the core sent it.
   expect(apiError({ kind: 'readOnly', message: 'no', field: 'nope' })).toEqual({
     kind: 'readOnly',
