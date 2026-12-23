@@ -1016,9 +1016,16 @@
       .filter((occurrence) => !deletingOccurrences.has(key(occurrence)))
       .map((occurrence) => {
         const preview = moved.get(key(occurrence))?.card
-        // A preview keeps its dragged times but never a stale class: a
-        // refresh can make the Event private while the move is pending.
-        return preview ? { ...preview, class: occurrence.class } : occurrence
+        // A preview keeps its dragged times but never a stale class or
+        // Busy/Free mark: a refresh can change either while the move is
+        // pending.
+        return preview
+          ? {
+              ...preview,
+              class: occurrence.class,
+              transparency: occurrence.transparency,
+            }
+          : occurrence
       }),
   )
 

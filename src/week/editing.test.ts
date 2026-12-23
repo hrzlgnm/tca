@@ -636,7 +636,8 @@ test('a Series nudge stages on the card and asks its scope once, this one first'
     id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
     isSeries: true,
   })
-  const sent = serve([weekly])
+  let current = weekly
+  const sent = serve([], { get_calendar_range: () => ({ occurrences: [current] }) })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Weekly/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
@@ -647,6 +648,13 @@ test('a Series nudge stages on the card and asks its scope once, this one first'
   await fireEvent.keyDown(window, { key: 'Enter' })
   const scope = await screen.findByRole('listbox', { name: /Move: which/ })
   expect(within(scope).getByRole('option', { selected: true }).textContent).toContain('This one')
+  // A reload while the question is open makes the Event free: the preview
+  // keeps its dragged times but takes the live Busy/Free mark too.
+  current = { ...weekly, transparency: 'free' }
+  await core!.emit('calendarChanged', { calendarIds: [1] })
+  await waitFor(() =>
+    expect(screen.getByRole('article', { name: /Weekly, 09:30–10:30, Free/ })).toBeTruthy(),
+  )
   expect(
     within(scope)
       .getAllByRole('option')
