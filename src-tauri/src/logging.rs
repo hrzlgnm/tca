@@ -90,7 +90,6 @@ fn with_effective_identifier(path: &Path) -> PathBuf {
 /// Forwards one frontend record into the same sink. The payload is
 /// untrusted: every field is validated against a closed set in the core.
 #[tauri::command]
-#[specta::specta]
 pub fn forward_frontend_log(
     level: String,
     category: String,
