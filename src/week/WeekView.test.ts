@@ -2108,8 +2108,9 @@ test('the grid draws the quarter-hour ruler the gestures snap to', async () => {
   await screen.findByRole('button', { name: /W51/ })
   const grid = document.querySelector<HTMLElement>('.grid')!
   // The app loads the theme tokens globally; a lone view render does not.
-  grid.style.setProperty('--line', 'rgb(0 0 0 / 0.06)')
-  grid.style.setProperty('--line2', 'rgb(0 0 0 / 0.1)')
+  grid.style.setProperty('--grid-hour', 'rgb(0 0 0 / 0.1)')
+  grid.style.setProperty('--grid-half', 'rgb(0 0 0 / 0.06)')
+  grid.style.setProperty('--grid-quarter', 'rgb(0 0 0 / 0.03)')
   // The computed background resolves the inline hour height and snap step.
   const style = getComputedStyle(grid)
   const lines = style.backgroundImage.split(/,\s*(?=linear-gradient\()/).map((layer) => {

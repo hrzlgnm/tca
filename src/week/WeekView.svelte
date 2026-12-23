@@ -5327,12 +5327,11 @@
      * pointer and keyboard share. Every line has a tile of its own, an hour
      * high, and opens it: WebKitGTK loses, doubles or smears a 1px stop
      * further down a repeating gradient. */
-    --quarter: color-mix(in srgb, var(--line) 55%, transparent);
     background-image:
-      linear-gradient(to bottom, var(--line2) 1px, transparent 1px),
-      linear-gradient(to bottom, var(--line) 1px, transparent 1px),
-      linear-gradient(to bottom, var(--quarter) 1px, transparent 1px),
-      linear-gradient(to bottom, var(--quarter) 1px, transparent 1px);
+      linear-gradient(to bottom, var(--grid-hour) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid-half) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid-quarter) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid-quarter) 1px, transparent 1px);
     background-size: 100% var(--hour);
     background-position:
       0 0,
@@ -5344,7 +5343,7 @@
     position: absolute;
     top: 0;
     bottom: 0;
-    border-left: 1px solid var(--line);
+    border-left: 1px solid var(--grid-half);
     transition:
       left 0.25s,
       width 0.25s;
