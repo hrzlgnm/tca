@@ -689,7 +689,7 @@ test('the booking dialog refuses moving its span onto a blocked day', async () =
   expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
 })
 
-test('a half day blocks only its morning for booking', async () => {
+test('a half day blocks no booking: Clockodo does not say which half is off (#614)', async () => {
   const sickHalf: AbsenceView = {
     id: 5,
     startDate: '2026-12-14',
@@ -701,9 +701,7 @@ test('a half day blocks only its morning for booking', async () => {
   serve({ tracker: ada, absences: [sickHalf], entries: [mockups] })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /Sick day, approved/ })
-  const overlay = document.querySelector('.absence-block') as HTMLElement
-  // The first half of the day only.
-  expect(overlay.style.height).toBe(`${12 * 60}px`)
+  expect(document.querySelector('.absence-block')).toBeNull()
 })
 
 test('home office is an Absence on a working day: booking stays allowed', async () => {
@@ -1105,13 +1103,14 @@ test('an overtime reduction does not block work booking', async () => {
   expect(await screen.findByRole('dialog', { name: 'Book a Time entry in Clockodo' })).toBeTruthy()
 })
 
-test('a half-day Absence only clashes with the morning', async () => {
-  const afternoon = {
+test('a half-day Absence clashes with no tracked time, morning or afternoon', async () => {
+  const at = (id: number, start: string, end: string) => ({
     ...mockups,
-    start: '2026-12-14T14:00:00Z',
-    end: '2026-12-14T15:00:00Z',
-  }
-  serve({ tracker: ada, entries: [afternoon] })
+    id,
+    start: `2026-12-14T${start}:00Z`,
+    end: `2026-12-14T${end}:00Z`,
+  })
+  serve({ tracker: ada, entries: [at(1, '08:00', '09:00'), at(2, '14:00', '15:00')] })
   render(WeekView, { zone: 'UTC' })
   await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
   await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })

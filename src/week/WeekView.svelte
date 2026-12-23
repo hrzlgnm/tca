@@ -102,7 +102,7 @@
     absenceSpanText,
     absenceStatusText,
     absenceTypeLabel,
-    blockedSpans,
+    blockedDays,
     blockingAbsence,
     bookedAbsenceText,
   } from '../time-tracking/absence'
@@ -1069,7 +1069,7 @@
    * not-allowed cursor, so the refusal is visible before a press. */
   const blocked = $derived(
     tracker && view !== 'calendar'
-      ? blockedSpans(absences, visibleDays).filter((span) => laneDays.has(span.day))
+      ? blockedDays(absences, visibleDays).filter(({ day }) => laneDays.has(day))
       : [],
   )
   const totals = $derived(totalDays.size ? dayTotals(shownTimeEntries, visibleDays, zone) : [])
@@ -2537,9 +2537,7 @@
     const under = underLabel(event)
     if (!under) return false
     if (surface === 'edit-lock') return !!lockFor(visibleDays[under.column])
-    return blocked.some(
-      (span) => span.day === under.column && under.hour >= span.start && under.hour < span.end,
-    )
+    return blocked.some(({ day }) => day === under.column)
   }
 
   /** Whether a press landed on a Nonbusiness day's label where it covers a
@@ -4307,13 +4305,12 @@
         {/each}
         <!-- A non-working Absence's days (#128): the lane's not-allowed
              surface, below the Time entries. -->
-        {#each blocked as span (span.absence.id + '/block/' + span.day)}
-          {const box = $derived(laneBox(cols[span.day], laneShare))}
+        {#each blocked as { day, absence } (absence.id + '/block/' + day)}
+          {const box = $derived(laneBox(cols[day], laneShare))}
           <div
             class="absence-block"
-            title="Cannot book work: {absenceTypeLabel(span.absence.absenceType)}"
-            style="top:{span.start * HOUR}px; height:{(span.end - span.start) *
-              HOUR}px; left:{box.left}%; width:{box.width}%"
+            title="Cannot book work: {absenceTypeLabel(absence.absenceType)}"
+            style="top:0; height:{24 * HOUR}px; left:{box.left}%; width:{box.width}%"
           ></div>
         {/each}
         {#key days[0]}

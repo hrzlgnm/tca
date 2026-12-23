@@ -1874,36 +1874,28 @@ fn home_office_and_work_out_of_office_stay_bookable() {
     }
 }
 
+/// Clockodo doesn't say which half is off (#614).
 #[test]
-fn a_half_day_absence_blocks_only_its_morning() {
+fn a_half_day_absence_blocks_neither_half() {
     const HALF_SICK: &str = r#"{"data":[{"id":73,"users_id":42,"date_since":"2026-12-14","date_until":"2026-12-14","type":4,"status":1,"is_half_day":true,"count_days":0.5,"count_hours":null,"sick_note":null,"note":null,"public_note":null}]}"#;
-    let morning = fixture_scripted(
-        [
-            PICKERS[..4].to_vec(),
-            vec![("200 OK", NO_ABSENCES), ("200 OK", HALF_SICK)],
-        ]
-        .concat(),
-    );
-    let err = tracking::book(&morning.tracker, &morning.store, &standup_booking()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::DoubleBooking);
-    assert!(err.message.contains("Sick day"), "{}", err.message);
-
-    let afternoon = fixture_scripted(
-        [
-            PICKERS[..4].to_vec(),
-            vec![
-                ("200 OK", NO_ABSENCES),
-                ("200 OK", HALF_SICK),
-                ("200 OK", NOTHING),
-                ("200 OK", CREATED),
-            ],
-        ]
-        .concat(),
-    );
-    let mut booking = standup_booking();
-    booking.start = "2026-12-14T12:00:00Z".into();
-    booking.end = "2026-12-14T13:00:00Z".into();
-    tracking::book(&afternoon.tracker, &afternoon.store, &booking).unwrap();
+    for (start, end) in [("08:00", "09:00"), ("11:00", "13:00"), ("14:00", "15:00")] {
+        let f = fixture_scripted(
+            [
+                PICKERS[..4].to_vec(),
+                vec![
+                    ("200 OK", NO_ABSENCES),
+                    ("200 OK", HALF_SICK),
+                    ("200 OK", NOTHING),
+                    ("200 OK", CREATED),
+                ],
+            ]
+            .concat(),
+        );
+        let mut booking = standup_booking();
+        booking.start = format!("2026-12-14T{start}:00Z");
+        booking.end = format!("2026-12-14T{end}:00Z");
+        tracking::book(&f.tracker, &f.store, &booking).unwrap();
+    }
 }
 
 #[test]

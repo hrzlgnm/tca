@@ -72,6 +72,8 @@
   const isMultiDay = $derived(/^\d{4}-\d{2}-\d{2}$/.test(startDate) && resolvedEnd > startDate)
   /** The half-day choice exists only where it can be booked (#128). */
   const showHalfDay = $derived(!info.hourBased && !isMultiDay)
+  /** A tick left from a choice that is no longer offered doesn't count. */
+  const bookedHalfDay = $derived(showHalfDay && halfDay)
   const showHours = $derived(info.hourBased)
   const showSickNote = $derived(info.sickNote)
   /** The two states of a sick note, as the dropdown offers them: Clockodo's
@@ -152,17 +154,14 @@
     }
   })
   const clashing = $derived.by(() => {
-    if (spanRead !== 'ready') return []
+    // Work fits beside a half day: Clockodo doesn't say which half is off.
+    if (spanRead !== 'ready' || bookedHalfDay) return []
     const iso = /^\d{4}-\d{2}-\d{2}$/
     if (!iso.test(startDate) || !iso.test(resolvedEnd) || resolvedEnd < startDate) {
       return []
     }
     const from = Date.parse(zonedInstant(`${startDate}T00:00`, zone))
-    // A half day covers only the morning: an afternoon entry doesn't clash.
-    const to =
-      halfDay && startDate === resolvedEnd
-        ? Date.parse(zonedInstant(`${startDate}T12:00`, zone))
-        : Date.parse(zonedInstant(`${addDays(resolvedEnd, 1)}T00:00`, zone))
+    const to = Date.parse(zonedInstant(`${addDays(resolvedEnd, 1)}T00:00`, zone))
     return spanEntries
       .filter((entry) => Date.parse(entry.start) < to && Date.parse(entry.end) > from)
       .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
@@ -251,7 +250,7 @@
       absenceType,
       startDate,
       endDate: endDate || null,
-      halfDay: showHalfDay && halfDay,
+      halfDay: bookedHalfDay,
       countHours: showHours ? Number(hours) : null,
       sickNote: showSickNote && sickNote,
       note: note.trim(),
