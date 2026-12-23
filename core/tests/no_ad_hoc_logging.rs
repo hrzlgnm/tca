@@ -3,7 +3,8 @@
 
 //! The one-sink rule stays enforceable: no ad-hoc stderr printing in Rust
 //! production code, no payload-bearing console logging in the frontend.
-//! Tests may print; what ships may not.
+//! Integration and frontend tests may print; unit tests inside a source file
+//! are scanned with it, so they may not.
 
 use std::{
     fs,

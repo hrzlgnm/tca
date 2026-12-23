@@ -21,6 +21,7 @@ use crate::{
     account::checked_url,
     ical::{EditError, EventResource, SplitError, is_task_only},
     intent::{Intent, SplitPhase},
+    logging::{Category, Field, Level, Operation, Record},
     mutex::lock,
     pending,
     store::{CalendarId, ChangeId, PendingChange, PushClaim, Store, StoredCalendar},
@@ -116,6 +117,11 @@ impl Sync {
             change: change.id,
             settled: false,
         };
+        Record::new(Level::Trace, Category::Pending, Operation::PENDING)
+            .field(Field::Id("change", change.id.raw()))
+            .field(Field::Id("calendar", calendar.id.raw()))
+            .field(Field::Kind("attempted"))
+            .emit();
         // Whether this push sent a write for the change: a 401 after one
         // (on its read-back, say) proves nothing about whether it landed.
         let wrote = Cell::new(false);

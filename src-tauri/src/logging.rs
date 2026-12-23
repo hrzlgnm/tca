@@ -13,6 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
+    time::Duration,
 };
 
 use tauri::Manager;
@@ -31,6 +32,8 @@ const KEEP: usize = 3;
 /// How many formatted lines may wait for the writer: a full queue drops
 /// records instead of blocking the operation being logged.
 const QUEUE: usize = 1024;
+/// How long a panic waits for its record to be written.
+const PANIC_WAIT: Duration = Duration::from_secs(1);
 
 /// Installs the panic hook and the sink. Best-effort: a log file that cannot
 /// be opened never stops the app from starting.
@@ -147,18 +150,26 @@ pub fn forward_frontend_log(
 /// The installed sink: filters, formats and hands the line to the writer.
 struct FileSink {
     filter: Filter,
-    lines: mpsc::SyncSender<String>,
+    lines: mpsc::SyncSender<Line>,
+}
+
+/// A formatted record for the writer, which drops `written` once the line is
+/// in the file.
+struct Line {
+    text: String,
+    written: Option<mpsc::Sender<()>>,
 }
 
 impl FileSink {
     fn start(path: PathBuf, filter: Filter, max_bytes: u64, keep: usize) -> Result<Self, String> {
-        let (lines, queue) = mpsc::sync_channel::<String>(QUEUE);
+        let (lines, queue) = mpsc::sync_channel::<Line>(QUEUE);
         let mut file = RotatingFile::new(path, max_bytes, keep);
         thread::Builder::new()
             .name("tca-log".into())
             .spawn(move || {
                 for line in queue {
-                    file.write_line(&line);
+                    file.write_line(&line.text);
+                    drop(line.written);
                 }
             })
             .map_err(|err| format!("cannot start the log writer: {err}"))?;
@@ -173,7 +184,19 @@ impl Sink for FileSink {
         }
         // A full queue or a gone writer drops the line: logging never
         // blocks the operation it describes.
-        let _ = self.lines.try_send(record.to_string());
+        let send = |written| {
+            let text = record.to_string();
+            self.lines.try_send(Line { text, written })
+        };
+        if record.category != Category::Panic {
+            let _ = send(None);
+            return;
+        }
+        // A panic may end the process: wait, briefly, for its record.
+        let (written, wait) = mpsc::channel();
+        if send(Some(written)).is_ok() {
+            let _ = wait.recv_timeout(PANIC_WAIT);
+        }
     }
 }
 
@@ -352,6 +375,21 @@ mod tests {
         file.write_line("äöüßé");
         let written = fs::read_to_string(&base).unwrap();
         assert_eq!(written, "äöü\n");
+    }
+
+    #[test]
+    fn a_panic_record_is_in_the_file_before_the_panic_goes_on() {
+        // A fresh writer each time: without the wait, it is still starting
+        // when the file is read.
+        for _ in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path().join(LOG_FILE);
+            let filter = Filter::parse("", Level::Info);
+            let sink = FileSink::start(base.clone(), filter, MAX_BYTES, KEEP).unwrap();
+            sink.record(&record(Level::Error, Category::Panic));
+            let written = fs::read_to_string(&base).unwrap_or_default();
+            assert!(written.contains("error panic"), "{written}");
+        }
     }
 
     #[test]

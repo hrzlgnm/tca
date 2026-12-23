@@ -445,8 +445,26 @@ impl Drop for CaptureGuard {
 
 /// Mints a correlation id for one command invocation or worker run.
 pub fn next_operation_id() -> u64 {
-    static NEXT: LazyLock<AtomicU64> = LazyLock::new(|| AtomicU64::new(first_operation_id()));
-    NEXT.fetch_add(1, Ordering::Relaxed)
+    OPERATION_IDS.next.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The ids this launch has minted: `first` up to, not including, `next`.
+struct OperationIds {
+    first: u64,
+    next: AtomicU64,
+}
+
+static OPERATION_IDS: LazyLock<OperationIds> = LazyLock::new(|| {
+    let first = first_operation_id();
+    OperationIds {
+        first,
+        next: AtomicU64::new(first),
+    }
+});
+
+/// Whether this launch minted `id`.
+fn is_minted(id: u64) -> bool {
+    (OPERATION_IDS.first..OPERATION_IDS.next.load(Ordering::Relaxed)).contains(&id)
 }
 
 /// Where a launch starts counting: the log outlives a launch, so counting
@@ -478,8 +496,8 @@ impl Drop for OperationGuard {
 
 /// Validates and emits one forwarded frontend record. The webview is
 /// untrusted: everything is matched against a closed set, so an unknown
-/// level or category drops the record, an unknown kind or malformed
-/// reference is dropped from it, and no text is ever interpolated.
+/// level or category drops the record, an unknown kind or a reference this
+/// launch never minted is dropped from it, and no text is ever interpolated.
 pub fn forward(
     level: &str,
     category: &str,
@@ -501,7 +519,9 @@ pub fn forward(
         "unhandled" => Operation::new("unhandled"),
         _ => Operation::FRONTEND,
     };
-    let reference = diagnostic_id.and_then(parse_diagnostic_id);
+    let reference = diagnostic_id
+        .and_then(parse_diagnostic_id)
+        .filter(|id| is_minted(*id));
     let mut record = Record::new(level, category, operation);
     if let Some(kind) = error_kind.and_then(known_error_kind) {
         record = record.field(Field::Kind(kind));
@@ -865,24 +885,23 @@ mod tests {
 
     #[test]
     fn the_frontend_forwarder_keeps_a_known_kind_and_a_numeric_reference() {
+        let id = next_operation_id();
+        let reference = format!("{id:x}");
         let (_, records) = capture(|| {
             forward(
                 "error",
                 "frontend",
                 "command",
                 Some("notFound"),
-                Some("4f2a"),
+                Some(&reference),
             )
         });
         assert_eq!(
             records[0].fields,
-            vec![Field::Kind("not_found"), Field::Hex("diagnostic", 0x4f2a)]
+            vec![Field::Kind("not_found"), Field::Hex("diagnostic", id)]
         );
         assert_eq!(records[0].operation, Operation::COMMAND);
-        assert_eq!(
-            records[0].operation_id, 0x4f2a,
-            "same id as the Rust record"
-        );
+        assert_eq!(records[0].operation_id, id, "same id as the Rust record");
     }
 
     #[test]
@@ -891,12 +910,25 @@ mod tests {
             let (_, records) = capture(|| forward("error", "frontend", "command", None, Some(bad)));
             assert!(records[0].fields.is_empty(), "{bad}");
         }
-        let (_, records) = capture(|| forward("error", "frontend", "command", None, Some("4f2a")));
-        assert_eq!(records[0].fields, vec![Field::Hex("diagnostic", 0x4f2a)]);
         // Every id the core can mint fits, up to the largest.
-        let max = format!("{:x}", u64::MAX);
-        let (_, records) = capture(|| forward("error", "frontend", "command", None, Some(&max)));
-        assert_eq!(records[0].fields, vec![Field::Hex("diagnostic", u64::MAX)]);
+        assert_eq!(
+            parse_diagnostic_id(&format!("{:x}", u64::MAX)),
+            Some(u64::MAX)
+        );
+    }
+
+    /// Well-formed is not enough: the webview must not choose a number that
+    /// ends up in a log meant for sharing.
+    #[test]
+    fn a_reference_this_launch_never_minted_is_dropped() {
+        let first = OPERATION_IDS.first;
+        for id in [first - 1, u64::MAX] {
+            let text = format!("{id:x}");
+            let (_, records) =
+                capture(|| forward("error", "frontend", "command", None, Some(&text)));
+            assert!(records[0].fields.is_empty(), "{text}");
+            assert_eq!(records[0].operation_id, 0, "{text}");
+        }
     }
 
     #[test]

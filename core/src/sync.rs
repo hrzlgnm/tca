@@ -826,11 +826,6 @@ impl Sync {
             // One entry owns the claim, the ownership checks, the replay and
             // what the attempt settles at; this loop only counts and keeps
             // the per-resource ordering.
-            Record::new(Level::Trace, Category::Pending, Operation::PENDING)
-                .field(Field::Id("change", change.id.raw()))
-                .field(Field::Id("calendar", calendar.id.raw()))
-                .field(Field::Kind("attempted"))
-                .emit();
             let outcome = self.push(store, creds, calendar, change, now)?;
             let change_fields = |operation: Operation, kind: &'static str| {
                 Record::new(Level::Debug, Category::Sync, operation)
