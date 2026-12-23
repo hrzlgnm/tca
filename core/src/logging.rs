@@ -884,6 +884,15 @@ mod tests {
         }
     }
 
+    /// Each of these can come from more than one response, or from none.
+    #[test]
+    fn an_error_that_lost_its_status_reports_none() {
+        assert_eq!(crate::sync::SyncError::AlreadyExists.status(), None);
+        assert_eq!(crate::dav::DavError::AlreadyExists.status(), None);
+        assert_eq!(crate::dav::DavError::SyncUnsupported.status(), None);
+        assert_eq!(crate::dav::DavError::PreconditionFailed.status(), Some(412));
+    }
+
     #[test]
     fn an_error_logs_its_kind_and_status_but_never_its_text() {
         let record = Record::new(Level::Error, Category::Sync, Operation::SYNC_PUSH)
