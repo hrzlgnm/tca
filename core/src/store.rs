@@ -4991,6 +4991,49 @@ impl Sanitized for OpenError {
 mod tests {
     use super::*;
 
+    /// The schema the migrations add up to, to replace them before the first
+    /// release (#171).
+    const BASELINE: &str = include_str!("store/baseline.sql");
+
+    /// Every table, index and trigger by name, with its definition stripped
+    /// of comments, quotes and whitespace. The PRAGMAs show no CHECK,
+    /// AUTOINCREMENT, trigger or partial index condition, so the definition
+    /// is what covers them all.
+    fn schema(migrations: &[&str]) -> std::collections::BTreeMap<String, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_with(&dir.path().join("tca.db"), migrations).unwrap();
+        let mut stmt = store
+            .conn
+            .prepare("SELECT type || ' ' || name, sql FROM sqlite_schema WHERE sql IS NOT NULL")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))
+            .unwrap();
+        rows.map(|row| {
+            let (name, sql) = row.unwrap();
+            let code = sql.lines().map(|line| line.split("--").next().unwrap());
+            let bare = code.flat_map(str::chars);
+            let bare = bare.filter(|c| !c.is_whitespace() && *c != '"').collect();
+            (name, bare)
+        })
+        .collect()
+    }
+
+    /// Columns no code reads or writes: the baseline leaves them out.
+    const DROP_UNUSED: &str = "
+        ALTER TABLE pending_changes DROP COLUMN write_uncertain;
+        ALTER TABLE pending_changes DROP COLUMN queued_at_ms;
+        ALTER TABLE resources DROP COLUMN reminder_zone;
+        ALTER TABLE resources DROP COLUMN reminder_from;
+        ALTER TABLE resources DROP COLUMN reminder_to;";
+
+    #[test]
+    fn the_baseline_builds_the_schema_the_migrations_do() {
+        let baseline = schema(&[BASELINE]);
+        assert!(baseline.contains_key("table calendars"));
+        assert_eq!(baseline, schema(&[MIGRATIONS, &[DROP_UNUSED]].concat()));
+    }
+
     #[test]
     fn a_connection_that_read_an_old_version_does_not_migrate_twice() {
         let dir = tempfile::tempdir().unwrap();
