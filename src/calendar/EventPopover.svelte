@@ -1357,7 +1357,7 @@
   </button>
 {/snippet}
 
-<Popover {anchor} label={isNew ? 'New Event' : (occurrence?.title ?? '')} width={380} {onclose}>
+<Popover {anchor} label={isNew ? 'New Event' : (occurrence?.title ?? '')} width={480} {onclose}>
   {#if askingReply}
     <ScopePrompt
       title="Reply to"
