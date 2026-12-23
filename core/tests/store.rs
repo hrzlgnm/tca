@@ -793,6 +793,90 @@ fn removing_an_account_drops_its_calendars_and_their_sync_state() {
     assert_eq!(store.sync_state(cal).unwrap(), SyncState::default());
 }
 
+/// What the store takes on disk: the file's length, its WAL's, and how many
+/// of its pages are free.
+fn footprint(path: &Path) -> (u64, u64, i64) {
+    let wal = path.with_extension("db-wal");
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let free = conn
+        .query_row("PRAGMA freelist_count", [], |row| row.get(0))
+        .unwrap();
+    (
+        fs::metadata(path).unwrap().len(),
+        fs::metadata(wal).map_or(0, |found| found.len()),
+        free,
+    )
+}
+
+/// How long the file of a store holding nothing is, made in `dir`.
+fn fresh_size(dir: &Path) -> u64 {
+    let path = dir.join("fresh.db");
+    drop(Store::open(&path).unwrap());
+    footprint(&path).0
+}
+
+/// Fills `cal` with 300 Events of some 4 KB each: over a megabyte.
+fn fill(store: &Store, cal: CalendarId) {
+    let notes = format!("SUMMARY:Bulk\r\nDESCRIPTION:{}", "x".repeat(4000));
+    for n in 0..300 {
+        let raw = STANDUP
+            .replace("standup@tca", &format!("bulk-{n}@tca"))
+            .replace("SUMMARY:Standup", &notes);
+        store
+            .record_server_copy(
+                cal,
+                &format!("/dav/bulk/{n}.ics"),
+                Some("\"1\""),
+                raw.as_bytes(),
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn removing_an_account_gives_its_disk_space_back_and_keeps_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tca.db");
+    let mut store = Store::open(&path).unwrap();
+    let bulky = calendar(&store);
+    let kept = calendar(&store);
+    store
+        .record_server_copy(kept, STANDUP_HREF, Some("\"1\""), STANDUP.as_bytes())
+        .unwrap();
+    fill(&store, bulky);
+    let account = store.accounts().unwrap()[0].id;
+
+    store.remove_account(account).unwrap();
+
+    // Read while the store is still open: no restart is needed.
+    let (file, wal, free) = footprint(&path);
+    let start = fresh_size(dir.path());
+    assert!(file <= start + 16_384, "{file} bytes, {start} when fresh");
+    assert_eq!((wal, free), (0, 0));
+
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.accounts().unwrap().len(), 1);
+    assert_eq!(summaries(&store), ["Standup"]);
+}
+
+#[test]
+fn removing_the_only_account_returns_the_store_to_its_starting_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tca.db");
+    let mut store = Store::open(&path).unwrap();
+    let cal = calendar(&store);
+    fill(&store, cal);
+    let account = store.accounts().unwrap()[0].id;
+
+    store.remove_account(account).unwrap();
+
+    let (file, wal, free) = footprint(&path);
+    let start = fresh_size(dir.path());
+    assert!(file <= start + 16_384, "{file} bytes, {start} when fresh");
+    assert_eq!((wal, free), (0, 0));
+}
+
 #[test]
 fn resource_etags_lists_every_live_resource_of_one_calendar() {
     let (_dir, mut store, cal) = store_with_standup();
