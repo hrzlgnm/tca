@@ -230,11 +230,19 @@ export function choiceOfEntry(entry: TimeEntryView): Choice | null {
     : null
 }
 
-const label = (entry: TimeEntryView) =>
+/** The Customer/Project/Service label the overlap warning names an entry by. */
+export const entryLabel = (entry: TimeEntryView) =>
   [entry.project ?? entry.customer, entry.service].filter(Boolean).join(' · ')
 
-/** The Customer/Project/Service label the overlap warning names an entry by. */
-export const entryLabel = label
+/** "entry" for one covered entry, "entries" for several (#616). */
+export const coveredEntryWord = (count: number) => (count === 1 ? 'entry' : 'entries')
+
+/** The edit lock, when `day` falls before it; null when there is none or
+ * the day is editable. Callers gate a login still owed themselves: its
+ * stored lock may be stale. */
+export function editLockFor(day: string, editLock: string | null | undefined): string | null {
+  return editLock && day < editLock ? editLock : null
+}
 
 /** The Time entries a span being saved fully covers (#616): strictly shorter
  * entries lying inside it, in lane order (start, then id). Touching edges,
@@ -260,21 +268,34 @@ export function coveredEntries(
     .sort((a, b) => Date.parse(a.start) - Date.parse(b.start) || a.id - b.id)
 }
 
+/** The facts the lane's read-only rule reads (#126, #616), built once by
+ * the Week view and shared with the booking dialog: the Display zone, the
+ * connected tracker's login and stored edit lock, and the projections
+ * Clockodo is still booking. */
+export interface EntryReadOnlyContext {
+  zone: string
+  needsLogin?: boolean
+  editLock?: string | null
+  projectedIds?: ReadonlySet<number>
+}
+
+/** How a covering save's covered deletions ended (#616): how many landed,
+ * and — when the sequence stopped — which entry Clockodo refused and the
+ * words for the one error toast. */
+export interface CoveredOutcome {
+  deleted: number
+  failure?: { entryId: number; message: string }
+}
+
 /** What keeps a lane Time entry read-only (#126, #616): the one rule the
  * lane and the booking dialog share, so an entry the dialog offers to delete
- * can never be one the lane would refuse to change. `projected` is a booking
- * Clockodo is still processing; the lock is the connected tracker's stored
- * edit lock, which a login still owed makes stale. */
+ * can never be one the lane would refuse to change. */
 export function entryReadOnlyReason(
   entry: TimeEntryView,
-  context: {
-    zone: string
-    needsLogin?: boolean
-    editLock?: string | null
-    projected?: boolean
-  },
+  context: EntryReadOnlyContext,
 ): string | null {
-  if (context.projected) return 'This Time entry is still being booked in Clockodo.'
+  if (context.projectedIds?.has(entry.id))
+    return 'This Time entry is still being booked in Clockodo.'
   // A clipped entry's shown times are not its own (#126 review): editing
   // from them would silently shrink it.
   if (entry.clipped) {
@@ -287,8 +308,8 @@ export function entryReadOnlyReason(
   if (context.needsLogin) {
     return 'Clockodo needs login: reconnect before changing this entry.'
   }
-  const lock = context.editLock
-  if (lock && day(entry.start) < lock) {
+  const lock = editLockFor(day(entry.start), context.editLock)
+  if (lock) {
     return `This entry is before the edit lock (${lock}) and cannot be changed in tca.`
   }
   return null
@@ -307,7 +328,7 @@ export function overlapText(entries: TimeEntryView[], start: string, end: string
     ]
     if (span[0] >= span[1]) continue
     spans.push(span)
-    if (!labels.includes(label(entry))) labels.push(label(entry))
+    if (!labels.includes(entryLabel(entry))) labels.push(entryLabel(entry))
   }
   if (!spans.length) return null
   // Overlapping entries count once.
@@ -332,9 +353,9 @@ export function bookedText(
   const ms = Date.parse(entry.end) - Date.parse(entry.start)
   const text = [
     `${verb} ${duration(ms)}`,
-    label(entry),
+    entryLabel(entry),
     entry.billable ? 'billable' : 'not billable',
   ].join(' · ')
   if (!deletedCovered) return text
-  return `${text} · Deleted ${deletedCovered} covered ${deletedCovered === 1 ? 'entry' : 'entries'}`
+  return `${text} · Deleted ${deletedCovered} covered ${coveredEntryWord(deletedCovered)}`
 }

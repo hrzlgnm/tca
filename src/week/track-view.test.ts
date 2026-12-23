@@ -89,6 +89,8 @@ interface Served {
   hiddenOccurrences?: OccurrenceView[]
   /** What `delete_time_entry` rejects with (#221). */
   deleteError?: unknown
+  /** Restricts `deleteError` to this entry id (#616 multi-entry runs). */
+  deleteErrorFor?: number
   /** An entry Clockodo really booked despite an uncertain answer (#221):
    * the next range read shows it. */
   landedOnUncertain?: TimeEntryView
@@ -221,7 +223,10 @@ function serve(served: Served) {
         if (index >= 0) live.splice(index, 1)
         return null
       }
-      if (served.deleteError) {
+      if (
+        served.deleteError &&
+        (served.deleteErrorFor === undefined || entryId === served.deleteErrorFor)
+      ) {
         const fail = () => {
           throw served.deleteError
         }
@@ -1874,6 +1879,71 @@ test('a failed covered deletion keeps the booking and reports what remains (#616
   expect(toast.textContent).toContain('1 covered entry was not deleted')
   // The booking stands and the covered entry came back from Clockodo.
   expect(await screen.findByRole('button', { name: /Stand-up/ })).toBeTruthy()
+})
+
+test('an uncertain booking deletes no covered entry (#616)', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T12:00:00Z')
+  const calls = serve({
+    tracker: ada,
+    occurrences: [planning],
+    entries: [smallEntry],
+    booked,
+    suggestion: coveringSuggestion,
+    bookError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dialog = await openCoveringBooking()
+  await fireEvent.click(within(dialog).getByRole('button', { name: /^Book/ }))
+
+  expect((await screen.findByRole('alert')).textContent).toContain('Clockodo did not answer')
+  expect(calls.map(([cmd]) => cmd)).not.toContain('delete_time_entry')
+  expect(screen.getByRole('button', { name: /Stand-up/ })).toBeTruthy()
+})
+
+test('a stopped covered run deletes in order, then says what remains (#616)', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T12:00:00Z')
+  const first = aTimeEntry({
+    id: 7,
+    start: '2026-12-14T10:15:00Z',
+    end: '2026-12-14T10:30:00Z',
+    text: 'Stand-up',
+  })
+  const second = aTimeEntry({
+    id: 8,
+    start: '2026-12-14T10:45:00Z',
+    end: '2026-12-14T11:00:00Z',
+    text: 'Review',
+  })
+  const calls = serve({
+    tracker: ada,
+    occurrences: [planning],
+    entries: [second, first],
+    booked,
+    suggestion: coveringSuggestion,
+    deleteError: { kind: 'internal', message: 'Clockodo refused the deletion' },
+    deleteErrorFor: 8,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dialog = await openCoveringBooking()
+  expect(
+    within(dialog).getByRole('checkbox', { name: /Delete 2 covered Time entries/ }),
+  ).toBeTruthy()
+  await fireEvent.click(within(dialog).getByRole('button', { name: /^Book/ }))
+
+  await waitFor(() =>
+    expect(calls.filter(([cmd]) => cmd === 'delete_time_entry').map(([, args]) => args)).toEqual([
+      { entryId: 7, zone: 'UTC' },
+      { entryId: 8, zone: 'UTC' },
+    ]),
+  )
+  const toast = await screen.findByText(/could not be deleted/)
+  expect(toast.textContent).toContain('1 covered entry was already deleted')
+  expect(toast.textContent).toContain('1 covered entry was not deleted')
+  // The first stayed deleted; the refused one came back from Clockodo.
+  await waitFor(() => expect(screen.queryByRole('button', { name: /Stand-up/ })).toBeNull())
+  expect(await screen.findByRole('button', { name: /Review/ })).toBeTruthy()
 })
 
 test('a read-only covered entry is never offered for deletion (#616)', async () => {

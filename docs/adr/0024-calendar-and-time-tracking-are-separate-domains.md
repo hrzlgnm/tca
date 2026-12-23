@@ -11,7 +11,7 @@ Keeping a presentation-only join, a stored Occurrence → Time entry link, or se
 ## Consequences
 
 - **No planned-time composition.** The untracked hatch, the planned total and the tracked/planned comparison leave both the combined and the Time tracking views. Absence subtraction from planned time goes with them. ADR 0008's lane description is superseded on this point.
-- **No coverage.** The Time-entry-derived ✓, the suppressed booking offer and any full-coverage refusal are removed. ADR 0019's decision to store no Occurrence → Time entry link still stands, as does its privacy rule; its coverage-derived marker does not.
+- **No coverage marker.** The Time-entry-derived ✓, the suppressed booking offer and any full-coverage refusal are removed; the #616 opt-in deletion of fully covered entries in the Track dialog is neither. ADR 0019's decision to store no Occurrence → Time entry link still stands, as does its privacy rule; its coverage-derived marker does not.
 - **Trackable is only the privacy gate.** It no longer decides the tracked marker, the hatch or the day totals. ADR 0020's Category-and-login mapping key and its no-repeat-of-the-rule-in-core decision stand; its Trackable contract and its Summary/Description text seeding do not.
 - **The range read splits.** ADR 0007's one `get_range` becomes a Calendar range read (Occurrences, filtered by Calendar ids) and a Time tracking range read (Time entries plus Absences), each invalidated by its own event.
 - **Track entry points stay.** The Event card, the palette and the Event popover still open the dialog; the hatched-span entry point goes with the hatching.

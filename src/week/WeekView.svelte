@@ -157,8 +157,10 @@
     bookedText,
     choiceOfEntry,
     createChoiceCache,
+    editLockFor,
     entryReadOnlyReason,
     overlapText,
+    type CoveredOutcome,
     type PendingFailure,
     type RequestedEntry,
     type TrackTarget,
@@ -396,6 +398,14 @@
   const deletingIds = $derived(lane.deletingIds)
   /** The Clockodo Time tracker, `null` when none is connected. */
   let tracker = $state<TimeTrackerStatus | null>(null)
+  /** The facts the shared read-only rule reads (#616), built once for the
+   * lane and the Track dialog, so they can never disagree. */
+  const readOnlyContext = $derived({
+    zone,
+    needsLogin: tracker?.needsLogin,
+    editLock: tracker?.editLock,
+    projectedIds,
+  })
   /** The tracking dialog's choice lists for this login (#243): a
    * presentation cache, never authoritative, dropped whenever Clockodo's
    * data may have changed. */
@@ -1599,13 +1609,21 @@
     }
   }
 
-  function booked(result: Booked, key: number | null, deletedCovered = 0) {
+  function booked(result: Booked, key: number | null, outcome?: CoveredOutcome) {
     // This answer, and only it, confirms the entry it named (#241 review).
     entryWrites.booked(result.entry, key)
     tracking = null
     // The lists and last-used choice may have moved with this booking.
     choiceCache.invalidate()
-    say(bookedText(result.entry, 'Booked', deletedCovered))
+    // A covered deletion that stopped the run gets the one toast (#616):
+    // the booking stands, the entry comes back from Clockodo.
+    if (outcome?.failure) {
+      entryWrites.failed({ kind: 'deletion', entryId: outcome.failure.entryId })
+      sayError(outcome.failure.message)
+      void resync()
+      return
+    }
+    say(bookedText(result.entry, 'Booked', outcome?.deleted ?? 0))
     // The reload below is newer than any pull begun before this answer, so
     // it reconciles from Clockodo instead of undoing it.
     reloadTracking()
@@ -1617,7 +1635,7 @@
    * days from the zone every write carries (#126 review), so the lane, the
    * editor and a drop agree. */
   const lockFor = (day: string): string | null =>
-    !tracker?.needsLogin && tracker?.editLock && day < tracker.editLock ? tracker.editLock : null
+    tracker?.needsLogin ? null : editLockFor(day, tracker?.editLock)
   const entryLock = (entry: TimeEntryView): string | null =>
     lockFor(splitWall(wallAt(entry.start, zone)).day)
 
@@ -1636,12 +1654,7 @@
    * Time tracking domain (#616), so the booking dialog offers no deletion
    * the lane would refuse. */
   const entryReason = (entry: TimeEntryView): string | null =>
-    entryReadOnlyReason(entry, {
-      zone,
-      needsLogin: tracker?.needsLogin,
-      editLock: tracker?.editLock,
-      projected: projectedIds.has(entry.id),
-    })
+    entryReadOnlyReason(entry, readOnlyContext)
 
   const entryById = (id: number) => shownTimeEntries.find((one) => one.id === id)
 
@@ -1676,15 +1689,25 @@
   }
 
   /** An edit landed (#126). */
-  function edited(result: Booked, opening?: number, deletedCovered = 0) {
+  function edited(result: Booked, opening?: number, outcome?: CoveredOutcome) {
     // An answer belongs to the opening that asked: a later editor stays
     // open, and a reopened entry is not focused by an older save (#517).
     const current = tracking?.opening === opening
     if (current) tracking = null
     choiceCache.invalidate()
-    say(bookedText(result.entry, 'Updated', deletedCovered))
     const returnFocus = current && dismissedOutsideOpening !== opening
     if (dismissedOutsideOpening === opening) dismissedOutsideOpening = null
+    // A covered deletion that stopped the run gets the one toast (#616),
+    // as in `booked` above.
+    if (outcome?.failure) {
+      entryWrites.failed({ kind: 'deletion', entryId: outcome.failure.entryId })
+      sayError(outcome.failure.message)
+      void resync().then(() => {
+        if (returnFocus) void focusEntry(result.entry.id)
+      })
+      return
+    }
+    say(bookedText(result.entry, 'Updated', outcome?.deleted ?? 0))
     void reloadTracking().then(() => {
       if (returnFocus) void focusEntry(result.entry.id)
     })
@@ -1742,15 +1765,6 @@
     say('Deleted the Time entry')
     // The reload below is newer than any pull begun before this answer.
     reloadTracking()
-  }
-
-  /** A covered entry's deletion failed after its covering booking landed
-   * (#616): the booking stands, the entry comes back from Clockodo with its
-   * reason said plainly. Earlier deletions in the sequence remain. */
-  function coveredFailed(entryId: number, message: string) {
-    entryWrites.failed({ kind: 'deletion', entryId })
-    sayError(message)
-    void resync()
   }
 
   /** A Time-entry write failed: never keep claiming it, and reconcile from
@@ -4738,7 +4752,7 @@
         anchor={tracking.anchor}
         target={tracking.target}
         entries={advisoryEntries}
-        {projectedIds}
+        {readOnlyContext}
         {deletingIds}
         {absences}
         {tracker}
@@ -4746,11 +4760,10 @@
         choices={choiceCache}
         onpending={entryWrites.project}
         onbooked={booked}
-        onedited={(result, deletedCovered) => edited(result, opening, deletedCovered)}
+        onedited={(result, outcome) => edited(result, opening, outcome)}
         ondeleting={entryWrites.deleting}
         ondeleted={(entryId) => deleted(entryId, opening)}
         oncovereddeleted={(entryId) => entryWrites.deleted(entryId)}
-        oncoveredfailed={coveredFailed}
         onfailed={pendingFailed}
         onclose={closeTracking}
       />

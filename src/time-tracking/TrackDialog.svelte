@@ -49,6 +49,7 @@
     allowedServices,
     choiceOfEntry,
     coveredEntries,
+    coveredEntryWord,
     entryLabel,
     entryReadOnlyReason,
     overlapText,
@@ -56,6 +57,8 @@
     stepsFor,
     usableChoice,
     type ChoiceCache,
+    type CoveredOutcome,
+    type EntryReadOnlyContext,
     type PendingFailure,
     type PickerKind,
     type RequestedEntry,
@@ -67,7 +70,7 @@
     anchor,
     target,
     entries,
-    projectedIds,
+    readOnlyContext,
     deletingIds,
     absences = [],
     tracker,
@@ -79,7 +82,6 @@
     ondeleting,
     ondeleted,
     oncovereddeleted,
-    oncoveredfailed,
     onfailed,
     onclose,
   }: {
@@ -89,9 +91,10 @@
     target: TrackTarget
     /** The lane's Time entries, for the overlap warning. */
     entries: TimeEntryView[]
-    /** Projections Clockodo is still booking (#221): never offered as
-     * covered, since only entries Clockodo really holds can be deleted. */
-    projectedIds?: ReadonlySet<number>
+    /** The lane's read-only facts (#616): an entry this refuses is never
+     * offered as covered, since only entries Clockodo really holds and can
+     * change may be deleted. */
+    readOnlyContext: EntryReadOnlyContext
     /** Entries whose deletion is already in flight (#616): never offered
      * again. */
     deletingIds?: ReadonlySet<number>
@@ -105,17 +108,14 @@
     /** Projects a booking the lane draws until Clockodo answers (#221):
      * returns the operation's key, which `onbooked` settles. */
     onpending?: (entry: RequestedEntry) => number
-    onbooked: (booked: Booked, pendingKey: number | null, deletedCovered?: number) => void
-    onedited?: (booked: Booked, deletedCovered?: number) => void
+    onbooked: (booked: Booked, pendingKey: number | null, outcome?: CoveredOutcome) => void
+    onedited?: (booked: Booked, outcome?: CoveredOutcome) => void
     /** Hides an entry while Clockodo deletes it (#221). */
     ondeleting?: (entryId: number) => void
     ondeleted?: (entryId: number) => void
     /** A covered entry's deletion landed (#616): settled in the lane, with
-     * no toast or close of its own — the booking's toast counts it. */
+     * no toast or close of its own — the booking's one toast counts it. */
     oncovereddeleted?: (entryId: number) => void
-    /** A covered entry's deletion failed after the booking landed (#616):
-     * the entry id and the words for the lane's error toast. */
-    oncoveredfailed?: (entryId: number, message: string) => void
     /** A save failed in a way the lane must resync for (#126, #221); the
      * failure names the projection to settle, if one was drawn. */
     onfailed?: (failed: PendingFailure) => void
@@ -308,14 +308,7 @@
   const covered = $derived.by(() => {
     if (!times) return []
     return coveredEntries(entries, times.start, times.end, entryTarget?.entry.id).filter(
-      (one) =>
-        !deletingIds?.has(one.id) &&
-        !entryReadOnlyReason(one, {
-          zone,
-          needsLogin: tracker?.needsLogin,
-          editLock: tracker?.editLock,
-          projected: projectedIds?.has(one.id),
-        }),
+      (one) => !deletingIds?.has(one.id) && !entryReadOnlyReason(one, readOnlyContext),
     )
   })
   const shownCovered = $derived(coveredAtBook ?? covered)
@@ -1034,18 +1027,21 @@
           break
         }
       }
-      if (entryTarget?.apply === 'update') onedited?.(result, deletedCovered)
-      else onbooked(result, pendingKey, deletedCovered)
+      // One outcome, one toast (#616): the lane toasts the booking with its
+      // deleted count, or this one error when a deletion stopped the run.
+      const outcome: CoveredOutcome = { deleted: deletedCovered }
       if (failure) {
         const deletedText = deletedCovered
-          ? ` ${deletedCovered} covered ${deletedCovered === 1 ? 'entry was' : 'entries were'} already deleted.`
+          ? ` ${deletedCovered} covered ${coveredEntryWord(deletedCovered)} ${deletedCovered === 1 ? 'was' : 'were'} already deleted.`
           : ''
-        const remains = `${failure.remaining} covered ${failure.remaining === 1 ? 'entry was' : 'entries were'} not deleted.`
-        oncoveredfailed?.(
-          failure.entryId,
-          `Booking saved, but a covered Time entry could not be deleted: ${failure.message.replace(/\.$/, '')}.${deletedText} ${remains}`,
-        )
+        const remains = `${failure.remaining} covered ${coveredEntryWord(failure.remaining)} ${failure.remaining === 1 ? 'was' : 'were'} not deleted.`
+        outcome.failure = {
+          entryId: failure.entryId,
+          message: `Booking saved, but a covered Time entry could not be deleted: ${failure.message.replace(/\.$/, '')}.${deletedText} ${remains}`,
+        }
       }
+      if (entryTarget?.apply === 'update') onedited?.(result, outcome)
+      else onbooked(result, pendingKey, outcome)
     } catch (err) {
       const failed = apiError(err)
       error = failed.message
@@ -1285,9 +1281,8 @@
   {#if shownCovered.length}
     <div class="covered">
       <label>
-        <input type="checkbox" bind:checked={deleteCovered} />
-        Delete {shownCovered.length}
-        {shownCovered.length === 1 ? 'covered Time entry' : 'covered Time entries'}
+        <input type="checkbox" bind:checked={deleteCovered} disabled={busy} />
+        Delete {shownCovered.length} covered Time {coveredEntryWord(shownCovered.length)}
       </label>
       <ul aria-label="Covered Time entries">
         {#each shownCovered as one (one.id)}

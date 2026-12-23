@@ -236,7 +236,9 @@ describe('covered entries (#616)', () => {
     const plain = at(1, '2026-12-14T08:00:00Z', '2026-12-14T08:15:00Z')
     const ctx = { zone: 'UTC', needsLogin: false, editLock: null }
     expect(entryReadOnlyReason(plain, ctx)).toBeNull()
-    expect(entryReadOnlyReason(plain, { ...ctx, projected: true })).toContain('still being booked')
+    expect(entryReadOnlyReason(plain, { ...ctx, projectedIds: new Set([1]) })).toContain(
+      'still being booked',
+    )
     expect(entryReadOnlyReason({ ...plain, clipped: true }, ctx)).toContain('extends beyond')
     expect(entryReadOnlyReason({ ...plain, end: '2026-12-15T08:15:00Z' }, ctx)).toContain(
       'Multi-day',
