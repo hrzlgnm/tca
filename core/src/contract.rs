@@ -533,6 +533,15 @@ pub struct SubscriptionView {
     pub last_error: Option<String>,
 }
 
+/// Someone to suggest as an attendee: met in a past Event of the Calendar.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonSuggestion {
+    /// The address without its `mailto:`.
+    pub email: String,
+    pub name: Option<String>,
+}
+
 /// One Category's local display colour, as Accounts lists it.
 #[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2657,6 +2666,24 @@ pub fn get_category_colors(store: &Store) -> Result<Vec<CategoryColorView>, ApiE
 /// Distinct Categories on stored Events, sorted case-insensitively.
 pub fn list_known_categories(store: &Store) -> Result<Vec<String>, ApiError> {
     preferences::list_known_categories(store)
+}
+
+/// The organizers and attendees of the Calendar's Events that started before
+/// `now` (RFC 3339), the most recently met first and never the user. Only
+/// that Calendar's: empty when it is unknown or removed.
+pub fn list_attendee_suggestions(
+    store: &Store,
+    calendar_id: i64,
+    now: &str,
+) -> Result<Vec<PersonSuggestion>, ApiError> {
+    let now = now
+        .parse::<Timestamp>()
+        .map_err(|_| ApiError::validation(format!("{now:?} is not an RFC 3339 instant")))?;
+    Ok(store
+        .attendee_suggestions(CalendarId::from_raw(calendar_id), now)?
+        .into_iter()
+        .map(|(email, name)| PersonSuggestion { email, name })
+        .collect())
 }
 
 /// Sets a Category's local display colour, or clears it with `None`. The

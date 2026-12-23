@@ -8061,3 +8061,273 @@ fn a_cancelled_meeting_sends_no_failed_invitation_again() {
     assert!(err.message.contains("cancelled"), "{err:?}");
     assert_eq!(f.store.pending_changes().unwrap(), vec![]);
 }
+
+/// An Event resource of its own UID: `lines` are the VEVENT's from DTSTART on.
+fn people_event(uid: &str, lines: &[&str]) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+         BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\n{}\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n",
+        lines.join("\r\n")
+    )
+}
+
+/// A Calendar with no Events yet, beside the fixture's own.
+fn empty_calendar(f: &Fixture, name: &str) -> CalendarId {
+    f.store
+        .add_calendar(f.account, &format!("/dav/calendars/me/{name}/"), name)
+        .unwrap()
+}
+
+fn store_people(f: &Fixture, cal: CalendarId, uid: &str, lines: &[&str]) {
+    f.store
+        .record_server_copy(
+            cal,
+            &format!("/dav/{}/{uid}.ics", cal.raw()),
+            None,
+            people_event(uid, lines).as_bytes(),
+        )
+        .unwrap();
+}
+
+const SUGGEST_NOW: &str = "2026-12-14T12:00:00Z";
+
+fn suggested(f: &Fixture, cal: CalendarId) -> serde_json::Value {
+    json_of(contract::list_attendee_suggestions(&f.store, cal.raw(), SUGGEST_NOW).unwrap())
+}
+
+#[test]
+fn attendee_suggestions_name_organizers_and_attendees_most_recent_first() {
+    let f = fixture();
+    let cal = empty_calendar(&f, "people");
+    assert_eq!(suggested(&f, cal), json!([]));
+    store_people(
+        &f,
+        cal,
+        "old",
+        &[
+            "DTSTART:20260301T100000Z",
+            "DTEND:20260301T110000Z",
+            "ORGANIZER;CN=Olga Boss:mailto:olga@example.org",
+            "ATTENDEE:mailto:zed@example.org",
+            "ATTENDEE;CN=me:MAILTO:ME@example.org",
+        ],
+    );
+    // Learned as it is stored, after the first read.
+    store_people(
+        &f,
+        cal,
+        "newer",
+        &[
+            "DTSTART:20260601T100000Z",
+            "DTEND:20260601T110000Z",
+            "ATTENDEE;CN=Ann Lee:mailto:ann@example.org",
+        ],
+    );
+    assert_eq!(
+        suggested(&f, cal),
+        json!([
+            { "email": "ann@example.org", "name": "Ann Lee" },
+            { "email": "olga@example.org", "name": "Olga Boss" },
+            { "email": "zed@example.org", "name": null },
+        ])
+    );
+}
+
+#[test]
+fn attendee_suggestions_stay_within_their_calendar() {
+    let mut f = fixture();
+    let cal = empty_calendar(&f, "people");
+    let sibling = empty_calendar(&f, "sibling");
+    let other_account = f
+        .store
+        .add_account(&NewAccount {
+            base_url: "https://other.example.org/".into(),
+            username: "me".into(),
+            email_address: "other-me@example.org".into(),
+        })
+        .unwrap();
+    let foreign = f
+        .store
+        .add_calendar(other_account, "/other/", "Other")
+        .unwrap();
+    for (cal, who) in [(cal, "ann"), (sibling, "bob"), (foreign, "cat")] {
+        let attendee = format!("ATTENDEE:mailto:{who}@example.org");
+        store_people(&f, cal, who, &["DTSTART:20260301T100000Z", &attendee]);
+    }
+    assert_eq!(
+        suggested(&f, cal),
+        json!([{ "email": "ann@example.org", "name": null }])
+    );
+    // Unknown and removed Calendars answer an empty list, not an error.
+    assert_eq!(
+        json_of(contract::list_attendee_suggestions(&f.store, 9999, SUGGEST_NOW).unwrap()),
+        json!([])
+    );
+    f.store.remove_account(f.account).unwrap();
+    assert_eq!(suggested(&f, cal), json!([]));
+    assert_eq!(
+        suggested(&f, foreign),
+        json!([{ "email": "cat@example.org", "name": null }])
+    );
+    let err = contract::list_attendee_suggestions(&f.store, foreign.raw(), "soon").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+}
+
+#[test]
+fn attendee_suggestions_leave_out_events_still_to_come() {
+    let f = fixture();
+    let cal = empty_calendar(&f, "people");
+    store_people(
+        &f,
+        cal,
+        "future",
+        &[
+            "DTSTART:20270301T100000Z",
+            "DTEND:20270301T110000Z",
+            "ATTENDEE:mailto:future@example.org",
+        ],
+    );
+    // A DURATION or an Override leaves the search span without a bound; the
+    // Event is in the future all the same.
+    store_people(
+        &f,
+        cal,
+        "lasting",
+        &[
+            "DTSTART:20270301T100000Z",
+            "DURATION:PT1H",
+            "ATTENDEE:mailto:lasting@example.org",
+        ],
+    );
+    store_people(
+        &f,
+        cal,
+        "overridden",
+        &[
+            "DTSTART:20270301T100000Z",
+            "RRULE:FREQ=DAILY",
+            "ATTENDEE:mailto:series@example.org",
+            "END:VEVENT",
+            "BEGIN:VEVENT",
+            "UID:overridden",
+            "DTSTAMP:20261201T000000Z",
+            "RECURRENCE-ID:20270302T100000Z",
+            "DTSTART:20270302T120000Z",
+            "ATTENDEE:mailto:guest@example.org",
+        ],
+    );
+    assert_eq!(suggested(&f, cal), json!([]));
+    // Time passing is enough: nothing is written in between.
+    let later = json_of(
+        contract::list_attendee_suggestions(&f.store, cal.raw(), "2027-04-01T00:00:00Z").unwrap(),
+    );
+    assert_eq!(later.as_array().unwrap().len(), 4);
+
+    store_people(
+        &f,
+        cal,
+        "ongoing",
+        &[
+            "DTSTART:20261214T110000Z",
+            "DTEND:20261214T130000Z",
+            "ATTENDEE:mailto:ongoing@example.org",
+        ],
+    );
+    store_people(
+        &f,
+        cal,
+        "weekly",
+        &[
+            "DTSTART:20260105T100000Z",
+            "DTEND:20260105T110000Z",
+            "RRULE:FREQ=WEEKLY",
+            "ATTENDEE:mailto:weekly@example.org",
+        ],
+    );
+    assert_eq!(
+        suggested(&f, cal),
+        json!([
+            { "email": "ongoing@example.org", "name": null },
+            { "email": "weekly@example.org", "name": null },
+        ])
+    );
+}
+
+#[test]
+fn attendee_suggestions_keep_one_row_per_address_with_its_latest_name() {
+    let f = fixture();
+    let cal = empty_calendar(&f, "people");
+    let met = |uid: &str, start: &str, attendee: &str| {
+        store_people(&f, cal, uid, &[&format!("DTSTART:{start}"), attendee]);
+    };
+    met(
+        "b",
+        "20260601T100000Z",
+        "ATTENDEE;CN=Ann Married:mailto:Ann@example.org",
+    );
+    // Neither an older Event stored later nor a nameless newer one renames.
+    met(
+        "a",
+        "20260101T100000Z",
+        "ATTENDEE;CN=Ann Maiden:mailto:ann@EXAMPLE.org",
+    );
+    met("c", "20260701T100000Z", "ATTENDEE:mailto:ann@example.org");
+    assert_eq!(
+        suggested(&f, cal),
+        json!([{ "email": "Ann@example.org", "name": "Ann Married" }])
+    );
+    // The same Event stored again with a corrected name does.
+    met(
+        "b",
+        "20260601T100000Z",
+        "ATTENDEE;CN=Ann Corrected:mailto:ann@example.org",
+    );
+    assert_eq!(suggested(&f, cal)[0]["name"], json!("Ann Corrected"));
+}
+
+#[test]
+fn attendee_suggestions_offer_only_addresses_the_form_accepts() {
+    let f = fixture();
+    let cal = empty_calendar(&f, "people");
+    store_people(
+        &f,
+        cal,
+        "odd",
+        &[
+            "DTSTART:20260301T100000Z",
+            "ATTENDEE;CN=Room:urn:uuid:1234",
+            "ATTENDEE;CN=Blank:mailto:",
+            "ATTENDEE;CN=Two:mailto:a@b@c",
+            "ATTENDEE;CN=Bad\u{7}Name:mailto:bell@example.org",
+        ],
+    );
+    assert_eq!(
+        suggested(&f, cal),
+        json!([{ "email": "bell@example.org", "name": null }])
+    );
+}
+
+#[test]
+fn a_locally_created_event_teaches_its_attendees() {
+    let f = fixture();
+    let cal = empty_calendar(&f, "people");
+    f.store
+        .record_local_copy(
+            cal,
+            "/dav/calendars/me/people/new.ics",
+            people_event(
+                "new",
+                &[
+                    "DTSTART:20260301T100000Z",
+                    "ATTENDEE:mailto:ann@example.org",
+                ],
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(
+        suggested(&f, cal),
+        json!([{ "email": "ann@example.org", "name": null }])
+    );
+}

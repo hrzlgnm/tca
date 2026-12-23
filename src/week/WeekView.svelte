@@ -4578,6 +4578,8 @@
         calendarGone={!!editing.occurrence && calendarGone(editing.occurrence)}
         {categorySuggestions}
         categoryColors={categoryColorOf}
+        suggestAttendees={(calendarId) =>
+          commands.listAttendeeSuggestions(calendarId, new Date().toISOString())}
         {saveError}
         focusOn={editing.focusOn}
         deletable={editing.occurrence ? deletable(editing.occurrence) : false}

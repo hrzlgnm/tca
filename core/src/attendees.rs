@@ -185,16 +185,18 @@ fn tidied(list: &[AttendeeInput]) -> Vec<AttendeeInput> {
     found
 }
 
+/// Whether the bare `address` is one a user may invite.
+pub(crate) fn is_email_address(address: &str) -> bool {
+    address
+        .split_once('@')
+        .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty() && !host.contains('@'))
+        && !address.contains(|c: char| c.is_whitespace() || c.is_control() || "<>\",;".contains(c))
+}
+
 /// Refuses someone who can't be invited. Only for those the user adds: a
 /// room another client wrote by its URN may stay.
 fn check(one: &AttendeeInput) -> Result<(), ApiError> {
-    let plausible =
-        one.address.split_once('@').is_some_and(|(user, host)| {
-            !user.is_empty() && !host.is_empty() && !host.contains('@')
-        }) && !one
-            .address
-            .contains(|c: char| c.is_whitespace() || c.is_control() || "<>\",;".contains(c));
-    if !plausible {
+    if !is_email_address(&one.address) {
         return Err(ApiError::validation(format!(
             "{:?} is not an email address",
             one.address

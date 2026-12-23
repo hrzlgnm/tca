@@ -36,6 +36,7 @@ export const commands = {
 	setCalendarColor: (calendarId: number, color: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_calendar_color", { calendarId, color }, options),
 	getCategoryColors: (options?: InvokeOptions) => __TAURI_INVOKE<CategoryColorView[]>("get_category_colors", undefined, options),
 	listKnownCategories: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_known_categories", undefined, options),
+	listAttendeeSuggestions: (calendarId: number, now: string, options?: InvokeOptions) => __TAURI_INVOKE<PersonSuggestion[]>("list_attendee_suggestions", { calendarId, now }, options),
 	setCategoryColor: (name: string, color: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_category_color", { name, color }, options),
 	setCalendarHidden: (calendarId: number, hidden: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_calendar_hidden", { calendarId, hidden }, options),
 	setCalendarDefault: (calendarId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_calendar_default", { calendarId }, options),
@@ -893,6 +894,13 @@ export type PendingChangeView = {
 };
 
 export type PendingChangedEvent = null;
+
+/**  Someone to suggest as an attendee: met in a past Event of the Calendar. */
+export type PersonSuggestion = {
+	/**  The address without its `mailto:`. */
+	email: string,
+	name?: string | null,
+};
 
 /**  An organizer, as the popover shows them. */
 export type PersonView = {

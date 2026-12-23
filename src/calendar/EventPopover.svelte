@@ -75,8 +75,15 @@
   import Icon from '../Icon.svelte'
   import { CLASS_LABEL, CLASS_ICON, EVENT_CLASSES } from './event-class'
   import { spellcheck } from '../spell/spellcheck'
-  import type { ApiError, AttendeeInput, ErrorField } from '../contract'
-  import { attendeeSummary, inputsOf, parseAttendee, sameAddress, sameAttendees } from './attendees'
+  import type { ApiError, AttendeeInput, ErrorField, PersonSuggestion } from '../contract'
+  import {
+    attendeeSummary,
+    inputsOf,
+    parseAttendee,
+    personLabel,
+    sameAddress,
+    sameAttendees,
+  } from './attendees'
   import { conflictText, readOnlyReason } from './explain'
   import { partText, placeText, spanText } from './invitation-changes'
 
@@ -90,6 +97,7 @@
     calendarGone = false,
     categorySuggestions = [],
     categoryColors = new Map(),
+    suggestAttendees,
     saveError = null,
     deletable,
     focusOn = 'title',
@@ -117,6 +125,8 @@
     categorySuggestions?: string[]
     /** Configured Category colours, keyed by lowercase name. */
     categoryColors?: Map<string, string>
+    /** The people to suggest as attendees of an Event in this Calendar. */
+    suggestAttendees?: (calendarId: number) => Promise<PersonSuggestion[]>
     /** The core's refusal of the last save, shown in this popover. */
     saveError?: ApiError | null
     /** The field to start in: the title, or the attendees. */
@@ -190,6 +200,63 @@
   const schedules = $derived(
     calendars.find((calendar) => calendar.id === calendarId)?.schedules ?? false,
   )
+  // The suggestion list under the attendee input. The highlight is the
+  // address, not a row number: a late answer may reorder the rows, and Enter
+  // must never take another person than the one shown. `null` commits the
+  // typed text.
+  let attendeeOpen = $state(false)
+  let attendeeActive = $state<string | null>(null)
+  const attendeeListId = 'attendee-suggestions'
+  /** The people last read, and the Calendar they belong to. */
+  let people = $state<{ calendarId: number; list: PersonSuggestion[] } | null>(null)
+  // Every focus asks again, which keeps the list fresh; none before the first.
+  let attendeeFocuses = $state(0)
+  $effect(() => {
+    const id = calendarId
+    if (!attendeeFocuses || !schedules || !suggestAttendees) return
+    let current = true
+    suggestAttendees(id).then(
+      (list) => {
+        if (current) people = { calendarId: id, list }
+      },
+      () => {
+        // Suggestions only help: without them an address is typed.
+      },
+    )
+    return () => {
+      current = false
+    }
+  })
+  const attendeeChoices = $derived.by(() => {
+    if (!schedules || people?.calendarId !== calendarId) return []
+    const typed = attendeeInput.trim().toLowerCase()
+    return people.list.filter(
+      ({ email, name }) =>
+        !attendees.some(({ address }) => sameAddress(address, email)) &&
+        personLabel(name, email).toLowerCase().includes(typed),
+    )
+  })
+  const attendeeListed = $derived(attendeeOpen && attendeeChoices.length > 0)
+  const attendeeIndex = $derived(
+    attendeeListed ? attendeeChoices.findIndex(({ email }) => email === attendeeActive) : -1,
+  )
+  const attendeeOptionId = (index: number) => `${attendeeListId}-${index}`
+  $effect(() => {
+    if (attendeeIndex < 0) return
+    document.getElementById(attendeeOptionId(attendeeIndex))?.scrollIntoView?.({ block: 'nearest' })
+  })
+  function pickAttendee({ email, name }: PersonSuggestion) {
+    refuse(null)
+    addAttendee({ address: email, name, role: 'required' })
+  }
+  function addAttendee(added: AttendeeInput) {
+    if (!attendees.some(({ address }) => sameAddress(address, added.address))) {
+      attendees = [...attendees, added]
+      attendeesTouched = true
+    }
+    attendeeInput = ''
+    attendeeActive = null
+  }
   /** Adds what is typed; says so and keeps the text when it is no address. */
   function commitAttendee(): boolean {
     if (!attendeeInput.trim()) return true
@@ -205,21 +272,19 @@
       refuse(`“${attendeeInput.trim()}” is not an email address`, 'attendees')
       return false
     }
-    if (!attendees.some(({ address }) => sameAddress(address, typed.address))) {
-      attendees = [...attendees, typed]
-      attendeesTouched = true
-    }
-    attendeeInput = ''
+    addAttendee(typed)
     return true
   }
   function removeAttendee(address: string) {
     attendees = attendees.filter((one) => !sameAddress(one.address, address))
     attendeesTouched = true
+    attendeeActive = null
     // The removed chip's button is gone: keep the focus in the field.
     attendeeInputElement?.focus()
   }
   /** Enter and comma add the typed attendee, Backspace on an empty input
-   * removes the last one, as in the Category field. */
+   * removes the last one, as in the Category field. Arrows walk the
+   * suggestions and Enter takes the highlighted one; a comma never does. */
   function onAttendeeKey(event: KeyboardEvent) {
     if (event.isComposing || event.keyCode === 229) {
       if (event.key === 'Enter') event.preventDefault()
@@ -230,6 +295,26 @@
     } else if (!schedules) {
       // Focusable all the same, so its explanation is read out.
       return
+    } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && attendeeChoices.length) {
+      event.preventDefault()
+      event.stopPropagation()
+      const count = attendeeChoices.length
+      const next =
+        event.key === 'ArrowDown'
+          ? attendeeIndex + 1
+          : (attendeeIndex < 0 ? count : attendeeIndex) - 1 + count
+      attendeeOpen = true
+      attendeeActive = attendeeChoices[next % count].email
+    } else if (event.key === 'Escape' && attendeeListed) {
+      // Closes the suggestions only, not the popover.
+      event.preventDefault()
+      event.stopPropagation()
+      attendeeOpen = false
+      attendeeActive = null
+    } else if (event.key === 'Enter' && attendeeIndex >= 0) {
+      event.preventDefault()
+      event.stopPropagation()
+      pickAttendee(attendeeChoices[attendeeIndex])
     } else if (
       (event.key === 'Enter' && attendeeInput.trim()) ||
       // A comma ends an address; before one it may belong to a name.
@@ -1676,7 +1761,7 @@
               {#each attendees as attendee (attendee.address)}
                 {const state = $derived(attendeeState(attendee.address))}
                 <li class="chip">
-                  {attendee.name ? `${attendee.name} <${attendee.address}>` : attendee.address}
+                  {personLabel(attendee.name, attendee.address)}
                   {#if state}
                     <span class="answer">{attendeeSummary(state)}</span>
                   {/if}
@@ -1716,15 +1801,56 @@
               .filter(Boolean)
               .join(' ') || undefined}
             placeholder="Add attendee by email address"
+            role="combobox"
             autocomplete="off"
+            aria-autocomplete="list"
+            aria-expanded={attendeeListed}
+            aria-controls={attendeeListed ? attendeeListId : undefined}
+            aria-activedescendant={attendeeIndex >= 0 ? attendeeOptionId(attendeeIndex) : undefined}
             aria-disabled={!schedules && !attendeeInput}
             readonly={!schedules && !attendeeInput}
             bind:value={attendeeInput}
             bind:this={attendeeInputElement}
-            oninput={() => refuse(null)}
+            oninput={() => {
+              refuse(null)
+              attendeeOpen = true
+              attendeeActive = null
+            }}
+            onfocus={() => {
+              attendeeOpen = true
+              attendeeFocuses += 1
+            }}
+            onblur={() => {
+              attendeeOpen = false
+              attendeeActive = null
+            }}
             onkeydown={onAttendeeKey}
             {@attach focusAttendee}
           />
+          {#if attendeeListed}
+            <ul
+              id={attendeeListId}
+              class="suggestions"
+              role="listbox"
+              aria-label="Attendee suggestions"
+            >
+              {#each attendeeChoices as person, index (person.email)}
+                <!-- Hovering only tints: a resting pointer must not turn
+                     Enter on a typed address into an Invitation to this row. -->
+                <li
+                  id={attendeeOptionId(index)}
+                  role="option"
+                  aria-selected={index === attendeeIndex}
+                  class={['chip', { active: index === attendeeIndex }]}
+                  onmousedown={(event) => event.preventDefault()}
+                  onclick={() => pickAttendee(person)}
+                  onkeydown={() => {}}
+                >
+                  {personLabel(person.name, person.email)}
+                </li>
+              {/each}
+            </ul>
+          {/if}
           {#if !schedules}
             <p id="no-scheduling" class="repeat-note">
               This Calendar's server can't send Invitations, so nobody can be invited here.
@@ -2005,7 +2131,7 @@
     opacity: 0.75;
     cursor: default;
   }
-  /* Known Categories offered under the input, in the chips' own language;
+  /* Known Categories or people offered under the input, in the chips' own language;
    * the arrow-highlighted one takes the accent. */
   .suggestions {
     display: flex;
@@ -2024,6 +2150,7 @@
      * ADR 0014 wants 3:1. Static category tags keep the decorative --line2. */
     border-color: var(--muted);
   }
+  .suggestions .chip:hover,
   .suggestions .chip.active {
     border-color: var(--accent);
     background: color-mix(in srgb, var(--accent) 14%, transparent);

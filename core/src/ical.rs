@@ -99,6 +99,9 @@ pub struct SearchSpan {
 }
 
 impl SearchSpan {
+    /// Covers every zone offset and a DST step.
+    const MARGIN: i64 = 2 * 86_400;
+
     /// No bound known: the Event may have an Occurrence anywhere.
     pub const UNBOUNDED: Self = Self {
         first: i64::MIN,
@@ -942,7 +945,7 @@ impl EventResource {
     /// Conservative: an Override, COUNT, DURATION or unreadable value only
     /// widens it. Two days of margin covers every zone offset and a DST step.
     pub fn search_span(&self) -> SearchSpan {
-        const MARGIN: i64 = 2 * 86_400;
+        const MARGIN: i64 = SearchSpan::MARGIN;
         let Some(primary) = self.primary() else {
             return SearchSpan::UNBOUNDED;
         };
@@ -1023,6 +1026,21 @@ impl EventResource {
             }
         }
         SearchSpan { first, last }
+    }
+
+    /// No later than the first Occurrence's start, in Unix seconds and as
+    /// coarse as [`Self::search_span`]. Where that claims no bound (an
+    /// Override, a DURATION), the earliest DTSTART any component names;
+    /// `None` when none is readable.
+    pub(crate) fn coarse_start(&self) -> Option<i64> {
+        let first = self.search_span().first;
+        if first != SearchSpan::UNBOUNDED.first {
+            return Some(first);
+        }
+        self.vevents()
+            .filter_map(|component| civil_of(component, "DTSTART"))
+            .map(|start| start.seconds().saturating_sub(SearchSpan::MARGIN))
+            .min()
     }
 
     /// How the Primary repeats: the structured rule when it is exactly one
@@ -3871,6 +3889,14 @@ impl EventResource {
             names_me |= people.attendees.iter().any(|one| one.is_me(me));
         }
         organized && has_attendees && names_me
+    }
+
+    /// Every organizer and attendee the components name, Overrides included.
+    pub(crate) fn all_people(&self) -> impl Iterator<Item = Party> {
+        self.vevents().flat_map(|component| {
+            let people = people_in(component);
+            people.organizer.into_iter().chain(people.attendees)
+        })
     }
 
     /// Every ORGANIZER the components name, in their order.
