@@ -1,15 +1,15 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-//! What the UI sees of Time tracking: Time entries, Absences and customer
-//! colors, and the read of a range of them.
+//! What the UI sees of Time tracking: Time entries, Absences, Nonbusiness
+//! days and customer colors, and the read of a range of them.
 
 use std::collections::HashMap;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use super::store::{StoredAbsence, StoredTimeCustomerColor, StoredTimeEntry};
+use super::store::{StoredAbsence, StoredNonbusinessDay, StoredTimeCustomerColor, StoredTimeEntry};
 use crate::{
     api::{ApiError, ErrorKind, range_window},
     store::Store,
@@ -154,6 +154,27 @@ pub(crate) fn absence_view(absence: StoredAbsence) -> AbsenceView {
     }
 }
 
+/// A Nonbusiness day in the lane (#600): informational only, it never
+/// blocks a booking.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NonbusinessDayView {
+    /// A plain calendar date.
+    pub date: String,
+    /// As Clockodo names it, verbatim.
+    pub name: String,
+    /// Clockodo doesn't say which half is off.
+    pub half_day: bool,
+}
+
+fn nonbusiness_day_view(day: StoredNonbusinessDay) -> NonbusinessDayView {
+    NonbusinessDayView {
+        date: day.date,
+        name: day.name,
+        half_day: day.half_day,
+    }
+}
+
 /// [`get_time_tracking_range`]'s answer.
 #[derive(specta::Type, Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -161,11 +182,14 @@ pub struct TimeTrackingRangeView {
     pub time_entries: Vec<TimeEntryView>,
     /// The connected login's Absences overlapping the range (#128).
     pub absences: Vec<AbsenceView>,
+    /// The connected login's Nonbusiness days in the range (#600), by
+    /// date, then name.
+    pub nonbusiness_days: Vec<NonbusinessDayView>,
 }
 
-/// The cached Time entries and Absences from `fromDate` to `toDate` in the
-/// Display zone. Entries are clipped to the range; Absences (#128) overlap
-/// it by plain calendar date.
+/// The cached Time entries, Absences and Nonbusiness days from `fromDate` to
+/// `toDate` in the Display zone. Entries are clipped to the range; Absences
+/// (#128) and Nonbusiness days (#600) match it by plain calendar date.
 pub fn get_time_tracking_range(
     store: &Store,
     query: &TimeTrackingRangeQuery,
@@ -177,6 +201,11 @@ pub fn get_time_tracking_range(
             .absences_overlapping(&query.from_date, &query.to_date)?
             .into_iter()
             .map(absence_view)
+            .collect(),
+        nonbusiness_days: store
+            .nonbusiness_days_between(&query.from_date, &query.to_date)?
+            .into_iter()
+            .map(nonbusiness_day_view)
             .collect(),
     })
 }

@@ -31,15 +31,30 @@ fn fake_clockodo_with_absences(
     replies: Vec<(&'static str, &'static str)>,
     absence_reply: (&'static str, &'static str),
 ) -> (Url, RawRequests) {
+    fake_clockodo_answering(replies, absence_reply, |_| {
+        ("200 OK", EMPTY_NONBUSINESS_DAYS)
+    })
+}
+
+/// As [`fake_clockodo_with_absences`], with the answer each nonbusiness-day
+/// read gets for its request line.
+fn fake_clockodo_answering(
+    replies: Vec<(&'static str, &'static str)>,
+    absence_reply: (&'static str, &'static str),
+    nonbusiness_reply: impl Fn(&str) -> (&'static str, &'static str) + Send + Sync + 'static,
+) -> (Url, RawRequests) {
     let replies = Mutex::new(replies.into_iter());
     let server = Http::serve_with(move |exchange| {
         let request = exchange.request().raw().to_owned();
-        // A refresh also reads the user's Absences (#128): answer those
+        // A refresh also reads the user's Absences (#128) and Nonbusiness
+        // days (#600): answer those
         // without spending a queued reply, so the Time-entry scripts stay
         // unchanged. Any other request with no reply left closes the
         // connection: the test fails fast instead of hanging.
         let (status, body) = if request.contains("/v4/absences") {
             absence_reply
+        } else if request.contains("/v2/usersNonbusinessDays") {
+            nonbusiness_reply(request.lines().next().unwrap_or_default())
         } else {
             replies.lock().unwrap().next()?
         };
@@ -245,6 +260,7 @@ const PAGE_2: &str = r#"{"paging":{"items_per_page":2,"current_page":2,"count_pa
  ]}"#;
 const EMPTY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":0},"entries":[]}"#;
 const EMPTY_ABSENCES: &str = r#"{"data":[]}"#;
+const EMPTY_NONBUSINESS_DAYS: &str = r#"{"paging":{"items_per_page":100,"current_page":1,"count_pages":1,"count_items":0},"data":[]}"#;
 const EMPTY_CUSTOMERS: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":0},"data":[]}"#;
 const COLORED_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
  "entries":[
@@ -692,6 +708,173 @@ fn a_refused_absence_read_marks_the_tracker_needing_login() {
     assert!(tracker.status(&store).unwrap().unwrap().needs_login);
 }
 
+/// A year's end read in two pages, with a co-worker's day Clockodo should
+/// not have sent.
+const DAYS_2026_PAGE_1: &str = r#"{"paging":{"items_per_page":100,"current_page":1,"count_pages":2,"count_items":3},
+ "data":[
+  {"users_id":42,"days":[
+   {"id":7,"nonbusiness_group_id":1,"type":1,"name":"New Year","half_day":false,"surcharge_special":false,"evaluated_date":"2026-01-01"}]},
+  {"users_id":43,"days":[
+   {"id":9,"nonbusiness_group_id":2,"type":1,"name":"Not mine","half_day":false,"surcharge_special":false,"evaluated_date":"2026-12-31"}]}
+ ]}"#;
+const DAYS_2026_PAGE_2: &str = r#"{"paging":{"items_per_page":100,"current_page":2,"count_pages":2,"count_items":3},
+ "data":[{"users_id":42,"days":[
+   {"id":8,"nonbusiness_group_id":1,"type":1,"name":"New Year's Eve","half_day":true,"surcharge_special":true,"evaluated_date":"2026-12-31"}]}
+ ]}"#;
+const DAYS_2027: &str = r#"{"paging":{"items_per_page":100,"current_page":1,"count_pages":1,"count_items":1},
+ "data":[{"users_id":42,"days":[
+   {"id":7,"nonbusiness_group_id":1,"type":1,"name":"New Year","half_day":false,"surcharge_special":false,"evaluated_date":"2027-01-01"}]}
+ ]}"#;
+
+fn nonbusiness_days(store: &Mutex<Store>, from: &str, to: &str) -> serde_json::Value {
+    let query = TimeTrackingRangeQuery {
+        from_date: from.into(),
+        to_date: to.into(),
+        display_zone: "UTC".into(),
+    };
+    let range = views::get_time_tracking_range(&lock(store), &query).unwrap();
+    serde_json::to_value(range.nonbusiness_days).unwrap()
+}
+
+#[test]
+fn a_refresh_reads_every_page_of_the_users_nonbusiness_days_for_each_year() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&asked);
+    let (base, _requests) = fake_clockodo_answering(
+        vec![
+            ("200 OK", ME),
+            ("200 OK", EMPTY),
+            ("200 OK", EMPTY_CUSTOMERS),
+        ],
+        ("200 OK", EMPTY_ABSENCES),
+        move |line| {
+            let line = line.replace("%5B", "[").replace("%5D", "]");
+            let answer = if line.contains("year=2027") {
+                DAYS_2027
+            } else if line.contains("&page=2") {
+                DAYS_2026_PAGE_2
+            } else {
+                DAYS_2026_PAGE_1
+            };
+            lock(&log).push(line);
+            ("200 OK", answer)
+        },
+    );
+    let (tracker, _keyring, _dir, store) = setup(base);
+    tracker
+        .connect(&store, "ada@example.org", "secret-key")
+        .unwrap();
+    let refreshed = tracker.refresh(
+        &store,
+        at("2026-12-28T00:00:00Z"),
+        at("2027-01-04T00:00:00Z"),
+    );
+    assert_eq!(refreshed.unwrap(), Refresh::Changed);
+
+    let asked = lock(&asked);
+    assert_eq!(asked.len(), 3, "two pages of 2026, one of 2027: {asked:?}");
+    for (line, year) in asked.iter().zip(["2026", "2026", "2027"]) {
+        assert!(
+            line.starts_with("GET /api/v2/usersNonbusinessDays?"),
+            "{line}"
+        );
+        for part in ["filter[users_id]=42", &format!("year={year}")] {
+            assert!(line.contains(part), "{part} in {line}");
+        }
+    }
+    // The recurring New Year keeps both of its dates.
+    assert_eq!(
+        nonbusiness_days(&store, "2026-01-01", "2027-01-01"),
+        serde_json::json!([
+            {"date": "2026-01-01", "name": "New Year", "halfDay": false},
+            {"date": "2026-12-31", "name": "New Year's Eve", "halfDay": true},
+            {"date": "2027-01-01", "name": "New Year", "halfDay": false},
+        ])
+    );
+    // Both ends of the asked range are included, and nothing outside it.
+    assert_eq!(
+        nonbusiness_days(&store, "2026-12-31", "2026-12-31"),
+        serde_json::json!([{"date": "2026-12-31", "name": "New Year's Eve", "halfDay": true}])
+    );
+    assert_eq!(
+        nonbusiness_days(&store, "2026-12-14", "2026-12-20"),
+        serde_json::json!([])
+    );
+
+    tracker.disconnect(&store).unwrap();
+    assert_eq!(
+        nonbusiness_days(&store, "2026-01-01", "2027-01-01"),
+        serde_json::json!([]),
+        "disconnecting forgets them"
+    );
+}
+
+#[test]
+fn a_failed_nonbusiness_read_keeps_the_last_days_and_the_refresh() {
+    let answers = Mutex::new(
+        vec![
+            ("200 OK", DAYS_2026_PAGE_2),
+            ("500 Internal Server Error", "{}"),
+            // Refused here alone, the key still works for the entries.
+            ("401 Unauthorized", "{}"),
+            ("200 OK", EMPTY_NONBUSINESS_DAYS),
+            ("200 OK", EMPTY_NONBUSINESS_DAYS),
+        ]
+        .into_iter(),
+    );
+    let (base, _requests) = fake_clockodo_answering(
+        vec![
+            ("200 OK", ME),
+            ("200 OK", EMPTY),
+            ("200 OK", EMPTY_CUSTOMERS),
+            ("200 OK", COLORED_ENTRY),
+            ("200 OK", EMPTY_CUSTOMERS),
+            ("200 OK", COLORED_ENTRY),
+            ("200 OK", EMPTY_CUSTOMERS),
+            ("200 OK", COLORED_ENTRY),
+            ("200 OK", EMPTY_CUSTOMERS),
+            ("200 OK", COLORED_ENTRY),
+            ("200 OK", EMPTY_CUSTOMERS),
+        ],
+        ("200 OK", EMPTY_ABSENCES),
+        move |_| lock(&answers).next().unwrap(),
+    );
+    let (tracker, _keyring, _dir, store) = setup(base);
+    tracker
+        .connect(&store, "ada@example.org", "secret-key")
+        .unwrap();
+    let (from, to) = (at("2026-12-14T00:00:00Z"), at("2026-12-16T00:00:00Z"));
+    let eve = serde_json::json!([
+        {"date": "2026-12-31", "name": "New Year's Eve", "halfDay": true}
+    ]);
+    let cached = || nonbusiness_days(&store, "2026-01-01", "2026-12-31");
+    // The days alone are a change worth announcing.
+    assert_eq!(tracker.refresh(&store, from, to).unwrap(), Refresh::Changed);
+    assert_eq!(cached(), eve);
+
+    let (refreshed, records) = logging::capture(|| tracker.refresh(&store, from, to));
+    assert_eq!(refreshed.unwrap(), Refresh::Changed);
+    assert_warned(&records, "nonbusiness_days");
+    let range = views::get_time_tracking_range(&lock(&store), &week("UTC")).unwrap();
+    assert_eq!(range.time_entries.len(), 1, "the entries are committed");
+    assert_eq!(cached(), eve);
+
+    assert_eq!(
+        tracker.refresh(&store, from, to).unwrap(),
+        Refresh::Unchanged
+    );
+    assert!(!tracker.status(&store).unwrap().unwrap().needs_login);
+    assert_eq!(cached(), eve);
+
+    // A successful answer replaces them.
+    assert_eq!(tracker.refresh(&store, from, to).unwrap(), Refresh::Changed);
+    assert_eq!(cached(), serde_json::json!([]));
+    assert_eq!(
+        tracker.refresh(&store, from, to).unwrap(),
+        Refresh::Unchanged
+    );
+}
+
 #[test]
 fn without_a_tracker_a_refresh_asks_nothing() {
     let (base, _requests) = fake_clockodo(vec![]);
@@ -1016,4 +1199,34 @@ fn an_in_flight_startup_refresh_cannot_write_after_a_reconnect() {
         None,
         "the old read's answer was discarded"
     );
+}
+
+#[test]
+fn another_login_starts_without_the_previous_ones_nonbusiness_days() {
+    const BOB: &str = r#"{"data":{"id":7,"name":"Bob","email":"bob@example.org"}}"#;
+    let (base, _requests) = fake_clockodo_answering(
+        vec![
+            ("200 OK", ME),
+            ("200 OK", EMPTY),
+            ("200 OK", EMPTY_CUSTOMERS),
+            ("200 OK", ME),
+            ("200 OK", BOB),
+        ],
+        ("200 OK", EMPTY_ABSENCES),
+        |_| ("200 OK", DAYS_2026_PAGE_2),
+    );
+    let (tracker, _keyring, _dir, store) = setup(base);
+    tracker.connect(&store, "ada@example.org", "key").unwrap();
+    let (from, to) = (at("2026-12-14T00:00:00Z"), at("2026-12-16T00:00:00Z"));
+    tracker.refresh(&store, from, to).unwrap();
+    let cached = || {
+        let days = nonbusiness_days(&store, "2026-01-01", "2026-12-31");
+        days.as_array().unwrap().len()
+    };
+    tracker
+        .connect(&store, "ada@example.org", "new-key")
+        .unwrap();
+    assert_eq!(cached(), 1, "the same Clockodo user keeps them");
+    tracker.connect(&store, "bob@example.org", "key").unwrap();
+    assert_eq!(cached(), 0, "Ada's days aren't Bob's");
 }

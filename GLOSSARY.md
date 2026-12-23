@@ -168,6 +168,10 @@ _Avoid_: Clock entry, tracked event, booking
 A period of time off requested for the connected login in the Time tracker (e.g. vacation or sick leave), whether approved or still pending approval; a declined or rejected request is not an Absence. An Absence can cover whole days, half of a single day, or — for overtime reduction — a number of hours. A day with an Absence has no **Coffee break**.
 _Avoid_: Holiday, day off
 
+**Nonbusiness day**:
+A date the Time tracker's own calendar marks as non-working for the connected login (e.g. a public holiday or company day off), with its name and whether it is a half day. It is informational only: never an **Absence**, never booked, never blocking a **Time entry**, and never counted as time off.
+_Avoid_: Holiday, day off, Absence
+
 **Customer**:
 One Clockodo customer, identified by its stable id, to which a **Time entry** belongs. New bookings use the active customers in the Time tracker's picker lists, scoped to what the connected login may book; a customer's service assignment narrows the **Services** a booking for it may use. Its color identifies its Time entries in the lane, including historical entries after it becomes inactive.
 _Avoid_: Client

@@ -34,6 +34,7 @@
     type OccurrenceDetail,
     type OccurrenceId,
     type InvitationChange,
+    type NonbusinessDayView,
     type OccurrenceView,
     type OpenedIcs,
     type ReminderView,
@@ -95,6 +96,7 @@
     type ResizeEdge,
   } from '../time-tracking/lane'
   import AbsenceDialog from '../time-tracking/AbsenceDialog.svelte'
+  import { nonbusinessMarks } from '../time-tracking/nonbusiness'
   import {
     absenceIsSick,
     absenceSpanText,
@@ -375,6 +377,8 @@
   let occurrences = $state<OccurrenceView[]>([])
   /** The signed-in login's Absences (#128), read with the lane. */
   let absences = $state<AbsenceView[]>([])
+  /** The signed-in login's Nonbusiness days (#600), read with the lane. */
+  let nonbusinessDays = $state<NonbusinessDayView[]>([])
   /** The lane's Time entries and the writes Clockodo is still processing
    * (#221), mirrored from the module that owns their settling. */
   const entryWrites = createEntryWrites({ bookTracking: commands.bookTracking })
@@ -606,6 +610,7 @@
     // Queued keyboard writes stay drawn until they land (#518).
     for (const [id, run] of entrySpanRuns) if (!run.lost) entryWrites.patch(id, run.span)
     absences = range.absences
+    nonbusinessDays = range.nonbusinessDays
   }
 
   /** Drops Occurrences whose Calendar is no longer listed: an authoritative
@@ -1043,16 +1048,23 @@
         }),
   )
   const cards = $derived(placeTimed([...shown, ...ghosts], visibleDays, zone))
-  // The lane: in the combined view only on days with Time entries, which
-  // squeeze their Events; in the Time entries view on every day (#134).
+  // The lane: in the combined view only on days with Time entries or a
+  // Nonbusiness day (#600), which squeeze their Events; in the Time entries
+  // view on every day (#134).
   const runs = $derived(
     tracker && view !== 'calendar' ? placeRuns(shownTimeEntries, visibleDays, zone) : [],
   )
-  const laneDays = $derived(
+  const nonbusiness = $derived(
+    tracker && view !== 'calendar' ? nonbusinessMarks(nonbusinessDays, visibleDays) : [],
+  )
+  /** Days whose header shows a tracked total: a Nonbusiness day alone adds
+   * none in the combined view. */
+  const totalDays = $derived(
     view === 'entries'
       ? new Set(visibleDays.map((_, day) => day))
       : new Set(runs.map((run) => run.day)),
   )
+  const laneDays = $derived(new Set([...totalDays, ...nonbusiness.map((mark) => mark.day)]))
   /** Days a non-working Absence blocks (#128): drawn over the lane with a
    * not-allowed cursor, so the refusal is visible before a press. */
   const blocked = $derived(
@@ -1060,7 +1072,7 @@
       ? blockedSpans(absences, visibleDays).filter((span) => laneDays.has(span.day))
       : [],
   )
-  const totals = $derived(laneDays.size ? dayTotals(shownTimeEntries, visibleDays, zone) : [])
+  const totals = $derived(totalDays.size ? dayTotals(shownTimeEntries, visibleDays, zone) : [])
   const eventColumn = (day: number) =>
     view === 'combined' && laneDays.has(day) ? squeezed(cols[day]) : cols[day]
   // The all-day row draws the core's Occurrences and a ghost preview alike
@@ -2506,14 +2518,53 @@
    * reopen the editor it just applied. */
   let suppressLaneClick = false
 
+  /** Where a press on a Nonbusiness day's label (#600) lands in the lane it
+   * covers, in hours: unsnapped, since it asks what is drawn there. Null
+   * for a press on anything else. */
+  function underLabel(event: MouseEvent): { column: number; hour: number } | null {
+    if (!grid || !(event.target as Element).closest('.nonbusiness-label')) return null
+    const across = acrossPct(event.clientX)
+    if (across === null) return null
+    const column = cols.findIndex(({ left, width }) => across >= left && across < left + width)
+    if (column < 0) return null
+    return { column, hour: (event.clientY - grid.getBoundingClientRect().top) / HOUR }
+  }
+
+  /** Whether a press landed on a refusing lane surface, or on a Nonbusiness
+   * day's label over one. */
+  function refusedBy(event: MouseEvent, surface: 'absence-block' | 'edit-lock'): boolean {
+    if ((event.target as Element).closest(`.${surface}`)) return true
+    const under = underLabel(event)
+    if (!under) return false
+    if (surface === 'edit-lock') return !!lockFor(visibleDays[under.column])
+    return blocked.some(
+      (span) => span.day === under.column && under.hour >= span.start && under.hour < span.end,
+    )
+  }
+
+  /** Whether a press landed on a Nonbusiness day's label where it covers a
+   * Time entry, as tall as it is drawn: neither the entry nor empty lane. */
+  function coversEntry(event: MouseEvent): boolean {
+    const under = underLabel(event)
+    return (
+      !!under &&
+      runs.some(
+        (run) =>
+          run.day === under.column &&
+          under.hour >= run.start &&
+          under.hour < Math.max(run.end, run.start + MIN_CARD_HOURS),
+      )
+    )
+  }
+
   function onGridDown(event: PointerEvent) {
-    if (event.button !== 0 || asking) return
+    if (event.button !== 0 || asking || coversEntry(event)) return
     // A blocked day refuses the gesture itself (#128): its not-allowed
     // overlay is the cursor, and no lane drag starts under it.
-    if ((event.target as Element).closest('.absence-block')) return
+    if (refusedBy(event, 'absence-block')) return
     // A day before the edit lock takes no new Time entry (#331): its lane
     // surface carries the not-allowed cursor too.
-    if ((event.target as Element).closest('.edit-lock')) return
+    if (refusedBy(event, 'edit-lock')) return
     const card = (event.target as Element).closest<HTMLElement>('[data-key]')
     // A lane entry's press owns the gesture before the card logic below
     // dismisses data-key elements that are not Occurrences (#126).
@@ -2989,8 +3040,8 @@
   }
 
   function onGridDouble(event: MouseEvent) {
-    if (view === 'entries') return
-    if ((event.target as Element).closest('.absence-block')) return
+    if (view === 'entries' || coversEntry(event)) return
+    if (refusedBy(event, 'absence-block')) return
     if ((event.target as Element).closest('[data-key]')) return
     const point = pointAt(event.clientX, event.clientY)
     if (!point) return
@@ -3791,6 +3842,7 @@
       // must not resurface the previous login's data.
       trackingLoader.reset()
       absences = []
+      nonbusinessDays = []
       tracking = null
       bookingAbsence = null
       absenceOpen = null
@@ -4102,7 +4154,7 @@
           <span class="dn">
             {date(column.day, { weekday: column.day === today ? 'long' : 'short' })}
           </span>
-          {#if laneDays.has(i)}
+          {#if totalDays.has(i)}
             <span class="tracked" title="Tracked {duration(totals[i])}">
               <span class="sronly">Tracked</span> <b>{duration(totals[i])}</b>
             </span>
@@ -4454,6 +4506,21 @@
             title={`Locked by the edit lock (${lock}): Time tracking is read-only before this day`}
             style="left:{box.left}%; width:{box.width}%"
           ></div>
+        {/each}
+        <!-- Nonbusiness days (#600): a tint under everything in the lane. Only
+             its label is above, so the name and its title stay readable over
+             refusing surfaces and Time entries scrolled beneath it. -->
+        {#each nonbusiness as mark (mark.day)}
+          {const box = $derived(laneBox(cols[mark.day], laneShare))}
+          <div
+            class={['nonbusiness', { stale: tracker?.needsLogin }]}
+            style="left:{box.left}%; width:{box.width}%"
+          >
+            <div class="nonbusiness-label" title="{mark.name}{mark.halfDay ? ', half day' : ''}">
+              <span class="name">{mark.name}</span>
+              {#if mark.halfDay}<span>half day</span>{/if}
+            </div>
+          </div>
         {/each}
         {#if lanePreview}
           {const box = $derived(laneBox(cols[lanePreview.column], laneShare))}
@@ -5690,6 +5757,42 @@
       color-mix(in srgb, var(--muted) 7%, transparent) 0 4px,
       transparent 4px 8px
     );
+  }
+  /* A Nonbusiness day (#600) informs and never refuses: a plain tint, not
+   * the hatching of the two surfaces above, and no cursor of its own. */
+  .nonbusiness {
+    position: absolute;
+    inset-block: 0;
+    pointer-events: none;
+    --tint: 11%;
+    background: color-mix(in srgb, var(--accent) var(--tint), transparent);
+  }
+  /* Only the tint dims: a faded label would fail AA (ADR 0014). */
+  .nonbusiness.stale {
+    --tint: 5%;
+  }
+  /* Stays at the top of the lane while the week scrolls. It takes the
+   * pointer for its title only: a press on it still books the lane. */
+  .nonbusiness-label {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: grid;
+    padding: 3px 5px;
+    background: color-mix(in srgb, var(--accent) var(--tint), var(--bg));
+    pointer-events: auto;
+    font-size: 11px;
+    line-height: 1.3;
+    color: var(--fg);
+  }
+  .nonbusiness-label span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .nonbusiness-label .name {
+    font-weight: 600;
   }
   .viewswitch {
     flex: none;

@@ -3,7 +3,7 @@
 
 import { expect, test } from 'vitest'
 import type { AbsenceView, TimeEntryView } from '../contract'
-import { absencesInWeek, entriesInWeek } from './range'
+import { absencesInWeek, entriesInWeek, nonbusinessDaysInWeek } from './range'
 
 test('a week keeps only the Time entries and Absences that overlap it', () => {
   const week = [
@@ -85,4 +85,17 @@ test('a week keeps only the Time entries and Absences that overlap it', () => {
       week,
     ).map((one) => one.id),
   ).toEqual([1, 2])
+})
+
+test('a week keeps only its own Nonbusiness days, both ends included', () => {
+  const week = [14, 15, 16, 17, 18, 19, 20].map((day) => `2026-12-${day}`)
+  const days = ['2026-12-13', '2026-12-14', '2026-12-20', '2026-12-21'].map((date) => ({
+    date,
+    name: date,
+    halfDay: false,
+  }))
+  expect(nonbusinessDaysInWeek(days, week).map((one) => one.date)).toEqual([
+    '2026-12-14',
+    '2026-12-20',
+  ])
 })

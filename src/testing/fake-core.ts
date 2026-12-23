@@ -12,6 +12,7 @@ import {
   type AbsenceView,
   type CalendarView,
   type CoreEventName,
+  type NonbusinessDayView,
   type OccurrenceDetail,
   type OccurrenceId,
   type OccurrenceView,
@@ -167,6 +168,11 @@ export function anAbsence(overrides: Partial<AbsenceView> = {}): AbsenceView {
   }
 }
 
+/** A Nonbusiness day in the lane. */
+export function aNonbusinessDay(overrides: Partial<NonbusinessDayView> = {}): NonbusinessDayView {
+  return { date: '2026-12-16', name: 'Founders Day', halfDay: false, ...overrides }
+}
+
 const pickers = () => ({ customers: [], projects: [], subprojects: [], services: [] })
 
 /** The common read commands, answered as an empty store would. Fresh
@@ -176,7 +182,7 @@ const defaults = (): FakeOverrides => ({
   list_calendars: [],
   get_calendar_range: { occurrences: [] },
   get_free_busy: { attendees: [], own: [], from: '', to: '', unavailable: null },
-  get_time_tracking_range: { timeEntries: [], absences: [] },
+  get_time_tracking_range: { timeEntries: [], absences: [], nonbusinessDays: [] },
   sync_activity: { ...idleSyncActivity, calendarIds: [] },
   get_autostart: false,
   get_reminder_sound: true,
@@ -217,8 +223,8 @@ export function rangeReads(
       return { occurrences }
     },
     get_time_tracking_range: async (args: Args) => {
-      const { timeEntries = [], absences = [] } = await answer(args)
-      return { timeEntries, absences }
+      const { timeEntries = [], absences = [], nonbusinessDays = [] } = await answer(args)
+      return { timeEntries, absences, nonbusinessDays }
     },
   }
 }
@@ -227,6 +233,7 @@ interface ServedRange {
   occurrences?: OccurrenceView[]
   timeEntries?: TimeEntryView[]
   absences?: AbsenceView[]
+  nonbusinessDays?: NonbusinessDayView[]
 }
 
 /**

@@ -181,7 +181,7 @@ function serve(served: Served) {
     ...(served.failTrackingRange && {
       get_time_tracking_range: () => {
         if (served.failTrackingRange!()) throw { kind: 'internal', message: 'range boom' }
-        return { timeEntries: live, absences: [] }
+        return { timeEntries: live, absences: [], nonbusinessDays: [] }
       },
     }),
     refresh_time_entries: () => (served.refreshGate ? served.refreshGate.then(() => null) : null),

@@ -30,7 +30,10 @@ use crate::{
     logging::{Category, Level, Operation, Record, Sanitized},
     mutex::lock,
     store::{Store, StoreError},
-    tracking::store::{StoredAbsence, StoredTimeCustomerColor, StoredTimeEntry, StoredTimeTracker},
+    tracking::store::{
+        StoredAbsence, StoredNonbusinessDay, StoredTimeCustomerColor, StoredTimeEntry,
+        StoredTimeTracker,
+    },
 };
 
 /// Clockodo's API root; versions sit below it (`v2/entries`, `v4/users/me`).
@@ -406,13 +409,25 @@ impl Api {
         filters: &[(&str, &str)],
         login: Login<'_>,
     ) -> Result<Vec<T>, TrackerError> {
+        self.pages(path, filters, 5000, login)
+    }
+
+    /// Every page of a list, `per_page` items at a time: endpoints differ in
+    /// the most they allow.
+    fn pages<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        filters: &[(&str, &str)],
+        per_page: u32,
+        login: Login<'_>,
+    ) -> Result<Vec<T>, TrackerError> {
         let mut found = Vec::new();
         for page in 1.. {
             let mut query: Vec<(&str, String)> = filters
                 .iter()
                 .map(|&(name, value)| (name, value.to_owned()))
                 .collect();
-            query.push(("items_per_page", "5000".into()));
+            query.push(("items_per_page", per_page.to_string()));
             query.push(("page", page.to_string()));
             let reply: ListReply<T> = self.get(path, &query, login)?;
             found.extend(reply.data);
@@ -585,6 +600,47 @@ impl Api {
         }
         found.sort_by(|a, b| a.since.cmp(&b.since).then(a.id.cmp(&b.id)));
         found.dedup_by(|a, b| a.id == b.id);
+        Ok(found)
+    }
+
+    /// The user's own Nonbusiness days in `years` (#600), every page of
+    /// each. Clockodo resolves a recurring day to its date in the year
+    /// asked for. Another user's days, or another year's, are dropped: the
+    /// cache is replaced for exactly these years.
+    fn nonbusiness_days(
+        &self,
+        login: Login<'_>,
+        user_id: i64,
+        years: &[i64],
+    ) -> Result<Vec<StoredNonbusinessDay>, TrackerError> {
+        let mut found = Vec::new();
+        for year in years {
+            let of_year = format!("{year:04}-");
+            let users: Vec<RawUsersNonbusinessDays> = self.pages(
+                "v2/usersNonbusinessDays",
+                &[
+                    ("filter[users_id]", &user_id.to_string()),
+                    ("year", &year.to_string()),
+                ],
+                100,
+                login,
+            )?;
+            found.extend(
+                users
+                    .into_iter()
+                    .filter(|user| user.users_id == user_id)
+                    .flat_map(|user| user.days)
+                    .filter(|day| day.evaluated_date.starts_with(&of_year))
+                    .map(|day| StoredNonbusinessDay {
+                        id: day.id,
+                        date: day.evaluated_date,
+                        name: day.name,
+                        half_day: day.half_day,
+                    }),
+            );
+        }
+        found.sort_by(|a, b| a.date.cmp(&b.date).then(a.id.cmp(&b.id)));
+        found.dedup_by(|a, b| a.date == b.date && a.id == b.id);
         Ok(found)
     }
 
@@ -941,8 +997,11 @@ pub fn absence_blocks_work(absence: &StoredAbsence) -> bool {
 /// window touches and the one before, since Clockodo filters by the year an
 /// Absence starts in and one from last year can run into this one (#268).
 pub fn absence_years(since: Timestamp, until: Timestamp) -> Vec<i64> {
-    let year = |at: Timestamp| -> i64 { at.strftime("%Y").to_string().parse().unwrap_or_default() };
-    (year(since).saturating_sub(1)..=year(until)).collect()
+    (utc_year(since).saturating_sub(1)..=utc_year(until)).collect()
+}
+
+fn utc_year(at: Timestamp) -> i64 {
+    at.strftime("%Y").to_string().parse().unwrap_or_default()
 }
 
 pub fn allows_sick_note(absence_type: i64) -> bool {
@@ -1042,6 +1101,22 @@ struct AbsenceReply {
 #[derive(Deserialize)]
 struct AbsencesReply {
     data: Vec<RawAbsence>,
+}
+
+/// One `UsersNonbusinessDayV2`: a user and the days that apply to them.
+#[derive(Deserialize)]
+struct RawUsersNonbusinessDays {
+    users_id: i64,
+    days: Vec<RawNonbusinessDay>,
+}
+
+/// One `NonbusinessDayV2`: only the fields the lane reads.
+#[derive(Deserialize)]
+struct RawNonbusinessDay {
+    id: i64,
+    name: String,
+    half_day: bool,
+    evaluated_date: String,
 }
 
 /// One `AbsenceV4`, day- or hour-based: only the fields the lane reads.
@@ -1418,6 +1493,26 @@ impl TimeTracker {
                 None
             }
         };
+        // Nonbusiness days are best-effort as well (#600): any failure keeps
+        // the last ones. A refused key is the entries read's to notice.
+        let nonbusiness_years: Vec<i64> = (utc_year(since)..=utc_year(until)).collect();
+        let nonbusiness_days =
+            match self
+                .api
+                .nonbusiness_days(login, tracker.user_id, &nonbusiness_years)
+            {
+                Ok(days) => Some(days),
+                Err(err) => {
+                    Record::new(
+                        Level::Warn,
+                        Category::Tracking,
+                        Operation::new("nonbusiness_days"),
+                    )
+                    .with_error(&err)
+                    .emit();
+                    None
+                }
+            };
         let mut store = lock(store);
         // Connected anew while Clockodo answered: that answer is someone
         // else's, or older than the new connection.
@@ -1428,8 +1523,10 @@ impl TimeTracker {
             since.as_second()..until.as_second(),
             &entries,
             customers.as_deref(),
-            &years,
-            absences.as_deref(),
+            absences.as_deref().map(|found| (&years[..], found)),
+            nonbusiness_days
+                .as_deref()
+                .map(|found| (&nonbusiness_years[..], found)),
         )?;
         // The Absence read was refused: the good Time-entry answer above is
         // kept, but the tracker needs login, as after a refused entry read.

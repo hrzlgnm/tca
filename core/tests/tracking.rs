@@ -97,6 +97,12 @@ fn fake_clockodo_gated(
             && let Some(body) = auto_absences
         {
             ("200 OK", body)
+        } else if request.starts_with("GET /api/v2/usersNonbusinessDays") {
+            // Best-effort beside every refresh (#600): never scripted here.
+            (
+                "200 OK",
+                r#"{"paging":{"current_page":1,"count_pages":1},"data":[]}"#,
+            )
         } else {
             let next = replies.lock().unwrap().next()?;
             let _ = sent.send(request);
