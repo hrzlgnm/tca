@@ -34,6 +34,7 @@ use crate::{
     dav::{self, DavError, Login},
     ical::{EventResource, is_task_only},
     intent::{Intent, SplitPhase},
+    logging::{self, Category, Field, Level, Operation, Record},
     mutex::lock,
     pending,
     store::{
@@ -322,6 +323,31 @@ impl Sync {
         force_reconcile: bool,
         observer: &dyn SyncActivityObserver,
     ) -> (Vec<SyncReport>, Option<SyncError>) {
+        logging::ensure_operation(|| {
+            let started = std::time::Instant::now();
+            let (reports, error) =
+                self.sync_account_inner(store, creds, now, force_reconcile, observer);
+            let mut record = Record::new(Level::Info, Category::Sync, Operation::SYNC_RUN)
+                .field(Field::Id("account", creds.account.raw()))
+                .field(Field::Count("calendars", reports.len() as u64))
+                .field(Field::Millis("duration", logging::millis(started)));
+            match &error {
+                Some(err) => record = record.with_error(err),
+                None => record = record.field(Field::Flag("ok", true)),
+            }
+            record.emit();
+            (reports, error)
+        })
+    }
+
+    fn sync_account_inner(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        now: Timestamp,
+        force_reconcile: bool,
+        observer: &dyn SyncActivityObserver,
+    ) -> (Vec<SyncReport>, Option<SyncError>) {
         let base = match checked_url(&creds.base_url) {
             Ok(base) => base,
             Err(err) => return (Vec::new(), Some(SyncError::Setup(err.to_string()))),
@@ -350,6 +376,7 @@ impl Sync {
             // Push first, then pull (issue #7): the pull's fresh copies are
             // what a replay that lost its race lands on, and a landed push
             // leaves nothing for the pull to fetch back.
+            let calendar_started = std::time::Instant::now();
             let report = {
                 // Start first: a panic in the callback must not drop a guard
                 // that would report an unmatched finish.
@@ -403,7 +430,17 @@ impl Sync {
                         // Disabled while it reverted: the rest is held.
                         lock_unless_dormant(store, calendar.id).map(drop)?;
                     } else {
+                        let push_started = std::time::Instant::now();
                         let pushed = self.push_calendar(store, creds, &calendar, now)?;
+                        Record::new(Level::Debug, Category::Sync, Operation::SYNC_PUSH)
+                            .field(Field::Id("calendar", calendar.id.raw()))
+                            .field(Field::Count("pushed", pushed.pushed.into()))
+                            .field(Field::Count("conflicts", pushed.conflicts.into()))
+                            .field(Field::Count("reverted", pushed.reverted.into()))
+                            .field(Field::Count("deferred", pushed.deferred.into()))
+                            .field(Field::Count("no_validator", pushed.no_validator.into()))
+                            .field(Field::Millis("duration", logging::millis(push_started)))
+                            .emit();
                         // Disabled while it pushed: the rest is held, and
                         // nothing more is asked of the server.
                         lock_unless_dormant(store, calendar.id).map(drop)?;
@@ -428,7 +465,16 @@ impl Sync {
                 })
             };
             match report {
-                Ok(report) => reports.push(report),
+                Ok(report) => {
+                    Record::new(Level::Debug, Category::Sync, Operation::SYNC_PULL)
+                        .field(Field::Id("calendar", report.calendar.raw()))
+                        .field(Field::Count("fetched", report.fetched.into()))
+                        .field(Field::Count("removed", report.removed.into()))
+                        .field(Field::Flag("reconciled", report.reconciled))
+                        .field(Field::Millis("duration", logging::millis(calendar_started)))
+                        .emit();
+                    reports.push(report)
+                }
                 Err(SyncError::NotFound) if !refresh_checked => {
                     refresh_checked = true;
                     // The collection disappeared after discovery. Re-list once;
@@ -515,7 +561,11 @@ impl Sync {
                 Err(err) => {
                     // One broken Calendar must not prevent later Calendars
                     // of this Account from pushing or pulling.
-                    eprintln!("tca: sync skipped Calendar {:?}: {err}", calendar.id);
+                    Record::new(Level::Warn, Category::Sync, Operation::SYNC_RUN)
+                        .with_error(&err)
+                        .field(Field::Id("calendar", calendar.id.raw()))
+                        .field(Field::Millis("duration", logging::millis(calendar_started)))
+                        .emit();
                     reports.push(SyncReport {
                         calendar: calendar.id,
                         failed: Some(err.to_string()),
@@ -676,6 +726,33 @@ impl Sync {
         creds: &Credentials,
         now: Timestamp,
     ) -> Result<PushReport, SyncError> {
+        logging::ensure_operation(|| {
+            let started = std::time::Instant::now();
+            let result = self.push_pending_inner(store, creds, now);
+            match &result {
+                Ok(report) => Record::new(Level::Debug, Category::Sync, Operation::SYNC_PUSH)
+                    .field(Field::Id("account", creds.account.raw()))
+                    .field(Field::Count("pushed", report.pushed.into()))
+                    .field(Field::Count("conflicts", report.conflicts.into()))
+                    .field(Field::Count("deferred", report.deferred.into()))
+                    .field(Field::Millis("duration", logging::millis(started)))
+                    .emit(),
+                Err(err) => Record::new(Level::Warn, Category::Sync, Operation::SYNC_PUSH)
+                    .with_error(err)
+                    .field(Field::Id("account", creds.account.raw()))
+                    .field(Field::Millis("duration", logging::millis(started)))
+                    .emit(),
+            }
+            result
+        })
+    }
+
+    fn push_pending_inner(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        now: Timestamp,
+    ) -> Result<PushReport, SyncError> {
         let calendars = lock(store).calendars(creds.account)?;
         let mut total = PushReport::default();
         let started = std::time::Instant::now();
@@ -735,8 +812,17 @@ impl Sync {
             // what the attempt settles at; this loop only counts and keeps
             // the per-resource ordering.
             let outcome = self.push(store, creds, calendar, change, now)?;
+            let change_fields = |kind: &'static str| {
+                Record::new(Level::Debug, Category::Sync, Operation::SYNC_PUSH)
+                    .field(Field::Id("change", change.id.raw()))
+                    .field(Field::Id("calendar", calendar.id.raw()))
+                    .field(Field::Kind(kind))
+            };
             match outcome.kind {
-                OutcomeKind::Pushed => report.pushed += 1,
+                OutcomeKind::Pushed => {
+                    report.pushed += 1;
+                    change_fields("pushed").emit();
+                }
                 OutcomeKind::Discarded => {}
                 // Removed or settled since the run read it, or sending
                 // elsewhere: nothing later on its resource may pass.
@@ -748,6 +834,7 @@ impl Sync {
                 }
                 OutcomeKind::Conflict(_) => {
                     report.conflicts += 1;
+                    change_fields("conflict").emit();
                     blocked.extend(hrefs);
                 }
                 // The Conflict could not be marked at its own revision:
@@ -756,6 +843,9 @@ impl Sync {
                 kind @ (OutcomeKind::RetryLater | OutcomeKind::NoValidator) => {
                     if matches!(kind, OutcomeKind::NoValidator) {
                         report.no_validator += 1;
+                        change_fields("no_validator").emit();
+                    } else {
+                        change_fields("retry_later").emit();
                     }
                     report.deferred += 1;
                     blocked.extend(hrefs);

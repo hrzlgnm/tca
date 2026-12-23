@@ -2275,3 +2275,30 @@ fn a_create_that_already_landed_settles_instead_of_reverting_when_the_calendar_t
             .is_some()
     );
 }
+
+#[test]
+fn a_sync_run_emits_one_record_per_phase_without_names() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "sync", "quiet");
+    let (result, records) =
+        tca_core::logging::capture(|| Sync::new().sync_account(&store, &creds(id), now(), false));
+    assert!(result.is_ok());
+    let lines = records
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(lines.contains("sync sync_run"), "{lines}");
+    assert!(lines.contains("sync sync_pull"), "{lines}");
+    assert!(lines.contains("fetched="), "{lines}");
+    assert!(lines.contains("duration="), "{lines}");
+    assert!(
+        lines.contains(&format!("calendar={}", scratch.cal.raw())),
+        "{lines}"
+    );
+    assert!(
+        !lines.contains("quiet"),
+        "a Calendar name is never logged: {lines}"
+    );
+}
