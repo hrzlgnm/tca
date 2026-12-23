@@ -2150,7 +2150,10 @@
      * ADR 0014 wants 3:1. Static category tags keep the decorative --line2. */
     border-color: var(--muted);
   }
-  .people .chip:hover,
+  /* Border only: the tint marks the row Enter takes, and hovering picks none. */
+  .people .chip:hover {
+    border-color: var(--accent);
+  }
   .suggestions .chip.active {
     border-color: var(--accent);
     background: color-mix(in srgb, var(--accent) 14%, transparent);
