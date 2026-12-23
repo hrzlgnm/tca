@@ -71,6 +71,7 @@ const BACKGROUND = [
   'sync_activity',
   'get_autostart',
   'get_category_colors',
+  'list_attendee_suggestions',
   'sync_outcomes',
   'take_opened_ics',
   'acknowledge_sync_outcome',
@@ -4692,13 +4693,13 @@ test('the organizer sees every answer and delivery, and can retry a failed one',
     ]),
   )
   expect(document.activeElement).toBe(
-    within(popover).getByRole('textbox', { name: 'Add attendee' }),
+    within(popover).getByRole('combobox', { name: 'Add attendee' }),
   )
 })
 
 test('the organizer adds and removes attendees by keyboard, keeping the others', async () => {
   const { sent, popover } = await openHosted()
-  const input = within(popover).getByRole('textbox', { name: 'Add attendee' })
+  const input = within(popover).getByRole('combobox', { name: 'Add attendee' })
   // Backspace on the empty field removes the last one.
   await fireEvent.keyDown(input, { key: 'Backspace' })
   await fireEvent.input(input, { target: { value: 'Cy Lee <cy@example.com>' } })
@@ -4728,7 +4729,7 @@ test('the organizer adds and removes attendees by keyboard, keeping the others',
 
 test('an added attendee is required until marked optional', async () => {
   const { sent, popover } = await openHosted()
-  const input = within(popover).getByRole('textbox', { name: 'Add attendee' })
+  const input = within(popover).getByRole('combobox', { name: 'Add attendee' })
   await fireEvent.input(input, { target: { value: 'cy@example.com' } })
   await fireEvent.keyDown(input, { key: 'Enter' })
   const required = within(popover).getByRole('button', { name: 'cy@example.com: required' })
@@ -4795,7 +4796,7 @@ test('a chair or informed attendee shows its role but cannot be switched', async
 
 test('an attendee added again with another name or role is a change', async () => {
   const { sent, popover } = await openHosted()
-  const input = within(popover).getByRole('textbox', { name: 'Add attendee' })
+  const input = within(popover).getByRole('combobox', { name: 'Add attendee' })
   await fireEvent.keyDown(input, { key: 'Backspace' })
   await fireEvent.input(input, { target: { value: 'Bob Ray <bob@example.com>' } })
   await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
@@ -5029,7 +5030,7 @@ test('Escape in the finder closes only the finder, not the popover', async () =>
 
 test('a comma in a name is part of it, one after an address ends it', async () => {
   const { popover } = await openHosted()
-  const input = within(popover).getByRole('textbox', { name: 'Add attendee' }) as HTMLInputElement
+  const input = within(popover).getByRole('combobox', { name: 'Add attendee' }) as HTMLInputElement
   const comma = async (value: string) => {
     await fireEvent.input(input, { target: { value } })
     return !(await fireEvent.keyDown(input, { key: ',' }))
@@ -5052,7 +5053,7 @@ test('adding the first attendee takes back a Calendar chosen before', async () =
   const picker = within(popover).getByRole('combobox', { name: 'Calendar' })
   await fireEvent.click(picker)
   await fireEvent.click(within(popover).getByRole('option', { name: 'Home' }))
-  const input = await within(popover).findByRole('textbox', { name: 'Add attendee' })
+  const input = await within(popover).findByRole('combobox', { name: 'Add attendee' })
   await fireEvent.input(input, { target: { value: 'cy@example.com' } })
   await fireEvent.keyDown(input, { key: 'Enter' })
   expect(picker.textContent).toContain('Work')
@@ -5067,14 +5068,14 @@ test('a removed attendee leaves the focus in the field', async () => {
     within(popover).getByRole('button', { name: 'Remove attendee ann@example.com' }),
   )
   expect(document.activeElement).toBe(
-    within(popover).getByRole('textbox', { name: 'Add attendee' }),
+    within(popover).getByRole('combobox', { name: 'Add attendee' }),
   )
   expect(within(popover).queryByText(/ann@example.com/)).toBeNull()
 })
 
 test('something that is no address keeps the popover open and says so', async () => {
   const { sent, popover } = await openHosted()
-  const input = within(popover).getByRole('textbox', { name: 'Add attendee' })
+  const input = within(popover).getByRole('combobox', { name: 'Add attendee' })
   await fireEvent.input(input, { target: { value: 'the whole team' } })
   await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
   expect(within(popover).getByRole('alert').textContent).toContain('is not an email address')
@@ -5120,14 +5121,27 @@ test('an Event with attendees offers no other Calendar', async () => {
 
 test('the palette opens an Event at its attendees', async () => {
   const hosted = standup()
-  serve([hosted], { get_occurrence: () => hostedDetail(hosted) })
+  serve([hosted], {
+    get_occurrence: () => hostedDetail(hosted),
+    list_attendee_suggestions: () => [
+      { email: 'ANN@example.com', name: 'Ann' },
+      { email: 'cy@example.com', name: 'Cy Fox' },
+    ],
+  })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   await fireEvent.click(await screen.findByRole('option', { name: /Attendees of “Standup”/ }))
-  const input = await screen.findByRole('textbox', { name: 'Add attendee' })
+  const input = await screen.findByRole('combobox', { name: 'Add attendee' })
   await waitFor(() => expect(document.activeElement).toBe(input))
+  // Its suggestions are there at once, without the people already invited.
+  const list = await screen.findByRole('listbox', { name: 'Attendee suggestions' })
+  expect(
+    within(list)
+      .getAllByRole('option')
+      .map((option) => option.textContent?.trim()),
+  ).toEqual(['Cy Fox <cy@example.com>'])
 })
 
 test('the palette finder says to add an attendee when there is none', async () => {
@@ -5156,7 +5170,7 @@ test('the palette falls back to the title where nobody can be invited', async ()
   await fireEvent.click(await screen.findByRole('option', { name: /Attendees of “Standup”/ }))
   const title = await screen.findByRole('textbox', { name: 'Title' })
   await waitFor(() => expect(document.activeElement).toBe(title))
-  expect(screen.queryByRole('textbox', { name: 'Add attendee' })).toBeNull()
+  expect(screen.queryByRole('combobox', { name: 'Add attendee' })).toBeNull()
 })
 
 test('a new Event invites the attendees typed for it', async () => {
@@ -5168,7 +5182,7 @@ test('a new Event invites the attendees typed for it', async () => {
   await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
     target: { value: 'Kick-off' },
   })
-  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Add attendee' }), {
+  await fireEvent.input(within(popover).getByRole('combobox', { name: 'Add attendee' }), {
     target: { value: 'ann@example.com' },
   })
   await fireEvent.click(within(popover).getByRole('button', { name: /^Create/ }))
@@ -5196,7 +5210,7 @@ test('an Invitation lists the attendees in order, with role, answer and delivery
     'bob@example.com no answer yet, not delivered',
   ])
   // Another organizer's list is not the user's to edit.
-  expect(within(popover).queryByRole('textbox', { name: 'Add attendee' })).toBeNull()
+  expect(within(popover).queryByRole('combobox', { name: 'Add attendee' })).toBeNull()
 })
 
 test.each([
@@ -5254,7 +5268,7 @@ test('a Calendar whose server cannot invite says so before anyone is added', asy
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Standup' })
-  const input = await within(popover).findByRole('textbox', { name: 'Add attendee' })
+  const input = await within(popover).findByRole('combobox', { name: 'Add attendee' })
   expect((input as HTMLInputElement).readOnly).toBe(true)
   expect(input.getAttribute('aria-disabled')).toBe('true')
   const why = document.getElementById(input.getAttribute('aria-describedby') ?? '')
@@ -5420,7 +5434,7 @@ test('Backspace still removes an attendee once the Calendar cannot invite', asyn
   const grid = sizeGrid()
   await drag(grid, point(3, 13), point(3, 14))
   const popover = await screen.findByRole('dialog')
-  const input = within(popover).getByRole('textbox', { name: 'Add attendee' })
+  const input = within(popover).getByRole('combobox', { name: 'Add attendee' })
   await fireEvent.input(input, { target: { value: 'cy@example.com' } })
   await fireEvent.keyDown(input, { key: 'Enter' })
   expect(
@@ -5449,7 +5463,7 @@ test('an address typed before picking a Calendar that cannot invite is refused a
   await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
     target: { value: 'Lunch' },
   })
-  const input = within(popover).getByRole('textbox', { name: 'Add attendee' }) as HTMLInputElement
+  const input = within(popover).getByRole('combobox', { name: 'Add attendee' }) as HTMLInputElement
   await fireEvent.input(input, { target: { value: 'cy@example.com' } })
   await fireEvent.click(within(popover).getByRole('combobox', { name: 'Calendar' }))
   await fireEvent.click(within(popover).getByRole('option', { name: 'Plain' }))
@@ -5480,4 +5494,150 @@ test('the place a Conflict is announced in is there before there is one', async 
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Standup' })
   expect(popover.querySelector('.conflict-note[role=status]')?.textContent?.trim()).toBe('')
+})
+
+const ANN = { email: 'ann@example.org', name: 'Ann Lee' }
+const BOB = { email: 'bob@example.org', name: null }
+const CY = { email: 'cy@work.example', name: 'Cy Fox' }
+
+/** A new Event's form, with `people` suggested per Calendar. */
+async function openSuggesting(people: (calendarId: number) => unknown) {
+  const asked: Args[] = []
+  const sent = serve([], {
+    list_attendee_suggestions: (args: Args) => {
+      asked.push(args)
+      return people(args.calendarId as number)
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog')
+  const input = within(popover).getByRole('combobox', { name: 'Add attendee' }) as HTMLInputElement
+  const offered = () =>
+    within(popover)
+      .queryAllByRole('option')
+      .map((option) => option.textContent?.trim())
+  const chips = () =>
+    within(popover)
+      .queryAllByRole('button', { name: /^Remove attendee/ })
+      .map((button) => button.getAttribute('aria-label')!.replace('Remove attendee ', ''))
+  return { asked, sent, popover, input, offered, chips }
+}
+
+test('the attendee field suggests people of the Calendar, by name or address', async () => {
+  const { asked, popover, input, offered } = await openSuggesting(() => [ANN, BOB, CY])
+  // Nothing is read before the field is used.
+  expect(asked).toEqual([])
+  input.focus()
+  const list = await within(popover).findByRole('listbox', { name: 'Attendee suggestions' })
+  expect(asked).toEqual([{ calendarId: 1, now: expect.stringMatching(/^\d{4}-\d\d-\d\dT.*Z$/) }])
+  expect(input.getAttribute('aria-expanded')).toBe('true')
+  expect(input.getAttribute('aria-controls')).toBe(list.id)
+  expect(offered()).toEqual([
+    'Ann Lee <ann@example.org>',
+    'bob@example.org',
+    'Cy Fox <cy@work.example>',
+  ])
+  await fireEvent.input(input, { target: { value: 'fOX' } })
+  expect(offered()).toEqual(['Cy Fox <cy@work.example>'])
+  await fireEvent.input(input, { target: { value: 'EXAMPLE.org' } })
+  expect(offered()).toEqual(['Ann Lee <ann@example.org>', 'bob@example.org'])
+})
+
+test('a suggested attendee is taken by keyboard or click, and offered again once removed', async () => {
+  const { sent, popover, input, offered, chips } = await openSuggesting(() => [ANN, BOB, CY])
+  input.focus()
+  await within(popover).findByRole('listbox', { name: 'Attendee suggestions' })
+  await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  const first = within(popover).getByRole('option', { name: /Ann Lee/ })
+  expect(first.getAttribute('aria-selected')).toBe('true')
+  expect(input.getAttribute('aria-activedescendant')).toBe(first.id)
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  expect(chips()).toEqual(['ann@example.org'])
+  expect(input.value).toBe('')
+  expect(document.activeElement).toBe(input)
+
+  await fireEvent.input(input, { target: { value: 'cy' } })
+  await fireEvent.click(within(popover).getByRole('option', { name: /Cy Fox/ }))
+  expect(chips()).toEqual(['ann@example.org', 'cy@work.example'])
+  expect(input.value).toBe('')
+  expect(offered()).toEqual(['bob@example.org'])
+
+  await fireEvent.click(within(popover).getByRole('button', { name: /Remove attendee ann/ }))
+  expect(offered()).toEqual(['Ann Lee <ann@example.org>', 'bob@example.org'])
+
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Lunch' },
+  })
+  await fireEvent.click(within(popover).getByRole('button', { name: /^(Save|Create)/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(JSON.stringify(sent[0][1])).toContain(
+    JSON.stringify({ address: 'cy@work.example', name: 'Cy Fox', role: 'required' }),
+  )
+})
+
+test('Enter adds the typed address while no suggestion is highlighted', async () => {
+  const { popover, input, chips } = await openSuggesting(() => [ANN])
+  input.focus()
+  await within(popover).findByRole('listbox', { name: 'Attendee suggestions' })
+  await fireEvent.input(input, { target: { value: 'ann@example.or' } })
+  // A pointer resting on the list highlights nothing.
+  await fireEvent.mouseEnter(within(popover).getByRole('option', { name: /Ann Lee/ }))
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  expect(chips()).toEqual(['ann@example.or'])
+})
+
+test.each([
+  ['nobody', () => []],
+  ['a failed read', () => Promise.reject(new Error('no'))],
+])('with %s to suggest no list is drawn and typing still adds', async (_, answer) => {
+  const { asked, popover, input, chips } = await openSuggesting(answer)
+  input.focus()
+  await waitFor(() => expect(asked).toHaveLength(1))
+  await fireEvent.input(input, { target: { value: 'new@example.org' } })
+  expect(within(popover).queryByRole('listbox')).toBeNull()
+  expect(input.getAttribute('aria-expanded')).toBe('false')
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  expect(chips()).toEqual(['new@example.org'])
+})
+
+test('another Calendar asks for its own people and drops a late answer', async () => {
+  let answerWork!: (people: unknown) => void
+  const work = new Promise((resolve) => (answerWork = resolve))
+  const { asked, popover, input, offered } = await openSuggesting((id) => (id === 1 ? work : [BOB]))
+  input.focus()
+  await waitFor(() => expect(asked).toHaveLength(1))
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Calendar' }))
+  await fireEvent.click(within(popover).getByRole('option', { name: 'Home' }))
+  await waitFor(() => expect(asked.map((one) => one.calendarId)).toEqual([1, 2]))
+  input.focus()
+  await waitFor(() => expect(offered()).toEqual(['bob@example.org']))
+  answerWork([ANN])
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(offered()).toEqual(['bob@example.org'])
+})
+
+test('another Calendar starts with no attendee highlighted', async () => {
+  const { popover, input, offered } = await openSuggesting((id) => (id === 1 ? [ANN] : [BOB, ANN]))
+  input.focus()
+  await waitFor(() => expect(offered()).toHaveLength(1))
+  await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  expect(input.getAttribute('aria-activedescendant')).toBeTruthy()
+  // The field keeps the focus, as when a sync takes the Calendar away.
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Calendar' }))
+  await fireEvent.click(within(popover).getByRole('option', { name: 'Home' }))
+  await waitFor(() => expect(offered()).toHaveLength(2))
+  expect(input.getAttribute('aria-activedescendant')).toBeNull()
+})
+
+test('Escape closes the attendee suggestions, then the popover', async () => {
+  const { popover, input } = await openSuggesting(() => [ANN])
+  input.focus()
+  await within(popover).findByRole('listbox', { name: 'Attendee suggestions' })
+  await fireEvent.keyDown(input, { key: 'Escape' })
+  expect(within(popover).queryByRole('listbox')).toBeNull()
+  expect(screen.getByRole('dialog')).toBe(popover)
+  await fireEvent.keyDown(input, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })

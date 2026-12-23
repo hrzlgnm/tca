@@ -61,6 +61,10 @@ export function parseAttendee(text: string): AttendeeInput | null {
   return { address, name: name || null, role: 'required' }
 }
 
+/** Someone by name and address, or by the address alone. */
+export const personLabel = (name: string | null | undefined, address: string) =>
+  name ? `${name} <${address}>` : address
+
 /** The Event's attendees as an edit starts from them. */
 export const inputsOf = (attendees: AttendeeView[]): AttendeeInput[] =>
   attendees.map(({ email, name, role }) => ({ address: email, name, role }))

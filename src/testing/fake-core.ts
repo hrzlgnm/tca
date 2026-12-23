@@ -182,6 +182,7 @@ const defaults = (): FakeOverrides => ({
   get_reminder_sound: true,
   get_category_colors: [],
   list_known_categories: [],
+  list_attendee_suggestions: [],
   sync_outcomes: [],
   take_opened_ics: [],
   acknowledge_sync_outcome: null,

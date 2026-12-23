@@ -7,9 +7,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use jiff::Timestamp;
+
 use crate::{
     contract::{ApiError, ErrorKind, Partstat},
     ical::{AttendeeChange, AttendeeRole, Party, People, bare_address},
+    store::{CalendarId, LearnedContact, Store},
     views,
 };
 
@@ -168,6 +171,28 @@ pub(crate) fn edits(
     Ok((organizer, changes))
 }
 
+/// Remembers whom a saved edit added, so attendee suggestions offer them
+/// first. Called once the edit is queued: failing here must not make the
+/// saved edit look refused, so it only costs the suggestion.
+pub(crate) fn remember_invited(store: &Store, calendar: CalendarId, changes: &[AttendeeChange]) {
+    let added: Vec<_> = changes
+        .iter()
+        .filter_map(|change| match change {
+            AttendeeChange::Add { address, name, .. } => Some(LearnedContact {
+                address: address.clone(),
+                name: name.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    if added.is_empty() {
+        return;
+    }
+    if let Err(err) = store.record_invited(calendar, &added, Timestamp::now()) {
+        eprintln!("tca: invited people not remembered for suggestions: {err}");
+    }
+}
+
 /// The list with bare addresses, blank names dropped, and each address once.
 fn tidied(list: &[AttendeeInput]) -> Vec<AttendeeInput> {
     let mut found: Vec<AttendeeInput> = vec![];
@@ -185,16 +210,18 @@ fn tidied(list: &[AttendeeInput]) -> Vec<AttendeeInput> {
     found
 }
 
+/// Whether the bare `address` is one a user may invite.
+pub(crate) fn is_email_address(address: &str) -> bool {
+    address
+        .split_once('@')
+        .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty() && !host.contains('@'))
+        && !address.contains(|c: char| c.is_whitespace() || c.is_control() || "<>\",;".contains(c))
+}
+
 /// Refuses someone who can't be invited. Only for those the user adds: a
 /// room another client wrote by its URN may stay.
 fn check(one: &AttendeeInput) -> Result<(), ApiError> {
-    let plausible =
-        one.address.split_once('@').is_some_and(|(user, host)| {
-            !user.is_empty() && !host.is_empty() && !host.contains('@')
-        }) && !one
-            .address
-            .contains(|c: char| c.is_whitespace() || c.is_control() || "<>\",;".contains(c));
-    if !plausible {
+    if !is_email_address(&one.address) {
         return Err(ApiError::validation(format!(
             "{:?} is not an email address",
             one.address

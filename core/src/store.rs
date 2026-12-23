@@ -21,7 +21,11 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use crate::{
     account::account_addresses,
-    ical::{CalendarReminder, ClockedReminder, EventResource, Occurrence, ParseError, When},
+    attendees::is_email_address,
+    ical::{
+        CalendarReminder, ClockedReminder, EventResource, Occurrence, ParseError, When,
+        bare_address, wall_seconds,
+    },
     intent::Intent,
 };
 
@@ -546,6 +550,24 @@ ALTER TABLE accounts ADD COLUMN outbox_url TEXT;
 -- with no outbox costs one extra probe.
 UPDATE accounts SET scheduling_probed = 0 WHERE outbox_url IS NULL;
 "#,
+    r#"
+-- The people a Calendar's Events name (#594), learned as each Event resource
+-- is stored, to suggest as attendees. Local only, and cumulative: removing an
+-- Event forgets nobody, removing the Calendar forgets everybody. One row per
+-- person and time, in Unix seconds: an Event's first start, so that a read
+-- can leave out what Events still to come say, or the moment the user invited
+-- them. name is the one given then.
+-- contacts_filled = 0 means the resources stored before this table existed
+-- are still to be read.
+CREATE TABLE learned_contacts (
+    calendar_id INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE,
+    address     TEXT NOT NULL COLLATE NOCASE,
+    at          INTEGER NOT NULL,
+    name        TEXT,
+    PRIMARY KEY (calendar_id, address, at)
+) STRICT, WITHOUT ROWID;
+ALTER TABLE calendars ADD COLUMN contacts_filled INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -943,7 +965,7 @@ impl FetchedCopy {
                  last_seen_raw = excluded.last_seen_raw",
             params![calendar.0, href, self.uid, etag, raw, self.last_seen],
         )?;
-        Ok(())
+        learn_contacts(conn, calendar, raw)
     }
 }
 
@@ -1436,6 +1458,86 @@ impl Store {
         }
         found.sort_by_key(|category| category.to_lowercase());
         Ok(found)
+    }
+
+    /// The people met at `calendar`'s Events started by `now` or invited by
+    /// then, the most recent first and never the user. Empty for an unknown
+    /// Calendar.
+    pub fn attendee_suggestions(
+        &self,
+        calendar: CalendarId,
+        now: Timestamp,
+    ) -> Result<Vec<LearnedContact>, StoreError> {
+        self.fill_contacts(calendar)?;
+        let me = self.user_addresses(calendar)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT address, latest_name FROM (
+                 SELECT address, max(at) AS last_at,
+                        (SELECT name FROM learned_contacts AS named
+                          WHERE named.calendar_id = met.calendar_id
+                            AND named.address = met.address
+                            AND named.at <= ?2 AND named.name IS NOT NULL
+                          ORDER BY named.at DESC LIMIT 1) AS latest_name
+                   FROM learned_contacts AS met
+                  WHERE calendar_id = ?1 AND at <= ?2
+                  GROUP BY address)
+              ORDER BY last_at DESC, ifnull(latest_name, address) COLLATE NOCASE, address",
+        )?;
+        let rows = stmt.query_map(params![calendar.0, now.as_second()], |row| {
+            Ok(LearnedContact {
+                address: row.get(0)?,
+                name: row.get(1)?,
+            })
+        })?;
+        let mut found = rows.collect::<Result<Vec<_>, _>>()?;
+        found.retain(|LearnedContact { address, .. }| {
+            !me.iter()
+                .any(|mine| bare_address(mine.trim()).eq_ignore_ascii_case(address))
+        });
+        Ok(found)
+    }
+
+    /// Learns, once per Calendar, from the resources stored before contacts
+    /// were learned on storing.
+    fn fill_contacts(&self, calendar: CalendarId) -> Result<(), StoreError> {
+        let filled: Option<bool> = self
+            .conn
+            .query_row(
+                "SELECT contacts_filled FROM calendars WHERE id = ?1",
+                [calendar.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if filled != Some(false) {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare("SELECT raw FROM resources WHERE calendar_id = ?1")?;
+            let mut rows = stmt.query([calendar.0])?;
+            while let Some(row) = rows.next()? {
+                learn_contacts(&tx, calendar, row.get_ref(0)?.as_blob()?)?;
+            }
+        }
+        tx.execute(
+            "UPDATE calendars SET contacts_filled = 1 WHERE id = ?1",
+            [calendar.0],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Remembers that the user invited `people` in `calendar` at `now`.
+    pub fn record_invited(
+        &self,
+        calendar: CalendarId,
+        people: &[LearnedContact],
+        now: Timestamp,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        insert_contacts(&tx, calendar, now.as_second(), people)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Hides a Calendar from the week view, or shows it again.
@@ -2441,7 +2543,9 @@ impl Store {
         raw: &[u8],
     ) -> Result<(), StoreError> {
         let copy = self.read_fetched(calendar, href, raw)?;
-        copy.upsert(&self.conn, calendar, href, etag, raw)?;
+        let tx = self.conn.unchecked_transaction()?;
+        copy.upsert(&tx, calendar, href, etag, raw)?;
+        tx.commit()?;
         self.arrived.borrow_mut().extend(copy.arrived);
         Ok(())
     }
@@ -2759,6 +2863,7 @@ impl Store {
         raw: &[u8],
     ) -> Result<(), StoreError> {
         let uid = EventResource::parse(raw)?.uid().to_owned();
+        let tx = self.conn.unchecked_transaction()?;
         // A row the server has confirmed is canonical (ADR 0006): a local
         // compose may only rewrite a row that is still purely local —
         // a Split tail being recomposed onto fresher bytes — never a
@@ -2770,7 +2875,7 @@ impl Store {
                 )));
             }
             Some(false) => {
-                self.conn.execute(
+                tx.execute(
                     "UPDATE resources SET uid = ?3, raw = ?4, deleted_at = NULL,
                          version = version + 1
                       WHERE calendar_id = ?1 AND href = ?2",
@@ -2778,13 +2883,15 @@ impl Store {
                 )?;
             }
             None => {
-                self.conn.execute(
+                tx.execute(
                     "INSERT INTO resources (calendar_id, href, uid, etag, raw, origin)
                      VALUES (?1, ?2, ?3, NULL, ?4, 'local')",
                     params![calendar.0, href, uid, raw],
                 )?;
             }
         }
+        learn_contacts(&tx, calendar, raw)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -3841,6 +3948,7 @@ impl Store {
                      version = resources.version + 1",
                 params![calendar.0, tail_href, uid, tail_raw],
             )?;
+            learn_contacts(&tx, calendar, tail_raw)?;
         }
         // A Delete already queued on this tail keeps it hidden: the
         // recompose must not resurrect it in the occurrence view.
@@ -4101,6 +4209,81 @@ pub type Cancellation<'a> = (&'a [String], &'a [(String, i64, serde_json::Value)
 /// The owned form, while a queue is still computing it.
 pub type OwnedCancellation = (Vec<String>, Vec<(String, i64, serde_json::Value)>);
 
+/// Someone an Event names, as attendee suggestions know them.
+pub struct LearnedContact {
+    pub address: String,
+    pub name: Option<String>,
+}
+
+/// Learns the people an Event resource names as its Calendar's contacts;
+/// called wherever a resource is stored, in the same transaction. One no
+/// parser reads, or without an Occurrence, teaches nothing.
+fn learn_contacts(conn: &Connection, calendar: CalendarId, raw: &[u8]) -> Result<(), StoreError> {
+    let Ok(event) = EventResource::parse(raw) else {
+        return Ok(());
+    };
+    // One Event may name a person twice (an Override, the organizer as an
+    // attendee): the first name it gives counts.
+    let mut found: Vec<LearnedContact> = vec![];
+    for person in event.all_people() {
+        let address = person.email().trim().to_owned();
+        if !is_email_address(&address) {
+            continue;
+        }
+        let name = person
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && !name.contains(char::is_control))
+            .map(str::to_owned);
+        match found
+            .iter_mut()
+            .find(|seen| seen.address.eq_ignore_ascii_case(&address))
+        {
+            Some(seen) => seen.name = seen.name.take().or(name),
+            None => found.push(LearnedContact { address, name }),
+        }
+    }
+    // Expanding is the costly part, and most Events name nobody.
+    if found.is_empty() {
+        return Ok(());
+    }
+    // A Floating or All-day start is told on UTC: a row can't follow the
+    // Display zone, and hours don't matter to a suggestion.
+    let start = match event.first_occurrence(&TimeZone::UTC) {
+        Some(When::Timed { start, .. }) => Some(start.as_second()),
+        Some(When::AllDay { start, .. }) => wall_seconds(start.at(0, 0, 0, 0)),
+        None => None,
+    };
+    let Some(start) = start else {
+        return Ok(());
+    };
+    insert_contacts(conn, calendar, start, &found)
+}
+
+/// Notes that `calendar` met or invited `people` at `at`.
+fn insert_contacts(
+    conn: &Connection,
+    calendar: CalendarId,
+    at: i64,
+    people: &[LearnedContact],
+) -> Result<(), StoreError> {
+    let mut stmt = conn.prepare_cached(
+        // Every row of a person keeps the first spelling of the address.
+        "INSERT INTO learned_contacts (calendar_id, address, at, name)
+         VALUES (?1,
+                 ifnull((SELECT address FROM learned_contacts
+                          WHERE calendar_id = ?1 AND address = ?2 LIMIT 1), ?2),
+                 ?3, ?4)
+         ON CONFLICT (calendar_id, address, at) DO UPDATE
+         SET name = ifnull(excluded.name, name)",
+    )?;
+    for LearnedContact { address, name } in people {
+        stmt.execute(params![calendar.0, address, at, name])?;
+    }
+    Ok(())
+}
+
 /// Inserts (or refreshes) a locally composed row, refusing a href the
 /// server already owns. Runs inside the caller's transaction.
 fn insert_local_row_tx(
@@ -4131,7 +4314,7 @@ fn insert_local_row_tx(
              version = resources.version + 1",
         params![calendar.0, href, uid, raw],
     )?;
-    Ok(())
+    learn_contacts(tx, calendar, raw)
 }
 
 /// Inserts one Pending change row inside the caller's transaction.
@@ -4408,7 +4591,7 @@ fn write_feed_snapshot(
 ) -> Result<(u32, u32), StoreError> {
     let mut changed = 0;
     for (href, uid, raw) in rows.resources {
-        changed += tx.execute(
+        let stored = tx.execute(
             "INSERT INTO resources (calendar_id, href, uid, etag, raw, origin)
              VALUES (?1, ?2, ?3, NULL, ?4, 'server')
              ON CONFLICT (calendar_id, href) DO UPDATE
@@ -4416,7 +4599,11 @@ fn write_feed_snapshot(
                  version = resources.version + 1
              WHERE resources.raw IS NOT excluded.raw OR resources.deleted_at IS NOT NULL",
             params![calendar.0, href, uid, raw],
-        )? as u32;
+        )?;
+        if stored > 0 {
+            learn_contacts(tx, calendar, raw)?;
+        }
+        changed += stored as u32;
     }
     let mut removed = 0;
     if rows.complete {
@@ -4806,7 +4993,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tca.db");
         {
-            let before = MIGRATIONS.len() - 1;
+            let before = MIGRATIONS
+                .iter()
+                .position(|sql| sql.contains("scheduling_probed = 0 WHERE outbox_url IS NULL"))
+                .unwrap();
             let store = Store::open_with(&path, &MIGRATIONS[..before]).unwrap();
             let account = add_account_at(&store, "me@example.org");
             // Probed while no outbox was kept, on a server that schedules
@@ -5114,6 +5304,85 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn contacts_are_filled_once_from_resources_stored_before_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        // A store from before contacts were learned.
+        let store = Store::open_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+        let event = |uid: &str, who: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART:20260301T100000Z\r\nATTENDEE:mailto:{who}@example.org\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let insert = |store: &Store, uid: &str, raw: &[u8]| {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO resources (calendar_id, href, uid, raw) VALUES (?1, ?2, ?2, ?3)",
+                    params![cal.0, uid, raw],
+                )
+                .unwrap();
+        };
+        insert(&store, "old", event("old", "ann").as_bytes());
+        insert(&store, "broken", b"\0");
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        let now = "2026-12-14T12:00:00Z".parse().unwrap();
+        let people = |store: &Store| -> Vec<String> {
+            let found = store.attendee_suggestions(cal, now).unwrap();
+            found.into_iter().map(|person| person.address).collect()
+        };
+        assert_eq!(people(&store), ["ann@example.org"]);
+        // Behind the store's back, so only another fill could find it.
+        insert(&store, "unseen", event("unseen", "bob").as_bytes());
+        assert_eq!(people(&store), ["ann@example.org"]);
+        // An Event stored the usual way is learned without one, and removing
+        // the Event forgets nobody.
+        store
+            .record_server_copy(cal, "/cal/new.ics", None, event("new", "cat").as_bytes())
+            .unwrap();
+        store.conn.execute("DELETE FROM resources", []).unwrap();
+        assert_eq!(people(&store), ["ann@example.org", "cat@example.org"]);
+    }
+
+    #[test]
+    fn removing_a_calendar_removes_only_its_contacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let mut cals = vec![];
+        for who in ["ann", "bob"] {
+            let account = add_account_at(&store, &format!("{who}-owner@example.org"));
+            let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:{who}\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART:20260301T100000Z\r\nATTENDEE:mailto:{who}@example.org\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            store
+                .record_server_copy(cal, "/cal/a.ics", None, raw.as_bytes())
+                .unwrap();
+            cals.push((account, cal));
+        }
+        store.remove_account(cals[0].0).unwrap();
+        let left: Vec<(i64, String)> = store
+            .conn
+            .prepare("SELECT calendar_id, address FROM learned_contacts")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(left, [(cals[1].1.0, "bob@example.org".to_owned())]);
     }
 
     #[test]
