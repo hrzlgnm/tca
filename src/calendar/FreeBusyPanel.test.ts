@@ -136,6 +136,46 @@ test('an off-grid kept start still searches the nearest grid time', async () => 
   expect(screen.getByRole('button', { name: /^Use 10:00/ })).toBeTruthy()
 })
 
+test('previous free never steps before the loaded week in an eastern zone', async () => {
+  core = fakeCore({
+    get_free_busy: () =>
+      view({
+        attendees: [
+          {
+            address: 'ann@example.com',
+            name: 'Ann',
+            // 00:00-00:45 wall in Tokyo, so the search walks back to the
+            // range start and no further.
+            busy: [
+              {
+                start: '2026-10-25T00:00',
+                end: '2026-10-25T00:45',
+                startUtc: '2026-10-24T15:00:00Z',
+                endUtc: '2026-10-24T15:45:00Z',
+              },
+            ],
+            unknown: null,
+            required: true,
+          },
+        ],
+      }),
+  })
+  render(FreeBusyPanel, {
+    attendees: [{ address: 'ann@example.com', name: 'Ann', role: 'required' }],
+    calendarId: 1,
+    start: '2026-10-25T00:45',
+    end: '2026-10-25T01:45',
+    zone: 'Asia/Tokyo',
+    onclose: () => {},
+    ontake: () => {},
+  })
+  await screen.findByRole('group', { name: /^Ann/ })
+  await fireEvent.click(screen.getByRole('button', { name: 'Previous free' }))
+  // The loaded week starts at 00:00 wall; nothing before it is searched and
+  // announced as free.
+  expect(screen.getByRole('status').textContent).toContain('No free time before this')
+})
+
 test('a busy block over a fall-back keeps its written wall extent', async () => {
   await finder(
     view({

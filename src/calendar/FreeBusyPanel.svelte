@@ -243,7 +243,7 @@
     // from an off-grid kept time: 10:07 looks at 10:15 next, 10:00 back.
     const edge =
       direction > 0 ? Math.floor(slot / step) * step + step : Math.ceil(slot / step) * step - step
-    for (let at = edge; at >= rangeStart && at <= last; at += direction * step) {
+    for (let at = edge; at >= wallStart && at <= last; at += direction * step) {
       // A spring-forward gap skips an hour: the form refuses times that
       // never happen, so never suggest one.
       if (
@@ -343,7 +343,7 @@
       <button
         type="button"
         class="pill"
-        disabled={slot + duration >= rangeEnd}
+        disabled={slot + duration >= wallEnd}
         onclick={() => resize(15)}
       >
         Longer

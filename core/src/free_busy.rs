@@ -519,14 +519,21 @@ fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
                 })
                 .map(str::to_owned);
             let status = child("request-status")
+                .map(str::trim)
                 .unwrap_or_default()
-                .trim()
                 .to_owned();
             let data = child("calendar-data");
-            if !status.is_empty() && !status.starts_with('2') {
+            // Only a successful status vouches for the data; a missing one is
+            // no success either.
+            if !status.starts_with('2') {
+                let reason = if status.is_empty() {
+                    "the server sent no request status".to_owned()
+                } else {
+                    format!("the server answered {status}")
+                };
                 found.push(Component {
                     who: recipient.iter().cloned().collect(),
-                    answer: Answer::unknown(format!("the server answered {status}")),
+                    answer: Answer::unknown(reason),
                 });
                 continue;
             }
@@ -565,7 +572,9 @@ fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
             }
         }
     }
-    if found.is_empty() {
+    // A bare iCalendar reply is read as itself; an XML body that named no
+    // CalDAV response must not slip its embedded text past the status check.
+    if found.is_empty() && !body.trim_start().starts_with('<') {
         found.extend(calendar_answers(body));
     }
     asked
@@ -1330,6 +1339,47 @@ mod tests {
         assert_eq!(answers[0].unknown, None);
         assert!(answers[1].busy.is_empty());
         assert!(answers[1].unknown.is_some());
+    }
+
+    #[test]
+    fn an_xml_answer_needs_a_successful_status() {
+        let body = |status: &str, data: &str| {
+            format!(
+                "<?xml version=\"1.0\"?><D:multistatus xmlns:D=\"DAV:\" \
+                 xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:schedule-response>\
+                 <C:response><C:recipient><D:href>mailto:one@example.org</D:href></C:recipient>\
+                 {status}<C:calendar-data>{data}</C:calendar-data></C:response>\
+                 </C:schedule-response></D:multistatus>"
+            )
+        };
+        let data = "BEGIN:VCALENDAR\r\nBEGIN:VFREEBUSY\r\n\
+                    ATTENDEE:mailto:one@example.org\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n";
+        // No request-status: the empty busy list is not a known free answer.
+        let answers = read_answer(&body("", data), &asked(&["one@example.org"]));
+        assert_eq!(
+            answers[0].unknown.as_deref(),
+            Some("the server sent no request status")
+        );
+        // A failed status is unknown too, even with data.
+        let answers = read_answer(
+            &body("<C:request-status>5.0;Fail</C:request-status>", data),
+            &asked(&["one@example.org"]),
+        );
+        assert_eq!(
+            answers[0].unknown.as_deref(),
+            Some("the server answered 5.0;Fail")
+        );
+        // An XML body with no CalDAV response at all does not fall back to
+        // reading embedded iCalendar text.
+        let answers = read_answer(
+            &format!("<D:multistatus xmlns:D=\"DAV:\">{data}</D:multistatus>"),
+            &asked(&["one@example.org"]),
+        );
+        assert!(answers[0].busy.is_empty());
+        assert_eq!(
+            answers[0].unknown.as_deref(),
+            Some("the server gave no answer for this attendee")
+        );
     }
 
     #[test]

@@ -371,7 +371,10 @@ export type AttendeeAvailability = {
 	name?: string | null,
 	/**  Busy blocks inside the asked range, merged and in order. */
 	busy: BusyPeriod[],
-	/**  Why nothing is known, when nothing is: never shown as free. */
+	/**
+	 *  Why the answer is not complete, when it isn't (a failed query, or a
+	 *  busy list cut at the cap): never read as free.
+	 */
 	unknown?: string | null,
 	/**  Required attendees decide a common free time; optional ones don't. */
 	required: boolean,

@@ -222,7 +222,8 @@ pub struct AttendeeAvailability {
     pub name: Option<String>,
     /// Busy blocks inside the asked range, merged and in order.
     pub busy: Vec<BusyPeriod>,
-    /// Why nothing is known, when nothing is: never shown as free.
+    /// Why the answer is not complete, when it isn't (a failed query, or a
+    /// busy list cut at the cap): never read as free.
     pub unknown: Option<String>,
     /// Required attendees decide a common free time; optional ones don't.
     pub required: bool,
