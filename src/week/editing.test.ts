@@ -5618,6 +5618,19 @@ test('another Calendar asks for its own people and drops a late answer', async (
   expect(offered()).toEqual(['bob@example.org'])
 })
 
+test('another Calendar starts with no attendee highlighted', async () => {
+  const { popover, input, offered } = await openSuggesting((id) => (id === 1 ? [ANN] : [BOB, ANN]))
+  input.focus()
+  await waitFor(() => expect(offered()).toHaveLength(1))
+  await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  expect(input.getAttribute('aria-activedescendant')).toBeTruthy()
+  // The field keeps the focus, as when a sync takes the Calendar away.
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Calendar' }))
+  await fireEvent.click(within(popover).getByRole('option', { name: 'Home' }))
+  await waitFor(() => expect(offered()).toHaveLength(2))
+  expect(input.getAttribute('aria-activedescendant')).toBeNull()
+})
+
 test('Escape closes the attendee suggestions, then the popover', async () => {
   const { popover, input } = await openSuggesting(() => [ANN])
   input.focus()

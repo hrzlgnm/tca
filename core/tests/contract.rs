@@ -8712,3 +8712,48 @@ fn only_adding_someone_counts_as_inviting_them() {
         );
     }
 }
+
+#[test]
+fn an_event_teaches_its_people_from_the_moment_it_starts() {
+    let f = fixture();
+    let cal = empty_calendar(&f, "starts");
+    store_people(
+        &f,
+        cal,
+        "zoned",
+        &[
+            // 15:00 UTC.
+            "DTSTART;TZID=America/New_York:20261214T100000",
+            "ATTENDEE:mailto:zoned@example.org",
+        ],
+    );
+    let at = |now: &str| {
+        contract::list_attendee_suggestions(&f.store, cal.raw(), now)
+            .unwrap()
+            .len()
+    };
+    assert_eq!(at("2026-12-13T15:00:00Z"), 0);
+    assert_eq!(at("2026-12-14T14:59:59Z"), 0);
+    assert_eq!(at("2026-12-14T15:00:00Z"), 1);
+}
+
+#[test]
+fn an_added_date_before_the_first_one_counts_as_the_start() {
+    let f = fixture();
+    let cal = empty_calendar(&f, "rdate");
+    store_people(
+        &f,
+        cal,
+        "rdate",
+        &[
+            "DTSTART:20270301T100000Z",
+            "DURATION:PT1H",
+            "RDATE:20260301T100000Z",
+            "ATTENDEE:mailto:ann@example.org",
+        ],
+    );
+    assert_eq!(
+        suggested(&f, cal),
+        json!([{ "email": "ann@example.org", "name": null }])
+    );
+}

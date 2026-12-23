@@ -99,9 +99,6 @@ pub struct SearchSpan {
 }
 
 impl SearchSpan {
-    /// Covers every zone offset and a DST step.
-    const MARGIN: i64 = 2 * 86_400;
-
     /// No bound known: the Event may have an Occurrence anywhere.
     pub const UNBOUNDED: Self = Self {
         first: i64::MIN,
@@ -990,6 +987,7 @@ impl EventResource {
     /// Conservative: an Override, COUNT, DURATION or unreadable value only
     /// widens it. Two days of margin covers every zone offset and a DST step.
     pub fn search_span(&self) -> SearchSpan {
+        const MARGIN: i64 = 2 * 86_400;
         let Some(primary) = self.primary() else {
             return SearchSpan::UNBOUNDED;
         };
@@ -1007,12 +1005,8 @@ impl EventResource {
             None if prop_line(primary, "DURATION").is_some() => return SearchSpan::UNBOUNDED,
             None => 86_400,
         };
-        let mut first = start.saturating_sub(SearchSpan::MARGIN);
-        let mut last = Some(
-            start
-                .saturating_add(length)
-                .saturating_add(SearchSpan::MARGIN),
-        );
+        let mut first = start.saturating_sub(MARGIN);
+        let mut last = Some(start.saturating_add(length).saturating_add(MARGIN));
         for item in &primary.items {
             let IcalItem::Prop(line) = item else {
                 continue;
@@ -1034,7 +1028,7 @@ impl EventResource {
                         return SearchSpan::UNBOUNDED;
                     };
                     let at = date.seconds();
-                    first = first.min(at.saturating_sub(SearchSpan::MARGIN));
+                    first = first.min(at.saturating_sub(MARGIN));
                     // A period names its own end, which can be far past the
                     // Primary's length; only a bare date is a day wide.
                     let end = match period {
@@ -1060,15 +1054,12 @@ impl EventResource {
                         }
                         None => at.saturating_add(86_400).saturating_add(length),
                     };
-                    last = last.map(|seen| seen.max(end.saturating_add(SearchSpan::MARGIN)));
+                    last = last.map(|seen| seen.max(end.saturating_add(MARGIN)));
                 }
             } else if name.eq_ignore_ascii_case("RRULE") {
                 match rrule_until(&line.raw_value_str()) {
                     Ok(Some(at)) => {
-                        let end = at
-                            .as_second()
-                            .saturating_add(length)
-                            .saturating_add(SearchSpan::MARGIN);
+                        let end = at.as_second().saturating_add(length).saturating_add(MARGIN);
                         last = last.map(|seen| seen.max(end));
                     }
                     // A rule without a certain upper bound has no last.
@@ -1077,21 +1068,6 @@ impl EventResource {
             }
         }
         SearchSpan { first, last }
-    }
-
-    /// No later than the first Occurrence's start, in Unix seconds and as
-    /// coarse as [`Self::search_span`]. Where that claims no bound (an
-    /// Override, a DURATION), the earliest DTSTART any component names;
-    /// `None` when none is readable.
-    pub(crate) fn coarse_start(&self) -> Option<i64> {
-        let first = self.search_span().first;
-        if first != SearchSpan::UNBOUNDED.first {
-            return Some(first);
-        }
-        self.vevents()
-            .filter_map(|component| civil_of(component, "DTSTART"))
-            .map(|start| start.seconds().saturating_sub(SearchSpan::MARGIN))
-            .min()
     }
 
     /// How the Primary repeats: the structured rule when it is exactly one

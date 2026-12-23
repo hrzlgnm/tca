@@ -24,7 +24,7 @@ use crate::{
     attendees::is_email_address,
     ical::{
         CalendarReminder, ClockedReminder, EventResource, Occurrence, ParseError, When,
-        bare_address,
+        bare_address, wall_seconds,
     },
     intent::Intent,
 };
@@ -554,7 +554,7 @@ UPDATE accounts SET scheduling_probed = 0 WHERE outbox_url IS NULL;
 -- The people a Calendar's Events name (#594), learned as each Event resource
 -- is stored, to suggest as attendees. Local only, and cumulative: removing an
 -- Event forgets nobody, removing the Calendar forgets everybody. One row per
--- person and time, in Unix seconds: an Event's (coarse) start, so that a read
+-- person and time, in Unix seconds: an Event's first start, so that a read
 -- can leave out what Events still to come say, or the moment the user invited
 -- them. name is the one given then.
 -- contacts_filled = 0 means the resources stored before this table existed
@@ -4217,12 +4217,9 @@ pub struct LearnedContact {
 
 /// Learns the people an Event resource names as its Calendar's contacts;
 /// called wherever a resource is stored, in the same transaction. One no
-/// parser reads, or without a readable start, teaches nothing.
+/// parser reads, or without an Occurrence, teaches nothing.
 fn learn_contacts(conn: &Connection, calendar: CalendarId, raw: &[u8]) -> Result<(), StoreError> {
     let Ok(event) = EventResource::parse(raw) else {
-        return Ok(());
-    };
-    let Some(start) = event.coarse_start() else {
         return Ok(());
     };
     // One Event may name a person twice (an Override, the organizer as an
@@ -4247,6 +4244,20 @@ fn learn_contacts(conn: &Connection, calendar: CalendarId, raw: &[u8]) -> Result
             None => found.push(LearnedContact { address, name }),
         }
     }
+    // Expanding is the costly part, and most Events name nobody.
+    if found.is_empty() {
+        return Ok(());
+    }
+    // A Floating or All-day start is told on UTC: a row can't follow the
+    // Display zone, and hours don't matter to a suggestion.
+    let start = match event.first_occurrence(&TimeZone::UTC) {
+        Some(When::Timed { start, .. }) => Some(start.as_second()),
+        Some(When::AllDay { start, .. }) => wall_seconds(start.at(0, 0, 0, 0)),
+        None => None,
+    };
+    let Some(start) = start else {
+        return Ok(());
+    };
     insert_contacts(conn, calendar, start, &found)
 }
 

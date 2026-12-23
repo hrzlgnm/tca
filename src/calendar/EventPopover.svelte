@@ -226,6 +226,8 @@
   let attendeeFocuses = $state(0)
   $effect(() => {
     const id = calendarId
+    // A row highlighted in one Calendar's list is no choice in another's.
+    attendeeActive = null
     if (!attendeeFocuses || !schedules || !suggestAttendees) return
     let current = true
     suggestAttendees(id).then(
