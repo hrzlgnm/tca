@@ -152,17 +152,14 @@
     }
   })
   const clashing = $derived.by(() => {
-    if (spanRead !== 'ready') return []
+    // Work fits beside a half day: Clockodo doesn't say which half is off.
+    if (spanRead !== 'ready' || (showHalfDay && halfDay)) return []
     const iso = /^\d{4}-\d{2}-\d{2}$/
     if (!iso.test(startDate) || !iso.test(resolvedEnd) || resolvedEnd < startDate) {
       return []
     }
     const from = Date.parse(zonedInstant(`${startDate}T00:00`, zone))
-    // A half day covers only the morning: an afternoon entry doesn't clash.
-    const to =
-      halfDay && startDate === resolvedEnd
-        ? Date.parse(zonedInstant(`${startDate}T12:00`, zone))
-        : Date.parse(zonedInstant(`${addDays(resolvedEnd, 1)}T00:00`, zone))
+    const to = Date.parse(zonedInstant(`${addDays(resolvedEnd, 1)}T00:00`, zone))
     return spanEntries
       .filter((entry) => Date.parse(entry.start) < to && Date.parse(entry.end) > from)
       .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))

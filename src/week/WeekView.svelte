@@ -2537,9 +2537,7 @@
     const under = underLabel(event)
     if (!under) return false
     if (surface === 'edit-lock') return !!lockFor(visibleDays[under.column])
-    return blocked.some(
-      (span) => span.day === under.column && under.hour >= span.start && under.hour < span.end,
-    )
+    return blocked.some((span) => span.day === under.column)
   }
 
   /** Whether a press landed on a Nonbusiness day's label where it covers a
@@ -4312,8 +4310,7 @@
           <div
             class="absence-block"
             title="Cannot book work: {absenceTypeLabel(span.absence.absenceType)}"
-            style="top:{span.start * HOUR}px; height:{(span.end - span.start) *
-              HOUR}px; left:{box.left}%; width:{box.width}%"
+            style="top:0; height:{24 * HOUR}px; left:{box.left}%; width:{box.width}%"
           ></div>
         {/each}
         {#key days[0]}

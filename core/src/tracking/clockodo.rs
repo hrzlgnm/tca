@@ -981,14 +981,16 @@ pub fn absence_type_label(absence_type: i64) -> &'static str {
 }
 
 /// Whether this Absence stands in the way of working (#268): enquired or
-/// approved, any type but home office and work out of office, and not the
-/// hour-based overtime reduction, whose hours cover no part of the day at
-/// a known time. One policy for the core's refusal and the UI's overlay.
+/// approved, any type but home office and work out of office, and covering
+/// whole days: Clockodo doesn't say which half a half day takes off
+/// (#614), nor when the hours of an overtime reduction fall. One policy for
+/// the core's refusal and the UI's overlay.
 pub fn absence_blocks_work(absence: &StoredAbsence) -> bool {
     let standing = !matches!(absence.status, 2..=4);
     standing
         && absence.absence_type != HOME_OFFICE
         && absence.absence_type != WORK_OUT_OF_OFFICE
+        && !absence.half_day
         && !is_hour_based(absence.absence_type)
         && absence.count_hours.is_none()
 }

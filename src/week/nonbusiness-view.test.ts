@@ -162,12 +162,6 @@ test('the mark lifts no refusal: an Absence still blocks presses under it', asyn
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
-test('a half-day Absence leaves the afternoon bookable from the mark', async () => {
-  show([aNonbusinessDay()], { absences: [anAbsence({ halfDay: true })] })
-  await dragFrom(await mark('Founders Day'))
-  expect((await screen.findByTestId('lane-preview')).textContent).toContain('12:00 – 14:00')
-})
-
 test('a press on the mark over a Time entry books nothing on top of it', async () => {
   show([aNonbusinessDay()], {
     entries: [aTimeEntry({ start: '2026-12-16T11:00:00Z', end: '2026-12-16T13:00:00Z' })],
@@ -201,18 +195,10 @@ test('a press on the mark goes by where it lands, not the snapped quarter hour',
   expect(await screen.findByTestId('lane-preview')).toBeTruthy()
 })
 
-test('a half-day Absence refuses up to noon itself, not the snapped quarter hour', async () => {
-  show([aNonbusinessDay()], { absences: [anAbsence({ halfDay: true })] })
-  await dragFrom(await mark('Founders Day'), 11 * 60 + 56)
-  expect(screen.queryByTestId('lane-preview')).toBeNull()
-})
-
-test('a half-day Absence on a half Nonbusiness day blocks its morning only, and the mark still says half day', async () => {
+test('a half-day Absence on a half Nonbusiness day leaves both halves bookable', async () => {
   show([aNonbusinessDay({ halfDay: true })], { absences: [anAbsence({ halfDay: true })] })
   const label = await mark('Founders Day, half day')
   expect(label.textContent).toMatch(/Founders Day.*half day/s)
   await dragFrom(label, 9 * 60)
-  expect(screen.queryByTestId('lane-preview')).toBeNull()
-  await dragFrom(label, 12 * 60)
-  expect((await screen.findByTestId('lane-preview')).textContent).toContain('12:00 – 14:00')
+  expect((await screen.findByTestId('lane-preview')).textContent).toContain('09:00 – 14:00')
 })
