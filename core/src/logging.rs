@@ -14,7 +14,11 @@
 use std::{
     cell::{Cell, RefCell},
     fmt,
-    sync::{Arc, OnceLock},
+    hash::{BuildHasher, RandomState},
+    sync::{
+        Arc, LazyLock, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 /// How loud a record is. A closed set: the filter and the sink match on it.
@@ -61,7 +65,7 @@ impl fmt::Display for Level {
 }
 
 /// What part of tca a record is about. A closed set, so the filter can name
-/// each one and outside input can be validated against it.
+/// each one and the frontend forwarder can validate against it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Category {
     Startup,
@@ -171,10 +175,11 @@ impl fmt::Display for Operation {
 }
 
 /// One allowlisted field of a record. Every variant is a kind, a code, a
-/// number, a size, a duration or a flag; none can hold free text.
+/// number, a size, a duration, a flag or a fixed text; none may hold free text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Field {
-    /// A closed error kind, named by the type that owns it.
+    /// A closed label: an error kind named by the type that owns it, or a
+    /// state such as `queued`, `settled` or `conflicted`.
     Kind(&'static str),
     /// An HTTP status code.
     Status(u16),
@@ -188,6 +193,13 @@ pub enum Field {
     Flag(&'static str, bool),
     /// A named local numeric id (Account, Calendar, Pending change, entry).
     Id(&'static str, i64),
+    /// A named numeric reference in lowercase hex, matching what the UI
+    /// shows (a diagnostic reference).
+    Hex(&'static str, u64),
+    /// A named fixed text (app version, OS, thread kind): a literal or a
+    /// constant. `&'static str` keeps ordinary runtime strings out; never
+    /// leak one to get around it.
+    Text(&'static str, &'static str),
 }
 
 impl fmt::Display for Field {
@@ -200,21 +212,16 @@ impl fmt::Display for Field {
             Field::Millis(name, value) => write!(f, "{name}={value}ms"),
             Field::Flag(name, value) => write!(f, "{name}={value}"),
             Field::Id(name, value) => write!(f, "{name}={value}"),
+            Field::Hex(name, value) => write!(f, "{name}={value:x}"),
+            Field::Text(name, value) => write!(f, "{name}={}", truncate(value)),
         }
     }
 }
 
-/// The longest free text a record may carry, cut with [`truncate`]. Kinds
-/// and operation names are static words and are not cut.
+/// The longest a [`Field::Text`] value may be in a record. Kinds and
+/// operation names are static words and are not cut; the frontend forwarder
+/// has its own, tighter caps.
 pub const MAX_TEXT: usize = 64;
-
-/// Cuts text to [`MAX_TEXT`] characters, on a character boundary.
-pub fn truncate(text: &str) -> &str {
-    match text.char_indices().nth(MAX_TEXT) {
-        Some((end, _)) => &text[..end],
-        None => text,
-    }
-}
 
 /// What an error may say about itself in a record: a closed kind and, when
 /// it has one, an HTTP status. Never its `Display` text, which routinely
@@ -438,8 +445,33 @@ impl Drop for CaptureGuard {
 
 /// Mints a correlation id for one command invocation or worker run.
 pub fn next_operation_id() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    OPERATION_IDS.next.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The ids this launch has minted: `first` up to, not including, `next`.
+struct OperationIds {
+    first: u64,
+    next: AtomicU64,
+}
+
+static OPERATION_IDS: LazyLock<OperationIds> = LazyLock::new(|| {
+    let first = first_operation_id();
+    OperationIds {
+        first,
+        next: AtomicU64::new(first),
+    }
+});
+
+/// Whether this launch minted `id`.
+fn is_minted(id: u64) -> bool {
+    (OPERATION_IDS.first..OPERATION_IDS.next.load(Ordering::Relaxed)).contains(&id)
+}
+
+/// Where a launch starts counting: the log outlives a launch, so counting
+/// from 1 each time would give one reference to several failures. Random, 32
+/// bits to keep references short, and never 0, which means no operation.
+fn first_operation_id() -> u64 {
+    (RandomState::new().hash_one(0) >> 32).max(1)
 }
 
 /// The operation id records on this thread carry, or 0.
@@ -464,8 +496,8 @@ impl Drop for OperationGuard {
 
 /// Validates and emits one forwarded frontend record. The webview is
 /// untrusted: everything is matched against a closed set, so an unknown
-/// level or category drops the record, an unknown kind or malformed
-/// reference is dropped from it, and no text is ever interpolated.
+/// level or category drops the record, an unknown kind or a reference this
+/// launch never minted is dropped from it, and no text is ever interpolated.
 pub fn forward(
     level: &str,
     category: &str,
@@ -487,12 +519,17 @@ pub fn forward(
         "unhandled" => Operation::new("unhandled"),
         _ => Operation::FRONTEND,
     };
+    let reference = diagnostic_id
+        .and_then(parse_diagnostic_id)
+        .filter(|id| is_minted(*id));
     let mut record = Record::new(level, category, operation);
     if let Some(kind) = error_kind.and_then(known_error_kind) {
         record = record.field(Field::Kind(kind));
     }
-    if let Some(id) = diagnostic_id.and_then(parse_diagnostic_id) {
-        record = record.field(Field::Id("diagnostic", id));
+    if let Some(id) = reference {
+        // The same operation id as the Rust record it references: the
+        // frontend and core halves of one failure line up.
+        record = record.field(Field::Hex("diagnostic", id)).operation_id(id);
     }
     record.emit();
 }
@@ -505,36 +542,45 @@ fn cap(text: &str, max: usize) -> &str {
     }
 }
 
+/// Cuts text to [`MAX_TEXT`].
+pub fn truncate(text: &str) -> &str {
+    cap(text, MAX_TEXT)
+}
+
 /// The frontend's camelCase error kinds mapped to the closed set the records
 /// use; anything else is no kind at all.
 fn known_error_kind(text: &str) -> Option<&'static str> {
-    const KINDS: [(&str, &str); 10] = [
-        ("validation", "validation"),
-        ("notFound", "not_found"),
-        ("readOnly", "read_only"),
-        ("needsLogin", "needs_login"),
-        ("network", "network"),
-        ("doubleBooking", "double_booking"),
-        ("staleMapping", "stale_mapping"),
-        ("alreadySynced", "already_synced"),
-        ("bookingUncertain", "booking_uncertain"),
-        ("internal", "internal"),
-    ];
-    let text = cap(text, 32);
-    KINDS
-        .into_iter()
-        .find(|(frontend, _)| *frontend == text)
-        .map(|(_, record)| record)
+    use crate::api::ErrorKind;
+    let kind = match cap(text, 32) {
+        "validation" => ErrorKind::Validation,
+        "notFound" => ErrorKind::NotFound,
+        "readOnly" => ErrorKind::ReadOnly,
+        "needsLogin" => ErrorKind::NeedsLogin,
+        "network" => ErrorKind::Network,
+        "doubleBooking" => ErrorKind::DoubleBooking,
+        "staleMapping" => ErrorKind::StaleMapping,
+        "alreadySynced" => ErrorKind::AlreadySynced,
+        "bookingUncertain" => ErrorKind::BookingUncertain,
+        "internal" => ErrorKind::Internal,
+        _ => return None,
+    };
+    Some(kind.name())
 }
 
 /// A diagnostic reference as a record id: short lowercase hex only, so the
 /// reference stays a number and never carries text.
-fn parse_diagnostic_id(text: &str) -> Option<i64> {
-    let text = cap(text, 16);
-    if text.is_empty() || !text.chars().all(|c| c.is_ascii_hexdigit()) {
+fn parse_diagnostic_id(text: &str) -> Option<u64> {
+    // Lowercase only, exactly as the shell writes it, and never a prefix of
+    // a longer reference: a truncated id would name a different record.
+    if text.is_empty()
+        || text.len() > 16
+        || !text
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+    {
         return None;
     }
-    i64::from_str_radix(text, 16).ok()
+    u64::from_str_radix(text, 16).ok()
 }
 
 /// The level filter: a default level plus per-category directives, parsed
@@ -618,162 +664,6 @@ impl Filter {
 // The error types of the core, each answering with a closed kind and, where
 // it knows one, the HTTP status: the only way an error reaches a record.
 
-impl Sanitized for crate::api::ApiError {
-    fn kind(&self) -> &'static str {
-        use crate::api::ErrorKind;
-        match self.kind {
-            ErrorKind::Validation => "validation",
-            ErrorKind::NotFound => "not_found",
-            ErrorKind::ReadOnly => "read_only",
-            ErrorKind::NeedsLogin => "needs_login",
-            ErrorKind::Network => "network",
-            ErrorKind::DoubleBooking => "double_booking",
-            ErrorKind::StaleMapping => "stale_mapping",
-            ErrorKind::AlreadySynced => "already_synced",
-            ErrorKind::BookingUncertain => "booking_uncertain",
-            ErrorKind::Internal => "internal",
-        }
-    }
-}
-
-impl Sanitized for crate::store::StoreError {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::Sqlite(_) => "store_sqlite",
-            Self::Intent(_) => "store_intent",
-            Self::Parse(_) => "store_parse",
-            Self::NotALocalRow(_) => "store_row",
-        }
-    }
-}
-
-impl Sanitized for crate::store::OpenError {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::Io(_) => "store_io",
-            Self::Sqlite(_) => "store_sqlite",
-            Self::Corrupt(_) => "store_corrupt",
-            Self::NewerSchema { .. } => "store_newer_schema",
-        }
-    }
-}
-
-impl Sanitized for crate::sync::SyncError {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::Unauthorized => "unauthorized",
-            Self::PreconditionFailed => "precondition_failed",
-            Self::AlreadyExists => "already_exists",
-            Self::Forbidden => "forbidden",
-            Self::NotFound => "not_found",
-            Self::Rejected(_) => "rejected",
-            Self::Setup(_) => "setup",
-            Self::Server(_) => "server",
-            Self::Store(_) => "store",
-            Self::Dormant => "dormant",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        match self {
-            Self::Unauthorized => Some(401),
-            Self::PreconditionFailed => Some(412),
-            Self::Forbidden => Some(403),
-            Self::NotFound => Some(404),
-            Self::Rejected(status) => Some(*status),
-            _ => None,
-        }
-    }
-}
-
-impl Sanitized for crate::dav::DavError {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::Unauthorized => "unauthorized",
-            Self::StaleSyncToken => "stale_sync_token",
-            Self::PreconditionFailed => "precondition_failed",
-            Self::SyncUnsupported => "sync_unsupported",
-            Self::Forbidden => "forbidden",
-            Self::AlreadyExists => "already_exists",
-            Self::NotFound => "not_found",
-            Self::Rejected(_) => "rejected",
-            Self::BadRedirect(_) => "bad_redirect",
-            Self::Http(_) => "http",
-            Self::Unexpected(_) => "unexpected",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        match self {
-            Self::Unauthorized => Some(401),
-            Self::StaleSyncToken | Self::Forbidden => Some(403),
-            Self::PreconditionFailed => Some(412),
-            Self::NotFound => Some(404),
-            Self::Rejected(status) => Some(*status),
-            Self::Http(error) => error.status().map(|status| status.as_u16()),
-            _ => None,
-        }
-    }
-}
-
-impl Sanitized for crate::account::SetupError {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::InvalidAddress(_) => "invalid_address",
-            Self::Insecure(_) => "insecure",
-            Self::CredentialsInUrl => "credentials_in_url",
-            Self::NoKeyring => "no_keyring",
-            Self::NeedsServerUrl { .. } => "needs_server_url",
-            Self::WrongLogin => "wrong_login",
-            Self::NoCalendars(_) => "no_calendars",
-            Self::NoEmailAddress => "no_email_address",
-            Self::AccountExists => "account_exists",
-            Self::UnknownAccount => "unknown_account",
-            Self::Server(_) => "server",
-            Self::Keyring(_) => "keyring",
-            Self::Store(_) => "store",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        matches!(self, Self::WrongLogin).then_some(401)
-    }
-}
-
-impl Sanitized for crate::subscription::SubscriptionError {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::InvalidUrl => "invalid_url",
-            Self::Insecure { .. } => "insecure",
-            Self::CredentialsInUrl => "credentials_in_url",
-            Self::NeedsLogin { .. } => "needs_login",
-            Self::NotACalendar { .. } => "not_a_calendar",
-            Self::NotOneCalendar { .. } => "not_one_calendar",
-            Self::Message { .. } => "message",
-            Self::AlreadySubscribed => "already_subscribed",
-            Self::Unreachable { .. } => "unreachable",
-            Self::UnknownSubscription => "unknown_subscription",
-            Self::Store(_) => "store",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        matches!(self, Self::NeedsLogin { .. }).then_some(401)
-    }
-}
-
-impl Sanitized for crate::pending::PendingError {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::Store(_) => "store",
-            Self::Parse(_) => "parse",
-            Self::Split(_) => "split",
-            Self::WrongState(_) => "wrong_state",
-            Self::InFlight => "in_flight",
-        }
-    }
-}
-
 impl Sanitized for reqwest::Error {
     fn kind(&self) -> &'static str {
         "http"
@@ -839,6 +729,15 @@ mod tests {
             Record::new(Level::Info, Category::Sync, Operation::SYNC_PULL).emit();
         });
         assert_eq!(outer.len(), 2);
+    }
+
+    #[test]
+    fn each_launch_starts_its_operation_ids_elsewhere() {
+        let (one, other) = (first_operation_id(), first_operation_id());
+        assert_ne!(one, other);
+        for id in [one, other] {
+            assert!((1..=u64::from(u32::MAX)).contains(&id));
+        }
     }
 
     #[test]
@@ -986,20 +885,50 @@ mod tests {
 
     #[test]
     fn the_frontend_forwarder_keeps_a_known_kind_and_a_numeric_reference() {
+        let id = next_operation_id();
+        let reference = format!("{id:x}");
         let (_, records) = capture(|| {
             forward(
                 "error",
                 "frontend",
                 "command",
                 Some("notFound"),
-                Some("4f2a"),
+                Some(&reference),
             )
         });
         assert_eq!(
             records[0].fields,
-            vec![Field::Kind("not_found"), Field::Id("diagnostic", 0x4f2a)]
+            vec![Field::Kind("not_found"), Field::Hex("diagnostic", id)]
         );
         assert_eq!(records[0].operation, Operation::COMMAND);
+        assert_eq!(records[0].operation_id, id, "same id as the Rust record");
+    }
+
+    #[test]
+    fn a_malformed_diagnostic_reference_is_dropped() {
+        for bad in ["4F2A", "0123456789abcdef0", "not-hex", ""] {
+            let (_, records) = capture(|| forward("error", "frontend", "command", None, Some(bad)));
+            assert!(records[0].fields.is_empty(), "{bad}");
+        }
+        // Every id the core can mint fits, up to the largest.
+        assert_eq!(
+            parse_diagnostic_id(&format!("{:x}", u64::MAX)),
+            Some(u64::MAX)
+        );
+    }
+
+    /// Well-formed is not enough: the webview must not choose a number that
+    /// ends up in a log meant for sharing.
+    #[test]
+    fn a_reference_this_launch_never_minted_is_dropped() {
+        let first = OPERATION_IDS.first;
+        for id in [first - 1, u64::MAX] {
+            let text = format!("{id:x}");
+            let (_, records) =
+                capture(|| forward("error", "frontend", "command", None, Some(&text)));
+            assert!(records[0].fields.is_empty(), "{text}");
+            assert_eq!(records[0].operation_id, 0, "{text}");
+        }
     }
 
     #[test]

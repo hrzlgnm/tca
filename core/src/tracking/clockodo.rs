@@ -27,8 +27,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
 
 use crate::{
-    logging::Sanitized,
-    logging::{Category, Level, Operation, Record},
+    logging::{Category, Level, Operation, Record, Sanitized},
     mutex::lock,
     store::{Store, StoreError},
     tracking::store::{StoredAbsence, StoredTimeCustomerColor, StoredTimeEntry, StoredTimeTracker},
@@ -2102,7 +2101,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::logging::{Category, Level, Operation, Record};
 
     fn connection(tracker: &TimeTracker) -> Connection<'_> {
         Connection {

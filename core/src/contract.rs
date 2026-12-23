@@ -819,7 +819,6 @@ impl ReminderSource {
             Err(err) => {
                 Record::new(Level::Warn, Category::Reminder, Operation::REMINDER)
                     .with_error(&err)
-                    .field(Field::Kind("projection"))
                     .emit();
                 None
             }
@@ -1283,7 +1282,6 @@ impl ReminderSource {
                     if let Err(undo_err) = settled.undo(store) {
                         Record::new(Level::Warn, Category::Reminder, Operation::REMINDER)
                             .with_error(&undo_err)
-                            .field(Field::Kind("undo_settle"))
                             .field(Field::Flag("has_trigger", !reminder.trigger_at.is_empty()))
                             .emit();
                     }

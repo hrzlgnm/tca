@@ -43,6 +43,19 @@ export type FrontendLog = {
   diagnosticId?: string
 }
 
+/** The failure objects already forwarded: a rejection displayed many times
+ * (a derived error read on every render) leaves one record, not many. */
+const forwardedFailures = new WeakSet<object>()
+
+/** Forwards a rejection once per failure object; see `forwardLog`. */
+function forwardOnce(err: unknown, entry: FrontendLog) {
+  if (typeof err === 'object' && err !== null) {
+    if (forwardedFailures.has(err)) return
+    forwardedFailures.add(err)
+  }
+  forwardLog(entry)
+}
+
 /** The one frontend logging path: forwards structure to the Rust sink, never
  * a payload. Best-effort, so no Tauri (tests, a plain browser) is fine. */
 export function forwardLog(entry: FrontendLog) {
@@ -70,28 +83,50 @@ const ERROR_FIELDS: Record<ErrorField, true> = {
   until: true,
 }
 
+/** A diagnostic reference as the core writes it and the log accepts it. */
+const DIAGNOSTIC_ID = /^[0-9a-f]{1,16}$/
+
 /** A rejected command's ApiError, or one made from whatever else was
  * thrown. The kind is passed through as the core sent it (it owns the
  * vocabulary); a field outside the enum is dropped, and the optional
  * specifics only survive when present. */
 export function apiError(err: unknown): ApiError {
   if (err && typeof err === 'object' && 'kind' in err && 'message' in err) {
-    const { kind, message, field, tried } = err as Record<string, unknown>
-    const error: ApiError = { kind, message: String(message) } as ApiError
+    const { kind, message, field, tried, diagnosticId } = err as Record<string, unknown>
+    // Only internal failures have a reference.
+    const reference =
+      kind === 'internal' && typeof diagnosticId === 'string' && DIAGNOSTIC_ID.test(diagnosticId)
+        ? diagnosticId
+        : undefined
+    // The core's internal failures always carry a reference and are never
+    // shown raw: the generic message plus the reference that finds the
+    // record in the log, if the log can hold it. Without any, the frontend
+    // wrote the message itself.
+    let shown = String(message)
+    if (reference) shown = `Something went wrong inside tca (ref ${reference}).`
+    else if (kind === 'internal' && diagnosticId != null) shown = 'Something went wrong inside tca.'
+    const error: ApiError = { kind, message: shown } as ApiError
     if (typeof field === 'string' && Object.hasOwn(ERROR_FIELDS, field))
       error.field = field as ErrorField
     if (Array.isArray(tried)) error.tried = tried.map(String)
+    if (reference) error.diagnosticId = reference
     // At the wrapper, every rejection leaves the same structural record:
     // the kind only, at debug unless the user cannot act on it.
-    forwardLog({
+    forwardOnce(err, {
       level: kind === 'internal' ? 'error' : 'debug',
       category: 'frontend',
       operation: 'command',
       errorKind: typeof kind === 'string' ? kind : undefined,
+      diagnosticId: reference,
     })
     return error
   }
-  forwardLog({ level: 'error', category: 'frontend', operation: 'command', errorKind: 'internal' })
+  forwardOnce(err, {
+    level: 'error',
+    category: 'frontend',
+    operation: 'command',
+    errorKind: 'internal',
+  })
   return { kind: 'internal', message: String(err) } as ApiError
 }
 

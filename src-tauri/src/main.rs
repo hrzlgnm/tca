@@ -109,7 +109,12 @@ fn main() {
             // The one sink, before the store, workers or UI: everything after
             // this emits into it. A log that cannot open never stops tca.
             let _ = logging::init(app);
+            // The startup banner: version and platform, never host, user
+            // or path. It is the log's first record.
             Record::new(Level::Info, Category::Startup, Operation::STARTUP)
+                .field(Field::Text("version", env!("CARGO_PKG_VERSION")))
+                .field(Field::Text("os", std::env::consts::OS))
+                .field(Field::Text("arch", std::env::consts::ARCH))
                 .field(Field::Flag("debug_build", cfg!(debug_assertions)))
                 .emit();
             // Before anything can emit: typed events resolve their names here.

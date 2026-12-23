@@ -13,10 +13,11 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
+    time::{Duration, Instant},
 };
 
 use tauri::Manager;
-use tca_core::logging::{Filter, Level, Record, Sink};
+use tca_core::logging::{Category, Field, Filter, Level, Operation, Record, Sink};
 
 use crate::identity;
 
@@ -31,10 +32,14 @@ const KEEP: usize = 3;
 /// How many formatted lines may wait for the writer: a full queue drops
 /// records instead of blocking the operation being logged.
 const QUEUE: usize = 1024;
+/// How long a panic waits, in all, for its record to be written.
+const PANIC_WAIT: Duration = Duration::from_secs(1);
 
-/// Installs the sink. Best-effort: a log file that cannot be opened never
-/// stops the app from starting.
+/// Installs the panic hook and the sink. Best-effort: a log file that cannot
+/// be opened never stops the app from starting.
 pub fn init(app: &tauri::App) -> Result<(), String> {
+    // First, so a panic's text stays off stderr even when the log cannot open.
+    install_panic_hook();
     let dir = log_dir(app);
     fs::create_dir_all(&dir)
         .map_err(|err| format!("cannot create the log folder {}: {err}", dir.display()))?;
@@ -44,6 +49,42 @@ pub fn init(app: &tauri::App) -> Result<(), String> {
     );
     let sink = FileSink::start(dir.join(LOG_FILE), filter, MAX_BYTES, KEEP)?;
     tca_core::logging::install_global(sink).map_err(|err| err.to_string())
+}
+
+/// Installs the panic hook: one structural record for a panic, never its
+/// payload text. The payload is only measured; the location is the source
+/// line and column plus a closed thread kind, never a path (a build path can
+/// name the user).
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let mut record = Record::new(Level::Error, Category::Panic, Operation::PANIC)
+            .field(Field::Kind("panic"));
+        if let Some(location) = info.location() {
+            record = record
+                .field(Field::Count("line", location.line().into()))
+                .field(Field::Count("column", location.column().into()));
+        }
+        let thread = std::thread::current();
+        record = record.field(Field::Text("thread", thread_kind(thread.name())));
+        let payload = info.payload();
+        let bytes = payload
+            .downcast_ref::<&str>()
+            .map(|text| text.len())
+            .or_else(|| payload.downcast_ref::<String>().map(String::len))
+            .unwrap_or(0);
+        record.field(Field::Bytes("payload", bytes as u64)).emit();
+    }));
+}
+
+/// A closed name for the panicking thread; anything else is `other`.
+fn thread_kind(name: Option<&str>) -> &'static str {
+    match name {
+        Some("main") => "main",
+        Some("tca-log") => "log",
+        Some("tca-sync-schedule") => "sync_schedule",
+        Some(name) if name.starts_with("tca-") => "worker",
+        _ => "other",
+    }
 }
 
 /// `info` in release builds, `debug` in debug builds: the filter's fallback
@@ -109,18 +150,26 @@ pub fn forward_frontend_log(
 /// The installed sink: filters, formats and hands the line to the writer.
 struct FileSink {
     filter: Filter,
-    lines: mpsc::SyncSender<String>,
+    lines: mpsc::SyncSender<Line>,
+}
+
+/// A formatted record for the writer, which drops `written` once the line is
+/// in the file.
+struct Line {
+    text: String,
+    written: Option<mpsc::Sender<()>>,
 }
 
 impl FileSink {
     fn start(path: PathBuf, filter: Filter, max_bytes: u64, keep: usize) -> Result<Self, String> {
-        let (lines, queue) = mpsc::sync_channel::<String>(QUEUE);
+        let (lines, queue) = mpsc::sync_channel::<Line>(QUEUE);
         let mut file = RotatingFile::new(path, max_bytes, keep);
         thread::Builder::new()
             .name("tca-log".into())
             .spawn(move || {
                 for line in queue {
-                    file.write_line(&line);
+                    file.write_line(&line.text);
+                    drop(line.written);
                 }
             })
             .map_err(|err| format!("cannot start the log writer: {err}"))?;
@@ -133,9 +182,29 @@ impl Sink for FileSink {
         if !self.filter.enabled(record.category, record.level) {
             return;
         }
+        let mut line = Line {
+            text: record.to_string(),
+            written: None,
+        };
         // A full queue or a gone writer drops the line: logging never
         // blocks the operation it describes.
-        let _ = self.lines.try_send(record.to_string());
+        if record.category != Category::Panic {
+            let _ = self.lines.try_send(line);
+            return;
+        }
+        // A panic may end the process: wait, briefly, for room in the queue
+        // and for its record to be written.
+        let deadline = Instant::now() + PANIC_WAIT;
+        let (written, wait) = mpsc::channel();
+        line.written = Some(written);
+        while let Err(mpsc::TrySendError::Full(unsent)) = self.lines.try_send(line) {
+            if Instant::now() >= deadline {
+                return;
+            }
+            line = unsent;
+            thread::sleep(Duration::from_millis(1));
+        }
+        let _ = wait.recv_timeout(deadline.saturating_duration_since(Instant::now()));
     }
 }
 
@@ -314,6 +383,37 @@ mod tests {
         file.write_line("äöüßé");
         let written = fs::read_to_string(&base).unwrap();
         assert_eq!(written, "äöü\n");
+    }
+
+    #[test]
+    fn a_panic_record_is_in_the_file_before_the_panic_goes_on() {
+        // A fresh writer each time: without the wait, it is still starting
+        // when the file is read.
+        for _ in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path().join(LOG_FILE);
+            let filter = Filter::parse("", Level::Info);
+            let sink = FileSink::start(base.clone(), filter, MAX_BYTES, KEEP).unwrap();
+            sink.record(&record(Level::Error, Category::Panic));
+            let written = fs::read_to_string(&base).unwrap_or_default();
+            assert!(written.contains("error panic"), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_panic_record_waits_for_room_in_a_full_queue() {
+        let (lines, queue) = mpsc::sync_channel(1);
+        let filter = Filter::parse("", Level::Info);
+        let sink = FileSink { filter, lines };
+        sink.record(&record(Level::Info, Category::Sync));
+        let writer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            queue.iter().map(|line| line.text).collect::<Vec<_>>()
+        });
+        sink.record(&record(Level::Error, Category::Panic));
+        drop(sink);
+        let texts = writer.join().unwrap();
+        assert!(texts.iter().any(|text| text.contains("error panic")));
     }
 
     #[test]

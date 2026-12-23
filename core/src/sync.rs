@@ -34,7 +34,7 @@ use crate::{
     dav::{self, DavError, Login},
     ical::{EventResource, is_task_only},
     intent::{Intent, SplitPhase},
-    logging::{self, Category, Field, Level, Operation, Record},
+    logging::{self, Category, Field, Level, Operation, Record, Sanitized},
     mutex::lock,
     pending,
     store::{
@@ -327,13 +327,20 @@ impl Sync {
             let started = std::time::Instant::now();
             let (reports, error) =
                 self.sync_account_inner(store, creds, now, force_reconcile, observer);
+            let failed = reports
+                .iter()
+                .filter(|report| report.failed.is_some())
+                .count() as u64;
             let mut record = Record::new(Level::Info, Category::Sync, Operation::SYNC_RUN)
                 .field(Field::Id("account", creds.account.raw()))
                 .field(Field::Count("calendars", reports.len() as u64))
+                .field(Field::Count("failed_calendars", failed))
                 .field(Field::Millis("duration", logging::millis(started)));
             match &error {
                 Some(err) => record = record.with_error(err),
-                None => record = record.field(Field::Flag("ok", true)),
+                // A run can end without an error and still have failed
+                // Calendars: only a clean one is ok.
+                None => record = record.field(Field::Flag("ok", failed == 0)),
             }
             record.emit();
             (reports, error)
@@ -377,6 +384,7 @@ impl Sync {
             // what a replay that lost its race lands on, and a landed push
             // leaves nothing for the pull to fetch back.
             let calendar_started = std::time::Instant::now();
+            let mut pull_millis = None;
             let report = {
                 // Start first: a panic in the callback must not drop a guard
                 // that would report an unmatched finish.
@@ -453,7 +461,8 @@ impl Sync {
                                 dav::calendar_probe(&self.client, &url, Some(&login(creds)))?.ctag;
                         }
                     }
-                    self.sync_calendar(
+                    let pull_started = std::time::Instant::now();
+                    let pulled = self.sync_calendar(
                         store,
                         Some(&login(creds)),
                         &url,
@@ -461,18 +470,24 @@ impl Sync {
                         ctag,
                         now,
                         force_reconcile,
-                    )
+                    );
+                    pull_millis = Some(logging::millis(pull_started));
+                    pulled
                 })
             };
             match report {
                 Ok(report) => {
-                    Record::new(Level::Debug, Category::Sync, Operation::SYNC_PULL)
-                        .field(Field::Id("calendar", report.calendar.raw()))
-                        .field(Field::Count("fetched", report.fetched.into()))
-                        .field(Field::Count("removed", report.removed.into()))
-                        .field(Field::Flag("reconciled", report.reconciled))
-                        .field(Field::Millis("duration", logging::millis(calendar_started)))
-                        .emit();
+                    let mut record =
+                        Record::new(Level::Debug, Category::Sync, Operation::SYNC_PULL)
+                            .field(Field::Id("calendar", report.calendar.raw()))
+                            .field(Field::Count("fetched", report.fetched.into()))
+                            .field(Field::Count("removed", report.removed.into()))
+                            .field(Field::Flag("reconciled", report.reconciled));
+                    // The pull's own time, not the probe and push before it.
+                    if let Some(duration) = pull_millis {
+                        record = record.field(Field::Millis("duration", duration));
+                    }
+                    record.emit();
                     reports.push(report)
                 }
                 Err(SyncError::NotFound) if !refresh_checked => {
@@ -812,8 +827,8 @@ impl Sync {
             // what the attempt settles at; this loop only counts and keeps
             // the per-resource ordering.
             let outcome = self.push(store, creds, calendar, change, now)?;
-            let change_fields = |kind: &'static str| {
-                Record::new(Level::Debug, Category::Sync, Operation::SYNC_PUSH)
+            let change_fields = |operation: Operation, kind: &'static str| {
+                Record::new(Level::Debug, Category::Sync, operation)
                     .field(Field::Id("change", change.id.raw()))
                     .field(Field::Id("calendar", calendar.id.raw()))
                     .field(Field::Kind(kind))
@@ -821,7 +836,7 @@ impl Sync {
             match outcome.kind {
                 OutcomeKind::Pushed => {
                     report.pushed += 1;
-                    change_fields("pushed").emit();
+                    change_fields(Operation::SYNC_PUSH, "settled").emit();
                 }
                 OutcomeKind::Discarded => {}
                 // Removed or settled since the run read it, or sending
@@ -834,7 +849,7 @@ impl Sync {
                 }
                 OutcomeKind::Conflict(_) => {
                     report.conflicts += 1;
-                    change_fields("conflict").emit();
+                    change_fields(Operation::SYNC_CONFLICT, "conflicted").emit();
                     blocked.extend(hrefs);
                 }
                 // The Conflict could not be marked at its own revision:
@@ -843,9 +858,9 @@ impl Sync {
                 kind @ (OutcomeKind::RetryLater | OutcomeKind::NoValidator) => {
                     if matches!(kind, OutcomeKind::NoValidator) {
                         report.no_validator += 1;
-                        change_fields("no_validator").emit();
+                        change_fields(Operation::SYNC_PUSH, "no_validator").emit();
                     } else {
-                        change_fields("retry_later").emit();
+                        change_fields(Operation::SYNC_PUSH, "retry_later").emit();
                     }
                     report.deferred += 1;
                     blocked.extend(hrefs);
@@ -894,6 +909,13 @@ impl Sync {
         let mut fetched = 0;
         let mut removed = 0;
         let mut reconciled = false;
+        let note_reconcile = |fetched: u32, removed: u32| {
+            Record::new(Level::Debug, Category::Sync, Operation::SYNC_RECONCILE)
+                .field(Field::Id("calendar", calendar.id.raw()))
+                .field(Field::Count("fetched", fetched.into()))
+                .field(Field::Count("removed", removed.into()))
+                .emit();
+        };
         let (token, ctag) =
             match dav::sync_collection(&self.client, url, login, state.sync_token.as_deref()) {
                 Ok((url, report)) => {
@@ -906,6 +928,7 @@ impl Sync {
                     removed += r;
                     if force_reconcile || full_due || ctag != state.ctag {
                         let (f, r) = self.reconcile(store, &url, login, calendar.id, &deleted)?;
+                        note_reconcile(f, r);
                         fetched += f;
                         removed += r;
                         reconciled = true;
@@ -922,6 +945,7 @@ impl Sync {
                     fetched += f;
                     removed += r;
                     let (f, r) = self.reconcile(store, &url, login, calendar.id, &deleted)?;
+                    note_reconcile(f, r);
                     fetched += f;
                     removed += r;
                     reconciled = true;
@@ -934,6 +958,7 @@ impl Sync {
                     if force_reconcile || full_due || ctag != state.ctag {
                         let (f, r) =
                             self.reconcile(store, url, login, calendar.id, &HashSet::new())?;
+                        note_reconcile(f, r);
                         fetched += f;
                         removed += r;
                         reconciled = true;
@@ -1551,4 +1576,32 @@ fn resource_url(calendar: &Url, path: &str) -> Result<Url, SyncError> {
     calendar
         .join(path)
         .map_err(|_| SyncError::Setup(format!("the resource path {path:?} does not resolve")))
+}
+
+impl Sanitized for SyncError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Unauthorized => "unauthorized",
+            Self::PreconditionFailed => "precondition_failed",
+            Self::AlreadyExists => "already_exists",
+            Self::Forbidden => "forbidden",
+            Self::NotFound => "not_found",
+            Self::Rejected(_) => "rejected",
+            Self::Setup(_) => "setup",
+            Self::Server(_) => "server",
+            Self::Store(_) => "store",
+            Self::Dormant => "dormant",
+        }
+    }
+
+    fn status(&self) -> Option<u16> {
+        match self {
+            Self::Unauthorized => Some(401),
+            Self::PreconditionFailed => Some(412),
+            Self::Forbidden => Some(403),
+            Self::NotFound => Some(404),
+            Self::Rejected(status) => Some(*status),
+            _ => None,
+        }
+    }
 }

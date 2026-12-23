@@ -106,7 +106,10 @@ test('a rejection forwards only structure, never its message', async () => {
     if (cmd === 'forward_frontend_log') sent.push(args)
     return null
   })
-  apiError({ kind: 'internal', message: 'CANARY secret title' })
+  const failure = { kind: 'internal', message: 'CANARY secret title' }
+  apiError(failure)
+  // Displayed again: no second record for the same failure.
+  apiError(failure)
   await Promise.resolve()
   await Promise.resolve()
   expect(sent).toHaveLength(1)
@@ -129,6 +132,30 @@ test('a rejected command reads as its kind and message', () => {
   expect(
     apiError({ kind: 'validation', message: 'bad', field: 'weekdays', tried: ['https://a'] }),
   ).toEqual({ kind: 'validation', message: 'bad', field: 'weekdays', tried: ['https://a'] })
+  // An internal failure with a reference shows the generic message and it.
+  expect(
+    apiError({ kind: 'internal', message: 'local store: disk on fire', diagnosticId: '4f2a' }),
+  ).toEqual({
+    kind: 'internal',
+    message: 'Something went wrong inside tca (ref 4f2a).',
+    diagnosticId: '4f2a',
+  })
+  // A reference the log cannot hold is dropped, and the message stays hidden.
+  for (const diagnosticId of ['4F2A', 'not hex', '', '0123456789abcdef0'])
+    expect(apiError({ kind: 'internal', message: 'disk secret', diagnosticId })).toEqual({
+      kind: 'internal',
+      message: 'Something went wrong inside tca.',
+    })
+  // Without one, the frontend wrote the message itself.
+  expect(apiError({ kind: 'internal', message: 'The file could not be read.' })).toEqual({
+    kind: 'internal',
+    message: 'The file could not be read.',
+  })
+  // Only internal failures have one.
+  expect(apiError({ kind: 'readOnly', message: 'no', diagnosticId: '4f2a' })).toEqual({
+    kind: 'readOnly',
+    message: 'no',
+  })
   // An unknown field is dropped; the kind passes through as the core sent it.
   expect(apiError({ kind: 'readOnly', message: 'no', field: 'nope' })).toEqual({
     kind: 'readOnly',

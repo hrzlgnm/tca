@@ -13,6 +13,7 @@ use std::fmt;
 use crate::{
     ical::{EventResource, ParseError, SplitError},
     intent::Intent,
+    logging::Sanitized,
     logging::{Category, Field, Level, Operation, Record},
     store::{CalendarId, ChangeId, ChangeState, Store, StoreError, Target},
 };
@@ -219,20 +220,24 @@ pub fn queue_create(
     href: &str,
     raw: &[u8],
 ) -> Result<ChangeId, PendingError> {
-    let uid = EventResource::parse(raw)?.uid().to_owned();
-    let (kind, payload) = Intent::Create {
-        uid,
-        claimed: false,
-    }
-    .to_stored();
-    let target = Target {
-        calendar,
-        href: href.into(),
-        recurrence_id: String::new(),
-    };
-    let result = store
-        .queue_local_row(calendar, href, raw, &target, kind, &payload)
-        .map_err(PendingError::from);
+    // The whole body, so a failure before the queue call (an unreadable
+    // Event) leaves a record too.
+    let result = (|| {
+        let uid = EventResource::parse(raw)?.uid().to_owned();
+        let (kind, payload) = Intent::Create {
+            uid,
+            claimed: false,
+        }
+        .to_stored();
+        let target = Target {
+            calendar,
+            href: href.into(),
+            recurrence_id: String::new(),
+        };
+        store
+            .queue_local_row(calendar, href, raw, &target, kind, &payload)
+            .map_err(PendingError::from)
+    })();
     queued(Operation::new("create"), result, |id| Some(id.raw()))
 }
 
@@ -271,12 +276,14 @@ pub fn queue_edit(
     target: &Target,
     changes: crate::ical::Changes,
 ) -> Result<ChangeId, PendingError> {
-    let changes = tied_to_event(store, target, changes)?;
-    let intent = Intent::Edit(crate::ical::Edit::Update(changes));
-    let (kind, payload) = intent.to_stored();
-    let result = store
-        .queue_change(target, kind, &payload)
-        .map_err(PendingError::from);
+    let result = (|| {
+        let changes = tied_to_event(store, target, changes)?;
+        let intent = Intent::Edit(crate::ical::Edit::Update(changes));
+        let (kind, payload) = intent.to_stored();
+        store
+            .queue_change(target, kind, &payload)
+            .map_err(PendingError::from)
+    })();
     queued(Operation::new("edit"), result, |id| Some(id.raw()))
 }
 
@@ -409,7 +416,9 @@ pub fn queue_delete(
             let mut delete_rows = drops;
             delete_rows.push(target.href.clone());
             store.apply_cancellation(target.calendar, &delete_rows, &creates, None)?;
-            return Ok(None);
+            return queued(Operation::new("delete"), Ok(None), |id| {
+                id.map(ChangeId::raw)
+            });
         }
     }
     // Queue first: the tombstone sweeps rows nothing refers to, and once
@@ -425,7 +434,11 @@ pub fn queue_delete(
         invitation,
     };
     let (kind, payload) = intent.to_stored();
-    Ok(Some(store.queue_delete_local(target, kind, &payload)?))
+    let result = store
+        .queue_delete_local(target, kind, &payload)
+        .map(Some)
+        .map_err(PendingError::from);
+    queued(Operation::new("delete"), result, |id| id.map(ChangeId::raw))
 }
 
 /// Queues a Split of the target Series at `at`, and applies it locally at
@@ -481,7 +494,10 @@ pub fn queue_split(
             .transpose()?,
     };
     let (kind, payload) = intent.to_stored();
-    Ok(store.queue_local_row(target.calendar, tail_href, &tail, target, kind, &payload)?)
+    let result = store
+        .queue_local_row(target.calendar, tail_href, &tail, target, kind, &payload)
+        .map_err(PendingError::from);
+    queued(Operation::new("split"), result, |id| Some(id.raw()))
 }
 
 /// Queues moving the target Event to another Calendar: the moved bytes
@@ -545,18 +561,21 @@ pub fn queue_move(
         changes,
     };
     let (kind, payload) = intent.to_stored();
-    Ok(store.queue_move_local(
-        target_calendar,
-        target_href,
-        raw,
-        target,
-        kind,
-        &payload,
-        cancel
-            .as_ref()
-            .map(|(rows, creates)| (rows.as_slice(), creates.as_slice())),
-        pre_raw,
-    )?)
+    let result = store
+        .queue_move_local(
+            target_calendar,
+            target_href,
+            raw,
+            target,
+            kind,
+            &payload,
+            cancel
+                .as_ref()
+                .map(|(rows, creates)| (rows.as_slice(), creates.as_slice())),
+            pre_raw,
+        )
+        .map_err(PendingError::from);
+    queued(Operation::new("move"), result, |id| Some(id.raw()))
 }
 
 /// Drops a Pending change and restores the local view. A Create takes
@@ -906,4 +925,16 @@ pub fn resolve_confirm_truncate(store: &Store, change: ChangeId) -> Result<(), P
     }
     store.mark_pending(change)?;
     Ok(())
+}
+
+impl Sanitized for PendingError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Store(_) => "store",
+            Self::Parse(_) => "parse",
+            Self::Split(_) => "split",
+            Self::WrongState(_) => "wrong_state",
+            Self::InFlight => "in_flight",
+        }
+    }
 }

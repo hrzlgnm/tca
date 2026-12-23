@@ -430,6 +430,7 @@ impl BackgroundSync {
                 }
                 Err(err) => Record::new(Level::Warn, Category::Sync, Operation::SYNC_RUN)
                     .with_error(&err)
+                    .field(Field::Text("listing", "subscriptions"))
                     .emit(),
             }
             match lock(store).accounts() {
@@ -448,6 +449,7 @@ impl BackgroundSync {
                 }
                 Err(err) => Record::new(Level::Warn, Category::Sync, Operation::SYNC_RUN)
                     .with_error(&err)
+                    .field(Field::Text("listing", "accounts"))
                     .emit(),
             }
         });
@@ -589,6 +591,7 @@ impl BackgroundSync {
             Err(err) => {
                 Record::new(Level::Warn, Category::Sync, Operation::SYNC_RUN)
                     .with_error(&err)
+                    .field(Field::Id("account", account.raw()))
                     .emit();
                 return;
             }

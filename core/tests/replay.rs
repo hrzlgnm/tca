@@ -1185,6 +1185,15 @@ fn a_forbidden_write_reverts_the_calendars_pending_changes_with_a_notice() {
     assert!(lock(&store).pending_changes().unwrap().is_empty());
 }
 
+/// How many push attempts the log would show.
+fn attempts_recorded(records: &[tca_core::logging::Record]) -> usize {
+    let attempted = tca_core::logging::Field::Kind("attempted");
+    records
+        .iter()
+        .filter(|record| record.fields.contains(&attempted))
+        .count()
+}
+
 #[test]
 fn a_failed_push_backs_off_and_is_not_retried_before_its_time() {
     let (base, requests, extra, _guard) = scripted(vec![Exchange {
@@ -1198,7 +1207,10 @@ fn a_failed_push_backs_off_and_is_not_retried_before_its_time() {
     pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
 
     let at = now();
-    let report = Sync::new().push_pending(&store, &creds, at).unwrap();
+    let (report, records) =
+        tca_core::logging::capture(|| Sync::new().push_pending(&store, &creds, at));
+    let report = report.unwrap();
+    assert_eq!(attempts_recorded(&records), 1);
     assert_eq!((report.pushed, report.deferred), (0, 1));
     let change = &lock(&store).pending_changes().unwrap()[0];
     assert_eq!(change.attempts, 1);
@@ -1211,7 +1223,10 @@ fn a_failed_push_backs_off_and_is_not_retried_before_its_time() {
     // Before its time the change is deferred without touching the server:
     // the fake has no second exchange to answer with, and its tracker
     // proves exactly one request ever arrived.
-    let report = Sync::new().push_pending(&store, &creds, at).unwrap();
+    let (report, records) =
+        tca_core::logging::capture(|| Sync::new().push_pending(&store, &creds, at));
+    let report = report.unwrap();
+    assert_eq!(attempts_recorded(&records), 0, "not tried, so not recorded");
     assert_eq!((report.pushed, report.deferred), (0, 1));
     let seen = requests
         .recv_timeout(std::time::Duration::from_secs(10))

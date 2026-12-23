@@ -369,6 +369,11 @@ export type ApiError = {
 	 *  presence, not the kind, is what opens the Advanced field.
 	 */
 	tried?: string[] | null,
+	/**
+	 *  On `internal` only: the short reference of the redacted record this
+	 *  failure left in the log, so a report can be tied to that exact event.
+	 */
+	diagnosticId?: string | null,
 };
 
 /**  One attendee's availability for a meeting being planned. */
