@@ -5,6 +5,17 @@ A beautiful, local-first desktop calendar for CalDAV, built with Tauri 2 and Sve
 > [!WARNING]
 > **This project is under development and not finished.** Anything may change at any time without backward compatibility.
 
+## Clockodo
+
+tca can connect to a [Clockodo](https://www.clockodo.com/) account with your login email and personal API key, which you find in Clockodo under Personal data. The key is kept in your system's keyring. With it you can:
+
+- see your Time entries, Absences and Nonbusiness days beside your Events, and your Target hours for the week
+- book Time entries, from an Event or without one, and edit, move or delete them
+- book Absences
+- set a color, a default Project and a default Service per Customer
+
+tca is not an official Clockodo app and is not affiliated with Clockodo.
+
 ## Building
 
 ```sh
