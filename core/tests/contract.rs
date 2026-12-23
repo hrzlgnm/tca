@@ -8374,3 +8374,125 @@ fn a_planned_event_neither_renames_nor_reorders_people_already_met() {
         ])
     );
 }
+
+/// A Calendar on a scheduling server whose people were met before today:
+/// Ann long ago, Bob yesterday.
+fn calendar_with_ann_and_bob(f: &Fixture) -> CalendarId {
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let cal = empty_calendar(f, "people");
+    for (uid, days, attendee) in [
+        ("ann", 40, "ATTENDEE;CN=Ann Lee:mailto:ann@example.org"),
+        ("bob", 1, "ATTENDEE;CN=Bob:mailto:bob@example.org"),
+    ] {
+        let start = from_now(-days * 24 * 60).strftime("DTSTART:%Y%m%dT%H%M%SZ");
+        store_people(f, cal, uid, &[&start.to_string(), attendee]);
+    }
+    // An Event of the user's own, far ahead, to invite people to.
+    let start = from_now(30 * 24 * 60).strftime("DTSTART:%Y%m%dT%H%M%SZ");
+    store_people(f, cal, "mine", &[&start.to_string(), "SUMMARY:Mine"]);
+    cal
+}
+
+/// The addresses suggested at this very moment, in order.
+fn suggested_now(f: &Fixture, cal: CalendarId) -> Vec<String> {
+    let now = jiff::Timestamp::now().to_string();
+    contract::list_attendee_suggestions(&f.store, cal.raw(), &now)
+        .unwrap()
+        .into_iter()
+        .map(|person| person.email)
+        .collect()
+}
+
+#[test]
+fn inviting_someone_to_an_event_suggests_them_first() {
+    let mut f = fixture();
+    let cal = calendar_with_ann_and_bob(&f);
+    assert_eq!(
+        suggested_now(&f, cal),
+        ["bob@example.org", "ann@example.org"]
+    );
+
+    contract::update_event(
+        &mut f.store,
+        &id(cal, "mine", None),
+        &inviting(vec![invited("ANN@example.org")]),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+
+    let now = jiff::Timestamp::now().to_string();
+    assert_eq!(
+        json_of(contract::list_attendee_suggestions(&f.store, cal.raw(), &now).unwrap()),
+        json!([
+            // Invited without a name, Ann keeps the one she was met by.
+            { "email": "ann@example.org", "name": "Ann Lee" },
+            { "email": "bob@example.org", "name": "Bob" },
+        ])
+    );
+}
+
+#[test]
+fn someone_new_is_suggested_as_soon_as_a_planned_event_invites_them() {
+    let mut f = fixture();
+    let cal = calendar_with_ann_and_bob(&f);
+    let day = from_now(7 * 24 * 60).strftime("%Y-%m-%d").to_string();
+    let new: NewEvent = serde_json::from_value(json!({
+        "calendarId": cal.raw(), "title": "Kick-off",
+        "start": format!("{day}T09:00"), "end": format!("{day}T10:00"),
+        "attendees": [
+            {"address": "dana@example.org", "name": "Dana", "role": "required"},
+        ],
+    }))
+    .unwrap();
+    contract::create_event(&mut f.store, &new, "UTC").unwrap();
+
+    assert_eq!(
+        suggested_now(&f, cal),
+        ["dana@example.org", "bob@example.org", "ann@example.org"]
+    );
+    // Only in the Calendar they were invited in.
+    assert!(!suggested_now(&f, f.cal).contains(&"dana@example.org".to_owned()));
+}
+
+#[test]
+fn only_adding_someone_counts_as_inviting_them() {
+    let mut f = fixture();
+    let cal = calendar_with_ann_and_bob(&f);
+    let start = from_now(20 * 24 * 60).strftime("DTSTART:%Y%m%dT%H%M%SZ");
+    // Synced with Ann already on it: the user added nobody.
+    store_people(
+        &f,
+        cal,
+        "standing",
+        &[
+            &start.to_string(),
+            "ORGANIZER:mailto:me@example.org",
+            "ATTENDEE:mailto:ann@example.org",
+        ],
+    );
+    let optional = AttendeeInput {
+        role: AttendeeRole::Optional,
+        ..invited("ann@example.org")
+    };
+    for (before, after) in [
+        (vec![invited("ann@example.org")], vec![optional.clone()]),
+        (vec![optional], vec![]),
+    ] {
+        contract::update_event(
+            &mut f.store,
+            &id(cal, "standing", None),
+            &EventFields {
+                attendees: Some(AttendeesEdit { before, after }),
+                ..EventFields::default()
+            },
+            Scope::All,
+            "UTC",
+        )
+        .unwrap();
+        assert_eq!(
+            suggested_now(&f, cal),
+            ["bob@example.org", "ann@example.org"]
+        );
+    }
+}

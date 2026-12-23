@@ -7,9 +7,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use jiff::Timestamp;
+
 use crate::{
     contract::{ApiError, ErrorKind, Partstat},
     ical::{AttendeeChange, AttendeeRole, Party, People, bare_address},
+    store::{CalendarId, LearnedContact, Store},
     views,
 };
 
@@ -166,6 +169,28 @@ pub(crate) fn edits(
         })?),
     };
     Ok((organizer, changes))
+}
+
+/// Remembers whom a saved edit added, so attendee suggestions offer them
+/// first. Called once the edit is queued: failing here must not make the
+/// saved edit look refused, so it only costs the suggestion.
+pub(crate) fn remember_invited(store: &Store, calendar: CalendarId, changes: &[AttendeeChange]) {
+    let added: Vec<_> = changes
+        .iter()
+        .filter_map(|change| match change {
+            AttendeeChange::Add { address, name, .. } => Some(LearnedContact {
+                address: address.clone(),
+                name: name.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    if added.is_empty() {
+        return;
+    }
+    if let Err(err) = store.record_invited(calendar, &added, Timestamp::now()) {
+        eprintln!("tca: invited people not remembered for suggestions: {err}");
+    }
 }
 
 /// The list with bare addresses, blank names dropped, and each address once.

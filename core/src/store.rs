@@ -541,16 +541,17 @@ ALTER TABLE resources ADD COLUMN last_seen_raw BLOB;
 -- The people a Calendar's Events name (#594), learned as each Event resource
 -- is stored, to suggest as attendees. Local only, and cumulative: removing an
 -- Event forgets nobody, removing the Calendar forgets everybody. One row per
--- person and Event start (coarse, in Unix seconds), so that a read can leave
--- out what Events still to come say; name is the one given at that start.
+-- person and time, in Unix seconds: an Event's (coarse) start, so that a read
+-- can leave out what Events still to come say, or the moment the user invited
+-- them. name is the one given then.
 -- contacts_filled = 0 means the resources stored before this table existed
 -- are still to be read.
 CREATE TABLE learned_contacts (
     calendar_id INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE,
     address     TEXT NOT NULL COLLATE NOCASE,
-    start       INTEGER NOT NULL,
+    at          INTEGER NOT NULL,
     name        TEXT,
-    PRIMARY KEY (calendar_id, address, start)
+    PRIMARY KEY (calendar_id, address, at)
 ) STRICT, WITHOUT ROWID;
 ALTER TABLE calendars ADD COLUMN contacts_filled INTEGER NOT NULL DEFAULT 0;
 "#,
@@ -1428,8 +1429,9 @@ impl Store {
         Ok(found)
     }
 
-    /// The people `calendar`'s Events started before `now` name, the most
-    /// recently met first and never the user. Empty for an unknown Calendar.
+    /// The people met at `calendar`'s Events started by `now` or invited by
+    /// then, the most recent first and never the user. Empty for an unknown
+    /// Calendar.
     pub fn attendee_suggestions(
         &self,
         calendar: CalendarId,
@@ -1439,16 +1441,16 @@ impl Store {
         let me = self.user_addresses(calendar)?;
         let mut stmt = self.conn.prepare(
             "SELECT address, latest_name FROM (
-                 SELECT address, max(start) AS last_start,
+                 SELECT address, max(at) AS last_at,
                         (SELECT name FROM learned_contacts AS named
                           WHERE named.calendar_id = met.calendar_id
                             AND named.address = met.address
-                            AND named.start < ?2 AND named.name IS NOT NULL
-                          ORDER BY named.start DESC LIMIT 1) AS latest_name
+                            AND named.at <= ?2 AND named.name IS NOT NULL
+                          ORDER BY named.at DESC LIMIT 1) AS latest_name
                    FROM learned_contacts AS met
-                  WHERE calendar_id = ?1 AND start < ?2
+                  WHERE calendar_id = ?1 AND at <= ?2
                   GROUP BY address)
-              ORDER BY last_start DESC, ifnull(latest_name, address) COLLATE NOCASE, address",
+              ORDER BY last_at DESC, ifnull(latest_name, address) COLLATE NOCASE, address",
         )?;
         let rows = stmt.query_map(params![calendar.0, now.as_second()], |row| {
             Ok(LearnedContact {
@@ -1490,6 +1492,19 @@ impl Store {
             "UPDATE calendars SET contacts_filled = 1 WHERE id = ?1",
             [calendar.0],
         )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Remembers that the user invited `people` in `calendar` at `now`.
+    pub fn record_invited(
+        &self,
+        calendar: CalendarId,
+        people: &[LearnedContact],
+        now: Timestamp,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        insert_contacts(&tx, calendar, now.as_second(), people)?;
         tx.commit()?;
         Ok(())
     }
@@ -4201,18 +4216,28 @@ fn learn_contacts(conn: &Connection, calendar: CalendarId, raw: &[u8]) -> Result
             None => found.push(LearnedContact { address, name }),
         }
     }
+    insert_contacts(conn, calendar, start, &found)
+}
+
+/// Notes that `calendar` met or invited `people` at `at`.
+fn insert_contacts(
+    conn: &Connection,
+    calendar: CalendarId,
+    at: i64,
+    people: &[LearnedContact],
+) -> Result<(), StoreError> {
     let mut stmt = conn.prepare_cached(
         // Every row of a person keeps the first spelling of the address.
-        "INSERT INTO learned_contacts (calendar_id, address, start, name)
+        "INSERT INTO learned_contacts (calendar_id, address, at, name)
          VALUES (?1,
                  ifnull((SELECT address FROM learned_contacts
                           WHERE calendar_id = ?1 AND address = ?2 LIMIT 1), ?2),
                  ?3, ?4)
-         ON CONFLICT (calendar_id, address, start) DO UPDATE
+         ON CONFLICT (calendar_id, address, at) DO UPDATE
          SET name = ifnull(excluded.name, name)",
     )?;
-    for LearnedContact { address, name } in found {
-        stmt.execute(params![calendar.0, address, start, name])?;
+    for LearnedContact { address, name } in people {
+        stmt.execute(params![calendar.0, address, at, name])?;
     }
     Ok(())
 }

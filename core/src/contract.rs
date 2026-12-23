@@ -1937,6 +1937,7 @@ pub fn create_event(
     }
     .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?;
     pending::queue_create(store, calendar.id, &href, &raw).map_err(pending_error)?;
+    attendees::remember_invited(store, calendar.id, &changes.attendees);
     let id = OccurrenceId {
         calendar_id: new.calendar_id,
         uid,
@@ -2668,9 +2669,9 @@ pub fn list_known_categories(store: &Store) -> Result<Vec<String>, ApiError> {
     preferences::list_known_categories(store)
 }
 
-/// The organizers and attendees of the Calendar's Events that started before
-/// `now` (RFC 3339), the most recently met first and never the user. Only
-/// that Calendar's: empty when it is unknown or removed.
+/// The people of the Calendar's Events that started by `now` (RFC 3339) and
+/// those the user invited in it, the most recently met or invited first and
+/// never the user. Only that Calendar's: empty when it is unknown or removed.
 pub fn list_attendee_suggestions(
     store: &Store,
     calendar_id: i64,
