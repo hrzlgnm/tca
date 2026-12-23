@@ -1235,8 +1235,9 @@
   /** Its Calendar is listed and still on the server. */
   const calendarPresent = (occurrence: OccurrenceView) =>
     calendars.some((calendar) => calendar.id === occurrence.id.calendarId && !calendar.gone)
-  /** Whether the Occurrence can be deleted: any Event whose Calendar is
-   * writable, enabled and present, whoever organizes it. */
+  /** Whether the Occurrence can be deleted: its Calendar is writable,
+   * enabled and present, whoever organizes it. The core still refuses
+   * another organizer's when it knows no address for the user. */
   const deletable = (occurrence: OccurrenceView) =>
     !occurrence.readOnly ||
     (!occurrence.calendarReadOnly && !occurrence.calendarDisabled && calendarPresent(occurrence))
@@ -2092,6 +2093,8 @@
   let asking = $state<{
     occurrence: OccurrenceView
     title: string
+    /** Asked instead of which Occurrences. */
+    question?: string
     /** The scopes to offer, when not every one applies. */
     available?: Scope[]
     apply: (scope: Scope) => void
@@ -2256,16 +2259,16 @@
     // (a card of its own in a resource that no longer repeats) goes alone;
     // the former Primary stays.
     if (occurrence.isInvitation) return run('all')
-    // Any other meeting of someone else's goes whole too, but it may be the
-    // user's own under an old address: ask before more than this card goes.
+    // Any other read-only Event that can be deleted, and that the user does
+    // not organize, is someone else's Meeting. It goes whole too, but never
+    // unasked: they are not in it, and the server may tell those who are.
     const theirs = occurrence.readOnly && !occurrence.unscheduled
-    if (!occurrence.isSeries && !(theirs && occurrence.isOverride)) {
-      return run(occurrence.isOverride ? 'thisOne' : 'all')
-    }
+    if (!occurrence.isSeries && !theirs) return run(occurrence.isOverride ? 'thisOne' : 'all')
     anchorOf = cardElement(occurrence)
     asking = {
       occurrence,
       title: 'Delete',
+      question: theirs ? 'Delete the whole Meeting? The server may tell the others.' : undefined,
       available: theirs ? ['all'] : undefined,
       apply: (scope) => {
         asking = null
@@ -4805,7 +4808,7 @@
       onclose={prompt.revert}
     >
       <ScopePrompt
-        title="{prompt.title}: which Occurrences?"
+        title={prompt.question ?? `${prompt.title}: which Occurrences?`}
         available={prompt.available ?? (prompt.occurrence.isFirst ? ['thisOne', 'all'] : undefined)}
         onpick={prompt.apply}
         oncancel={prompt.revert}

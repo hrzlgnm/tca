@@ -1395,11 +1395,10 @@ impl Sync {
                 }
             }
             // Any other delete must not reach a meeting that is by now
-            // another organizer's, unless it is an Invitation: deleting one
-            // whole is the user's choice.
+            // another organizer's: that is not what the user deleted.
             if !theirs && let Ok(event) = EventResource::parse(&fresh.raw) {
                 let me = lock(store).user_addresses(calendar.id)?;
-                if event.organized_by_another(&me) && (me.is_empty() || !event.is_invitation(&me)) {
+                if event.organized_by_another(&me) {
                     return Ok(Outcome::at(
                         OutcomeKind::Conflict(pending::READ_ONLY.into()),
                         change.revision,

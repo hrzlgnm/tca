@@ -2432,7 +2432,7 @@ test('Delete on a selected Invitation deletes the whole resource, gone at once',
   releaseDelete()
 })
 
-test('a Series someone else organizes without me stays read-only, and is deleted whole once confirmed', async () => {
+test('a Meeting someone else organizes without me stays read-only, and is deleted whole once confirmed', async () => {
   const hosted = timed('Hosted', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
     readOnly: true,
     isSeries: true,
@@ -2452,8 +2452,9 @@ test('a Series someone else organizes without me stays read-only, and is deleted
   expect(popover.textContent).toContain('Only its organizer can change it; Delete removes it.')
   await fireEvent.click(within(popover).getByRole('button', { name: 'Delete' }))
 
-  // Only the whole Series can go, and not without asking.
+  // Only the whole Meeting can go, and not without asking.
   const all = await screen.findByRole('option', { name: /^All/ })
+  expect(screen.getByRole('listbox').textContent).toContain('The server may tell the others.')
   expect(all.getAttribute('aria-disabled')).not.toBe('true')
   for (const name of [/^This one/, /^This and following/]) {
     const option = screen.queryByRole('option', { name })
@@ -2465,7 +2466,23 @@ test('a Series someone else organizes without me stays read-only, and is deleted
   expect(sent[0]).toEqual(['delete_event', { id: hosted.id, scope: 'all', displayZone: 'UTC' }])
 })
 
-test('an Event someone else organizes in a Read-only Calendar offers no Delete', async () => {
+test('Delete on a one-off Meeting someone else organizes without me asks first', async () => {
+  const hosted = timed('Hosted', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    readOnly: true,
+  })
+  const sent = serve([hosted], { delete_event: () => result() })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Hosted/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  const all = await screen.findByRole('option', { name: /^All/ })
+  expect(sent).toEqual([])
+  await fireEvent.click(all)
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0]).toEqual(['delete_event', { id: hosted.id, scope: 'all', displayZone: 'UTC' }])
+})
+
+test('a Meeting someone else organizes in a Read-only Calendar offers no Delete', async () => {
   const hosted = timed('Hosted', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
     readOnly: true,
     calendarReadOnly: true,

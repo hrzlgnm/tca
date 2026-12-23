@@ -3003,14 +3003,14 @@ pub(crate) fn writable(calendar: &StoredCalendar) -> Result<(), ApiError> {
 /// The scope a card really reaches: a retained Override (a card of a
 /// resource that no longer repeats) is its own component, so the "all" a
 /// non-Series UI sends means "this one" for it, never the former Primary.
-/// Another organizer's meeting (`theirs`) stays whole.
+/// `stays_whole` keeps the resource together, as for an Invitation.
 pub(crate) fn card_scope(
     local: &LocalEvent,
     id: &OccurrenceId,
     scope: Scope,
-    theirs: bool,
+    stays_whole: bool,
 ) -> Scope {
-    if !theirs && id.recurrence_id.is_some() && !local.event.is_series() {
+    if !stays_whole && id.recurrence_id.is_some() && !local.event.is_series() {
         Scope::ThisOne
     } else {
         scope

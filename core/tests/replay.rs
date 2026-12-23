@@ -483,7 +483,7 @@ fn an_edit_of_a_meeting_pushes_only_while_the_user_organizes_it() {
 }
 
 #[test]
-fn a_delete_of_a_foreign_meeting_conflicts_when_the_copy_no_longer_is_one() {
+fn a_delete_of_another_organizers_meeting_conflicts_when_the_copy_no_longer_is_one() {
     for (name, served, reason) in [
         (
             "organized by me",
@@ -5830,6 +5830,27 @@ fn a_reply_to_a_cancelled_invitation_settles_silently() {
     assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
     meeting.requests();
     assert!(lock(&meeting.store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_delete_of_my_event_never_reaches_an_invitation_that_took_its_place() {
+    let meeting = Meeting::new(
+        &hosted(),
+        vec![answer(
+            "GET",
+            "/cal/a.ics",
+            "200 OK",
+            INVITATION,
+            Some("\"1\""),
+        )],
+    );
+    pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), false).unwrap();
+    assert_eq!(meeting.push().conflicts, 1);
+    meeting.requests();
+    assert_eq!(
+        meeting.only_state(),
+        ChangeState::Conflict(pending::READ_ONLY.into())
+    );
 }
 
 #[test]
