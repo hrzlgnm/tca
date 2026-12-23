@@ -89,6 +89,8 @@ interface Served {
   hiddenOccurrences?: OccurrenceView[]
   /** What `delete_time_entry` rejects with (#221). */
   deleteError?: unknown
+  /** Restricts `deleteError` to this entry id (#616 multi-entry runs). */
+  deleteErrorFor?: number
   /** An entry Clockodo really booked despite an uncertain answer (#221):
    * the next range read shows it. */
   landedOnUncertain?: TimeEntryView
@@ -221,7 +223,10 @@ function serve(served: Served) {
         if (index >= 0) live.splice(index, 1)
         return null
       }
-      if (served.deleteError) {
+      if (
+        served.deleteError &&
+        (served.deleteErrorFor === undefined || entryId === served.deleteErrorFor)
+      ) {
         const fail = () => {
           throw served.deleteError
         }
@@ -1749,6 +1754,353 @@ test('the overlap warning shows for a manual entry but never blocks it (#126)', 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
 })
 
+const coveringSuggestion = {
+  choice: { customerId: 1, projectId: null, subprojectId: null, serviceId: 5, billable: true },
+  customer: 'Acme',
+  project: null,
+  subproject: null,
+  service: 'Meetings',
+}
+const smallEntry = aTimeEntry({
+  id: 7,
+  start: '2026-12-14T10:30:00Z',
+  end: '2026-12-14T10:45:00Z',
+  text: 'Stand-up',
+})
+
+/** Opens the Track dialog on the 10:00–12:00 Planning Event, which fully
+ * covers `small` (10:30–10:45) unless a test moves it. */
+async function openCoveringBooking() {
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  return screen.findByRole('dialog', { name: 'Track in Clockodo' })
+}
+
+test('booking over a smaller entry offers to delete it, and does (#616)', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T12:00:00Z')
+  const calls = serve({
+    tracker: ada,
+    occurrences: [planning],
+    entries: [smallEntry],
+    booked,
+    suggestion: coveringSuggestion,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dialog = await openCoveringBooking()
+  const choice = within(dialog).getByRole('checkbox', { name: /Delete 1 covered Time entry/ })
+  expect(choice).toHaveProperty('checked', true)
+  expect(dialog.textContent).toContain('15m')
+  expect(dialog.textContent).toContain('10:30–10:45')
+  expect(dialog.textContent).toContain('Website · Design')
+  await fireEvent.click(within(dialog).getByRole('button', { name: BOOK }))
+
+  await waitFor(() =>
+    expect(calls).toContainEqual(['delete_time_entry', { entryId: 7, zone: 'UTC' }]),
+  )
+  const commands = calls.map(([cmd]) => cmd)
+  expect(commands.indexOf('delete_time_entry')).toBeGreaterThan(commands.indexOf('book_tracking'))
+  expect(await screen.findByText(/Deleted 1 covered entry/)).toBeTruthy()
+  await waitFor(() => expect(screen.queryByRole('button', { name: /Stand-up/ })).toBeNull())
+})
+
+test('turning the covered choice off keeps every covered entry (#616)', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T12:00:00Z')
+  const calls = serve({
+    tracker: ada,
+    occurrences: [planning],
+    entries: [smallEntry],
+    booked,
+    suggestion: coveringSuggestion,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dialog = await openCoveringBooking()
+  await fireEvent.click(within(dialog).getByRole('checkbox', { name: /Delete 1 covered/ }))
+  // Stepping into Change and back to the confirm keeps the choice (#616).
+  await fireEvent.click(within(dialog).getByRole('button', { name: /^Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  const confirm = await screen.findByRole('dialog', { name: 'Track in Clockodo' })
+  expect(within(confirm).getByRole('checkbox', { name: /Delete 1 covered/ })).toHaveProperty(
+    'checked',
+    false,
+  )
+  await fireEvent.click(within(confirm).getByRole('button', { name: BOOK }))
+
+  const toast = await screen.findByText(/Booked 1h/)
+  expect(toast.textContent).not.toContain('Deleted')
+  expect(calls.map(([cmd]) => cmd)).not.toContain('delete_time_entry')
+  expect(await screen.findByRole('button', { name: /Stand-up/ })).toBeTruthy()
+})
+
+test('a failed booking deletes no covered entry (#616)', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T12:00:00Z')
+  const calls = serve({
+    tracker: ada,
+    occurrences: [planning],
+    entries: [smallEntry],
+    booked,
+    suggestion: coveringSuggestion,
+    bookError: { kind: 'internal', message: 'Clockodo refused the booking' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dialog = await openCoveringBooking()
+  expect(within(dialog).getByRole('checkbox', { name: /Delete 1 covered/ })).toBeTruthy()
+  await fireEvent.click(within(dialog).getByRole('button', { name: BOOK }))
+
+  expect((await screen.findByRole('alert')).textContent).toContain('Clockodo refused the booking')
+  expect(calls.map(([cmd]) => cmd)).not.toContain('delete_time_entry')
+  expect(screen.getByRole('button', { name: /Stand-up/ })).toBeTruthy()
+})
+
+test('a failed covered deletion keeps the booking and reports what remains (#616)', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T12:00:00Z')
+  const calls = serve({
+    tracker: ada,
+    occurrences: [planning],
+    entries: [smallEntry],
+    booked,
+    suggestion: coveringSuggestion,
+    deleteError: { kind: 'internal', message: 'Clockodo refused the deletion' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dialog = await openCoveringBooking()
+  await fireEvent.click(within(dialog).getByRole('button', { name: BOOK }))
+
+  await waitFor(() =>
+    expect(calls).toContainEqual(['delete_time_entry', { entryId: 7, zone: 'UTC' }]),
+  )
+  const toast = await screen.findByText(/could not be deleted/)
+  expect(toast.textContent).toContain('Clockodo refused the deletion')
+  expect(toast.textContent).toContain('1 covered entry was not deleted')
+  // The booking stands and the covered entry came back from Clockodo.
+  expect(await screen.findByRole('button', { name: /Stand-up/ })).toBeTruthy()
+})
+
+test('an uncertain booking deletes no covered entry (#616)', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T12:00:00Z')
+  const calls = serve({
+    tracker: ada,
+    occurrences: [planning],
+    entries: [smallEntry],
+    booked,
+    suggestion: coveringSuggestion,
+    bookError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dialog = await openCoveringBooking()
+  await fireEvent.click(within(dialog).getByRole('button', { name: BOOK }))
+
+  expect((await screen.findByRole('alert')).textContent).toContain('Clockodo did not answer')
+  expect(calls.map(([cmd]) => cmd)).not.toContain('delete_time_entry')
+  expect(screen.getByRole('button', { name: /Stand-up/ })).toBeTruthy()
+})
+
+test('a stopped covered run deletes in order, then says what remains (#616)', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T12:00:00Z')
+  const first = aTimeEntry({
+    id: 7,
+    start: '2026-12-14T10:15:00Z',
+    end: '2026-12-14T10:30:00Z',
+    text: 'Stand-up',
+  })
+  const second = aTimeEntry({
+    id: 8,
+    start: '2026-12-14T10:45:00Z',
+    end: '2026-12-14T11:00:00Z',
+    text: 'Review',
+  })
+  const calls = serve({
+    tracker: ada,
+    occurrences: [planning],
+    entries: [second, first],
+    booked,
+    suggestion: coveringSuggestion,
+    deleteError: { kind: 'internal', message: 'Clockodo refused the deletion' },
+    deleteErrorFor: 8,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dialog = await openCoveringBooking()
+  expect(
+    within(dialog).getByRole('checkbox', { name: /Delete 2 covered Time entries/ }),
+  ).toBeTruthy()
+  await fireEvent.click(within(dialog).getByRole('button', { name: BOOK }))
+
+  await waitFor(() =>
+    expect(calls.filter(([cmd]) => cmd === 'delete_time_entry').map(([, args]) => args)).toEqual([
+      { entryId: 7, zone: 'UTC' },
+      { entryId: 8, zone: 'UTC' },
+    ]),
+  )
+  const toast = await screen.findByText(/could not be deleted/)
+  expect(toast.textContent).toContain('1 covered entry was already deleted')
+  expect(toast.textContent).toContain('1 covered entry was not deleted')
+  // The first stayed deleted; the refused one came back from Clockodo.
+  await waitFor(() => expect(screen.queryByRole('button', { name: /Stand-up/ })).toBeNull())
+  expect(await screen.findByRole('button', { name: /Review/ })).toBeTruthy()
+})
+
+test('a failed save gives focus back to the covered choice it disabled (#616)', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T12:00:00Z')
+  serve({
+    tracker: ada,
+    occurrences: [planning],
+    entries: [smallEntry],
+    booked,
+    suggestion: coveringSuggestion,
+    bookError: { kind: 'internal', message: 'Clockodo refused the booking' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dialog = await openCoveringBooking()
+  const box = within(dialog).getByRole('checkbox', { name: /Delete 1 covered/ })
+  box.focus()
+  await fireEvent.keyDown(box, { key: 'Enter' })
+  // A browser drops focus off a checkbox the moment it is disabled; jsdom
+  // keeps it, so the drop is played here to observe the restore.
+  ;(box as HTMLInputElement).blur()
+
+  await screen.findByRole('alert')
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole('checkbox', { name: /Delete 1 covered/ }),
+    ),
+  )
+})
+
+test('a read-only covered entry is never offered for deletion (#616)', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T12:00:00Z')
+  serve({
+    tracker: ada,
+    occurrences: [planning],
+    entries: [{ ...smallEntry, clipped: true }],
+    booked,
+    suggestion: coveringSuggestion,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dialog = await openCoveringBooking()
+  expect(await within(dialog).findByText(/^Overlaps/)).toBeTruthy()
+  expect(within(dialog).queryByRole('checkbox', { name: /covered/ })).toBeNull()
+  expect(within(dialog).getByRole('button', { name: BOOK })).toHaveProperty('disabled', false)
+})
+
+test('an entry already being deleted is not offered as covered (#616)', async () => {
+  let releaseDelete!: () => void
+  serve({
+    tracker: ada,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T12:00:00Z')],
+    entries: [smallEntry],
+    pickers: entryPickers,
+    suggestion: coveringSuggestion,
+    deleteGate: new Promise<void>((resolve) => (releaseDelete = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Stand-up/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: /Stand-up/ })).toBeNull())
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  const dialog = await openCoveringBooking()
+  expect(await within(dialog).findByText(/^Overlaps 15m of tracked time/)).toBeTruthy()
+  expect(within(dialog).queryByRole('checkbox', { name: /covered/ })).toBeNull()
+  releaseDelete()
+})
+
+test('editing an entry over a smaller one offers the same deletion on Save (#616)', async () => {
+  const inside = aTimeEntry({
+    id: 2,
+    start: '2026-12-14T09:30:00Z',
+    end: '2026-12-14T09:45:00Z',
+    text: 'Review',
+  })
+  const calls = serve({ tracker: ada, entries: [mockups, inside], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Mockups/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'tca' }))
+  await screen.findByRole('button', { name: /^Save/ })
+  await setTime('End', '10:00')
+  const dialog = screen.getByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(within(dialog).getByRole('checkbox', { name: /Delete 1 covered Time entry/ })).toBeTruthy()
+  await fireEvent.click(within(dialog).getByRole('button', { name: /^Save/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  await waitFor(() =>
+    expect(calls).toContainEqual(['delete_time_entry', { entryId: 2, zone: 'UTC' }]),
+  )
+  expect(await screen.findByText(/Deleted 1 covered entry/)).toBeTruthy()
+  await waitFor(() => expect(screen.queryByRole('button', { name: /Review/ })).toBeNull())
+})
+
+test('copying an entry over a smaller one offers the same deletion (#616)', async () => {
+  const inside = aTimeEntry({
+    id: 7,
+    start: '2026-12-14T11:45:00Z',
+    end: '2026-12-14T12:00:00Z',
+    text: 'Stand-up',
+  })
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups, inside],
+    booked: manualBooked,
+    pickers: entryPickers,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Mockups/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(12)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, ctrlKey: true, shiftKey: true, pointerId: 1 })
+
+  const dialog = await screen.findByRole('dialog', { name: 'Copy a Time entry in Clockodo' })
+  expect(
+    await within(dialog).findByRole('checkbox', { name: /Delete 1 covered Time entry/ }),
+  ).toBeTruthy()
+  await fireEvent.click(within(dialog).getByRole('button', { name: BOOK }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  await waitFor(() =>
+    expect(calls).toContainEqual(['delete_time_entry', { entryId: 7, zone: 'UTC' }]),
+  )
+  expect(await screen.findByText(/Deleted 1 covered entry/)).toBeTruthy()
+})
+
+test('a direct lane drop over a covered entry deletes nothing (#616)', async () => {
+  const inside = aTimeEntry({
+    id: 2,
+    start: '2026-12-14T09:30:00Z',
+    end: '2026-12-14T09:45:00Z',
+    text: 'Review',
+  })
+  const calls = serve({ tracker: ada, entries: [mockups, inside] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Mockups/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(9.5)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  expect(await screen.findByText(/Overlaps 15m of tracked time/)).toBeTruthy()
+  expect(calls.map(([cmd]) => cmd)).not.toContain('delete_time_entry')
+  expect(screen.getByRole('button', { name: /Review/ })).toBeTruthy()
+})
+
 test('clicking a lane entry edits it without offering Undo (#126)', async () => {
   const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
   render(WeekView, { zone: 'UTC' })
@@ -2877,6 +3229,8 @@ test('a fully tracked Event looks like any other and still books, with the overl
   await fireEvent.keyDown(window, { key: 'c' })
   const dialog = await screen.findByRole('dialog', { name: 'Track in Clockodo' })
   expect(await within(dialog).findByText(/^Overlaps 1h of tracked time/)).toBeTruthy()
+  // An entry with exactly the Event's span is a duplicate, not eaten (#616).
+  expect(within(dialog).queryByRole('checkbox', { name: /covered/ })).toBeNull()
   expect(within(dialog).getByRole('button', { name: BOOK })).toHaveProperty('disabled', false)
 })
 

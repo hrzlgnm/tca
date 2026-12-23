@@ -164,6 +164,10 @@ _Avoid_: Clockodo account, integration
 A span of work recorded in the Time tracker, shown next to Events but never one of them.
 _Avoid_: Clock entry, tracked event, booking
 
+**Covered Time entry**:
+A **Time entry** lying fully inside a span being saved in the Track dialog and strictly shorter than it, so saving offers to delete it after the covering write lands (#616). An equal span is a duplicate, not covered; a partial overlap is never covered.
+_Avoid_: Overlapping entry, eaten-up entry
+
 **Absence**:
 A period of time off requested for the connected login in the Time tracker (e.g. vacation or sick leave), whether approved or still pending approval; a declined or rejected request is not an Absence. An Absence can cover whole days, half of a single day, or — for overtime reduction — a number of hours. Only an Absence covering whole days blocks a **Time entry**: the Time tracker doesn't say which half a half day takes off. A day with an Absence has no **Coffee break**.
 _Avoid_: Holiday, day off

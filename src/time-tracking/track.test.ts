@@ -6,7 +6,9 @@ import type { Choice, Pickers, TimeEntryView } from '../contract'
 import {
   allowedServices,
   bookedText,
+  coveredEntries,
   createChoiceCache,
+  entryReadOnlyReason,
   overlapText,
   singletonService,
   stepsFor,
@@ -188,6 +190,72 @@ describe('the overlap warning', () => {
 
   it('is silent when nothing overlaps, including entries that only touch', () => {
     expect(overlapText(lane, '2026-12-14T09:00:00Z', '2026-12-14T10:00:00Z')).toBeNull()
+  })
+})
+
+describe('covered entries (#616)', () => {
+  const at = (id: number, start: string, end: string, service = 'Meetings'): TimeEntryView => ({
+    ...entry(start, end, 'tca', service),
+    id,
+  })
+  const lane = [
+    at(3, '2026-12-14T08:30:00Z', '2026-12-14T08:45:00Z'),
+    at(1, '2026-12-14T08:00:00Z', '2026-12-14T08:15:00Z'),
+    at(2, '2026-12-14T08:00:00Z', '2026-12-14T08:10:00Z', 'Development'),
+    at(4, '2026-12-14T09:30:00Z', '2026-12-14T10:30:00Z'),
+    at(5, '2026-12-14T07:00:00Z', '2026-12-14T08:00:00Z'),
+    at(6, '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
+    at(-1, '2026-12-14T08:15:00Z', '2026-12-14T08:30:00Z'),
+  ]
+
+  it('takes every strictly smaller entry fully inside the span, in lane order', () => {
+    const covered = coveredEntries(lane, '2026-12-14T08:00:00Z', '2026-12-14T10:00:00Z')
+    expect(covered.map((one) => one.id)).toEqual([1, 2, 3])
+  })
+
+  it('ignores partial overlaps, touching edges, equal spans and larger entries', () => {
+    // id 4 starts inside but ends outside; id 5 only touches the start edge;
+    // id 6 only touches the end edge.
+    expect(
+      coveredEntries(lane, '2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z').map((one) => one.id),
+    ).toEqual([1, 2, 3])
+    // An equal span is a duplicate, not eaten.
+    expect(
+      coveredEntries(lane, '2026-12-14T08:00:00Z', '2026-12-14T08:15:00Z').map((one) => one.id),
+    ).toEqual([2])
+    // A larger existing entry containing the span covers nothing.
+    expect(coveredEntries(lane, '2026-12-14T09:45:00Z', '2026-12-14T10:15:00Z')).toEqual([])
+  })
+
+  it('never offers the excluded entry or a pending projection', () => {
+    const covered = coveredEntries(lane, '2026-12-14T08:00:00Z', '2026-12-14T10:00:00Z', 1)
+    expect(covered.map((one) => one.id)).toEqual([2, 3])
+  })
+
+  it('says why a lane entry is read-only, so the dialog never offers it (#616)', () => {
+    const plain = at(1, '2026-12-14T08:00:00Z', '2026-12-14T08:15:00Z')
+    const ctx = { zone: 'UTC', needsLogin: false, editLock: null }
+    expect(entryReadOnlyReason(plain, ctx)).toBeNull()
+    expect(entryReadOnlyReason(plain, { ...ctx, projectedIds: new Set([1]) })).toContain(
+      'still being booked',
+    )
+    expect(entryReadOnlyReason({ ...plain, clipped: true }, ctx)).toContain('extends beyond')
+    expect(entryReadOnlyReason({ ...plain, end: '2026-12-15T08:15:00Z' }, ctx)).toContain(
+      'Multi-day',
+    )
+    expect(entryReadOnlyReason(plain, { ...ctx, needsLogin: true })).toContain('needs login')
+    expect(entryReadOnlyReason(plain, { ...ctx, editLock: '2026-12-15' })).toContain('edit lock')
+  })
+
+  it('reports deleted covered entries in the booked toast', () => {
+    const stored = entry('2026-12-14T08:00:00Z', '2026-12-14T10:00:00Z', 'tca', 'Development')
+    expect(bookedText(stored, 'Booked', 1)).toBe(
+      'Booked 2h · tca · Development · billable · Deleted 1 covered entry',
+    )
+    expect(bookedText(stored, 'Updated', 2)).toBe(
+      'Updated 2h · tca · Development · billable · Deleted 2 covered entries',
+    )
+    expect(bookedText(stored, 'Booked', 0)).toBe('Booked 2h · tca · Development · billable')
   })
 })
 

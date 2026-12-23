@@ -22,6 +22,9 @@ export interface EntryWritesSnapshot {
   advisory: TimeEntryView[]
   /** The keys of the projections still drawn. */
   projectedIds: ReadonlySet<number>
+  /** Entry ids whose deletion Clockodo has not answered yet (#616): an
+   * entry already being deleted is never offered again. */
+  deletingIds: ReadonlySet<number>
 }
 
 export interface EntryWrites {
@@ -111,6 +114,7 @@ export function createEntryWrites(deps: {
       shown: [...confirmed, ...pending],
       advisory: [...entries, ...pending],
       projectedIds: new Set(pending.map((one) => one.id)),
+      deletingIds: new Set(deletions),
     }
   }
 
