@@ -4234,7 +4234,11 @@ fn learn_contacts(conn: &Connection, calendar: CalendarId, raw: &[u8]) -> Result
             .name
             .as_deref()
             .map(str::trim)
-            .filter(|name| !name.is_empty() && !name.contains(char::is_control))
+            // A replacement character marks a name some other program garbled.
+            .filter(|name| {
+                !name.is_empty()
+                    && !name.contains(|c: char| c.is_control() || c == char::REPLACEMENT_CHARACTER)
+            })
             .map(str::to_owned);
         match found
             .iter_mut()
