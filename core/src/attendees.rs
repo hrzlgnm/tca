@@ -12,6 +12,7 @@ use jiff::Timestamp;
 use crate::{
     contract::{ApiError, ErrorKind, Partstat},
     ical::{AttendeeChange, AttendeeRole, Party, People, bare_address},
+    logging::{Category, Field, Level, Operation, Record},
     store::{CalendarId, LearnedContact, Store},
     views,
 };
@@ -189,7 +190,11 @@ pub(crate) fn remember_invited(store: &Store, calendar: CalendarId, changes: &[A
         return;
     }
     if let Err(err) = store.record_invited(calendar, &added, Timestamp::now()) {
-        eprintln!("tca: invited people not remembered for suggestions: {err}");
+        Record::new(Level::Warn, Category::Store, Operation::MUTATION)
+            .with_error(&err)
+            .field(Field::Id("calendar", calendar.raw()))
+            .field(Field::Count("invited", added.len() as u64))
+            .emit();
     }
 }
 

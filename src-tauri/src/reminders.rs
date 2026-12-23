@@ -17,6 +17,7 @@ use tauri_specta::Event;
 use tca_core::{
     contract::{self, ApiError, ErrorKind, OccurrenceId, ReminderView},
     invitation_changes::take_invitation_notices,
+    logging::{Category, Field, Level, Operation, Record},
     mutex::lock,
     reminders::{Notification, Planner},
     store::Store,
@@ -194,7 +195,10 @@ fn sound_enabled(store: &Mutex<Store>) -> bool {
     match contract::get_reminder_sound(&lock(store)) {
         Ok(enabled) => enabled,
         Err(err) => {
-            eprintln!("tca: could not read the Reminder sound preference: {err}");
+            Record::new(Level::Warn, Category::Reminder, Operation::REMINDER)
+                .with_error(&err)
+                .field(Field::Kind("sound_preference"))
+                .emit();
             true
         }
     }
@@ -260,10 +264,9 @@ pub fn show_invitation_changes(app: &tauri::AppHandle, store: &Mutex<Store>) {
     let notices = match take_invitation_notices(&lock(store), &display_zone(), Timestamp::now()) {
         Ok(notices) => notices,
         Err(err) => {
-            eprintln!(
-                "tca: could not read the changed Invitations: {}",
-                err.message
-            );
+            Record::new(Level::Warn, Category::Reminder, Operation::REMINDER)
+                .with_error(&err)
+                .emit();
             return;
         }
     };
@@ -277,9 +280,11 @@ pub fn show_invitation_changes(app: &tauri::AppHandle, store: &Mutex<Store>) {
             .title(notice.title)
             .body(notice.body)
             .show();
-        if let Err(err) = shown {
+        if shown.is_err() {
             runtime.forget_invitation(id);
-            eprintln!("tca: could not show a changed Invitation: {err}");
+            Record::new(Level::Warn, Category::Reminder, Operation::REMINDER)
+                .field(Field::Kind("notification"))
+                .emit();
         }
     }
 }

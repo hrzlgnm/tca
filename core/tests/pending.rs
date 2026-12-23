@@ -1325,3 +1325,32 @@ fn attendee_edits_survive_storage() {
         assert_eq!(Intent::from_stored(kind, &broken), None, "{field}");
     }
 }
+
+#[test]
+fn queueing_and_discarding_emit_pending_lifecycle_records() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let target = target(cal, STANDUP_HREF);
+    let (queued, records) =
+        tca_core::logging::capture(|| pending::queue_retitle(&store, &target, "Canary title"));
+    let id = queued.unwrap();
+    let lines = records
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(lines.contains("pending"), "{lines}");
+    assert!(lines.contains("kind=queued"), "{lines}");
+    assert!(lines.contains(&format!("change={}", id.raw())), "{lines}");
+    assert!(!lines.contains("Canary title"), "{lines}");
+
+    let (discarded, records) =
+        tca_core::logging::capture(|| pending::discard_change(&mut store, id));
+    discarded.unwrap();
+    let lines = records
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(lines.contains("kind=discarded"), "{lines}");
+    assert!(lines.contains(&format!("change={}", id.raw())), "{lines}");
+}

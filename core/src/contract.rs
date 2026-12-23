@@ -29,6 +29,7 @@ use crate::{
     import,
     intent::Intent,
     invitation_changes::{self, InvitationChange},
+    logging::{Category, Field, Level, Operation, Record},
     pending::{self, PendingError},
     preferences,
     store::{
@@ -816,7 +817,10 @@ impl ReminderSource {
         let projected = match store.reminder_projection(from, to, &display) {
             Ok(projected) => projected,
             Err(err) => {
-                eprintln!("tca: Reminder projection unreadable, expanding instead: {err}");
+                Record::new(Level::Warn, Category::Reminder, Operation::REMINDER)
+                    .with_error(&err)
+                    .field(Field::Kind("projection"))
+                    .emit();
                 None
             }
         };
@@ -1277,10 +1281,11 @@ impl ReminderSource {
                     // Left half-recorded, the Reminder would be held back
                     // without ever having been shown.
                     if let Err(undo_err) = settled.undo(store) {
-                        eprintln!(
-                            "tca: Reminder {} at {} stays recorded as shown though it never showed: {}",
-                            reminder.uid, reminder.trigger_at, undo_err.message
-                        );
+                        Record::new(Level::Warn, Category::Reminder, Operation::REMINDER)
+                            .with_error(&undo_err)
+                            .field(Field::Kind("undo_settle"))
+                            .field(Field::Flag("has_trigger", !reminder.trigger_at.is_empty()))
+                            .emit();
                     }
                     return Err(err);
                 }

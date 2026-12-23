@@ -14,6 +14,7 @@ use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 
 use crate::{
     contract::{self, ReminderSource, ReminderView, Settled},
+    logging::{Category, Field, Level, Operation, Record},
     mutex::lock,
     store::Store,
 };
@@ -190,7 +191,13 @@ impl Planner {
             );
         }
         self.outstanding = self.held.len();
+        let failed = failures.len();
         self.record_failures(failures);
+        Record::new(Level::Debug, Category::Reminder, Operation::REMINDER)
+            .field(Field::Count("planned", notifications.len() as u64))
+            .field(Field::Count("failed", failed as u64))
+            .field(Field::Count("held", self.held.len() as u64))
+            .emit();
         if self.outstanding == 0 {
             self.finish_round();
         }
@@ -344,6 +351,10 @@ impl Planner {
         if self.held.remove(&id).is_none() {
             return;
         }
+        Record::new(Level::Debug, Category::Reminder, Operation::REMINDER)
+            .field(Field::Id("notification", id.into()))
+            .field(Field::Kind("shown"))
+            .emit();
         self.finish_one(false);
     }
 
@@ -353,6 +364,10 @@ impl Planner {
         let Some(held) = self.held.remove(&id) else {
             return;
         };
+        Record::new(Level::Debug, Category::Reminder, Operation::REMINDER)
+            .field(Field::Id("notification", id.into()))
+            .field(Field::Kind("failed"))
+            .emit();
         let mut failures = Vec::new();
         for entry in held.entries {
             // One entry per lock hold: a large summary's undo must not block
@@ -510,10 +525,11 @@ fn still_planned(
 }
 
 fn log_recheck_error(reminder: &ReminderView, err: &contract::ApiError) {
-    eprintln!(
-        "tca: could not recheck Reminder {} at {}: {}",
-        reminder.uid, reminder.trigger_at, err.message
-    );
+    Record::new(Level::Warn, Category::Reminder, Operation::REMINDER)
+        .with_error(err)
+        .field(Field::Kind("recheck"))
+        .field(Field::Flag("has_trigger", !reminder.trigger_at.is_empty()))
+        .emit();
 }
 
 fn failed(reminder: &ReminderView, source: &ReminderSource) -> Option<FailedReminder> {
@@ -537,10 +553,11 @@ fn failed_identity(entry: &HeldEntry) -> Option<FailedReminder> {
 /// back as shown, so say so.
 fn undo_settle(store: &Store, reminder: &ReminderView, settled: &Settled) {
     if let Err(err) = settled.undo(store) {
-        eprintln!(
-            "tca: Reminder {} at {} stays recorded as shown though it never showed: {}",
-            reminder.uid, reminder.trigger_at, err.message
-        );
+        Record::new(Level::Warn, Category::Reminder, Operation::REMINDER)
+            .with_error(&err)
+            .field(Field::Kind("undo_settle"))
+            .field(Field::Flag("has_trigger", !reminder.trigger_at.is_empty()))
+            .emit();
     }
 }
 
