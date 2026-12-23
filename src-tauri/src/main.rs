@@ -10,6 +10,7 @@ mod bindings;
 mod calendar;
 mod identity;
 mod import;
+mod logging;
 mod navigation;
 mod reminders;
 mod spell;
@@ -75,6 +76,9 @@ fn main() {
                 .build(),
         )
         .setup(move |app| {
+            // The one sink, before the store, workers or UI: everything after
+            // this emits into it. A log that cannot open never stops tca.
+            let _ = logging::init(app);
             // Before anything can emit: typed events resolve their names here.
             bindings.mount_events(app)?;
             // A store that can't be opened (no data folder, corrupt, or from
