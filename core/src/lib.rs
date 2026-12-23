@@ -16,6 +16,7 @@ mod import;
 pub mod intent;
 pub mod invitation_changes;
 pub mod known_words;
+pub mod logging;
 pub mod mutex;
 pub mod pending;
 mod preferences;
