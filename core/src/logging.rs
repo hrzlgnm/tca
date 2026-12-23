@@ -213,8 +213,9 @@ impl fmt::Display for Field {
     }
 }
 
-/// The longest text a record may ever carry. Operation names are short
-/// static words; the frontend forwarder caps what it accepts with this.
+/// The longest a [`Field::Text`] value may be in a record. Kinds and
+/// operation names are static words and are not cut; the frontend forwarder
+/// has its own, tighter caps.
 pub const MAX_TEXT: usize = 64;
 
 /// What an error may say about itself in a record: a closed kind and, when
@@ -511,7 +512,7 @@ fn cap(text: &str, max: usize) -> &str {
     }
 }
 
-/// Cuts text to [`MAX_TEXT`], the longest a record may carry.
+/// Cuts text to [`MAX_TEXT`].
 pub fn truncate(text: &str) -> &str {
     cap(text, MAX_TEXT)
 }
