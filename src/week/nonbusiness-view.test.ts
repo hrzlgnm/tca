@@ -129,13 +129,13 @@ test('a day outside the shown week is not drawn', async () => {
   expect(screen.queryByText('Christmas Day')).toBeNull()
 })
 
-/** Drags down the lane from the mark's own label, 12:00 to 14:00. */
-async function dragFrom(label: HTMLElement) {
+/** Drags down the lane from the mark's own label, `minutes` to 14:00. */
+async function dragFrom(label: HTMLElement, minutes = 12 * 60) {
   const grid = document.querySelector<HTMLElement>('.grid')!
   grid.getBoundingClientRect = () => new DOMRect(0, 0, 700, 24 * 60)
   const column = columns(weekDays('2026-12-16'), '2026-12-15')[2]
   const clientX = ((column.left + column.width * 0.82) / 100) * 700
-  await fireEvent.pointerDown(label, { clientX, clientY: 12 * 60, button: 0, pointerId: 1 })
+  await fireEvent.pointerDown(label, { clientX, clientY: minutes, button: 0, pointerId: 1 })
   await fireEvent.pointerMove(grid, { clientX, clientY: 14 * 60, pointerId: 1 })
 }
 
@@ -185,4 +185,24 @@ test('a hidden weekend takes its marks along', async () => {
   show([aNonbusinessDay(), aNonbusinessDay({ date: '2026-12-19', name: 'Saturday Fair' })])
   await mark('Founders Day')
   expect(screen.queryByText('Saturday Fair')).toBeNull()
+})
+
+test('a press on the mark goes by where it lands, not the snapped quarter hour', async () => {
+  show([aNonbusinessDay()], {
+    entries: [aTimeEntry({ start: '2026-12-16T12:00:00Z', end: '2026-12-16T13:00:00Z' })],
+  })
+  await screen.findByRole('button', { name: /Mockups/ })
+  const label = await mark('Founders Day')
+  // Still on the entry, though it snaps to its end.
+  await dragFrom(label, 12 * 60 + 56)
+  expect(screen.queryByTestId('lane-preview')).toBeNull()
+  // Empty lane, though it snaps to the entry's start.
+  await dragFrom(label, 11 * 60 + 56)
+  expect(await screen.findByTestId('lane-preview')).toBeTruthy()
+})
+
+test('a half-day Absence refuses up to noon itself, not the snapped quarter hour', async () => {
+  show([aNonbusinessDay()], { absences: [anAbsence({ halfDay: true })] })
+  await dragFrom(await mark('Founders Day'), 11 * 60 + 56)
+  expect(screen.queryByTestId('lane-preview')).toBeNull()
 })

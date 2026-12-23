@@ -2518,31 +2518,42 @@
    * reopen the editor it just applied. */
   let suppressLaneClick = false
 
-  /** Whether a press landed on a refusing lane surface. A Nonbusiness day's
-   * label (#600) is drawn over them, so a press on it asks what lies under. */
+  /** Where a press on a Nonbusiness day's label (#600) lands in the lane it
+   * covers, in hours: unsnapped, since it asks what is drawn there. Null
+   * for a press on anything else. */
+  function underLabel(event: MouseEvent): { column: number; hour: number } | null {
+    if (!grid || !(event.target as Element).closest('.nonbusiness-label')) return null
+    const across = acrossPct(event.clientX)
+    if (across === null) return null
+    const column = cols.findIndex(({ left, width }) => across >= left && across < left + width)
+    if (column < 0) return null
+    return { column, hour: (event.clientY - grid.getBoundingClientRect().top) / HOUR }
+  }
+
+  /** Whether a press landed on a refusing lane surface, or on a Nonbusiness
+   * day's label over one. */
   function refusedBy(event: MouseEvent, surface: 'absence-block' | 'edit-lock'): boolean {
-    const target = event.target as Element
-    if (target.closest(`.${surface}`)) return true
-    if (!target.closest('.nonbusiness-label')) return false
-    const point = pointAt(event.clientX, event.clientY)
-    if (!point) return false
-    const { day, minutes } = splitWall(point)
-    if (surface === 'edit-lock') return !!lockFor(day)
+    if ((event.target as Element).closest(`.${surface}`)) return true
+    const under = underLabel(event)
+    if (!under) return false
+    if (surface === 'edit-lock') return !!lockFor(visibleDays[under.column])
     return blocked.some(
-      (span) =>
-        visibleDays[span.day] === day && minutes >= span.start * 60 && minutes < span.end * 60,
+      (span) => span.day === under.column && under.hour >= span.start && under.hour < span.end,
     )
   }
 
   /** Whether a press landed on a Nonbusiness day's label where it covers a
-   * Time entry: that is neither the entry nor empty lane. */
+   * Time entry, as tall as it is drawn: neither the entry nor empty lane. */
   function coversEntry(event: MouseEvent): boolean {
-    if (!(event.target as Element).closest('.nonbusiness-label')) return false
-    const point = pointAt(event.clientX, event.clientY)
-    if (!point) return false
-    const { day, minutes } = splitWall(point)
-    return runs.some(
-      (run) => visibleDays[run.day] === day && minutes >= run.start * 60 && minutes < run.end * 60,
+    const under = underLabel(event)
+    return (
+      !!under &&
+      runs.some(
+        (run) =>
+          run.day === under.column &&
+          under.hour >= run.start &&
+          under.hour < Math.max(run.end, run.start + MIN_CARD_HOURS),
+      )
     )
   }
 
