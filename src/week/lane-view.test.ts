@@ -1384,6 +1384,73 @@ test('a drag cannot start between the queued keyboard writes of one entry (#518 
   expect(calls.filter(([cmd]) => cmd === 'update_time_entry')).toHaveLength(2)
 })
 
+/** The ends an entry shows a resize handle for. */
+const handles = (entry: Element) =>
+  [...entry.querySelectorAll('.grip')].map((strip) =>
+    strip.classList.contains('start') ? 'start' : 'end',
+  )
+
+test('each editable part of a run shows both resize handles at rest (#622)', async () => {
+  serve({ tracker: ada, entries: [mockups, review] })
+  render(WeekView, { zone: 'UTC' })
+  const parts = await screen.findAllByRole('button', { name: /Acme · Website/ })
+  expect(parts.map(handles)).toEqual([
+    ['start', 'end'],
+    ['start', 'end'],
+  ])
+  const bar = () => getComputedStyle(parts[0].querySelector('.bar')!)
+  expect(bar()).toMatchObject({ width: '100%', height: 'min(3px, 67%)' })
+  expect(bar().opacity || '1').toBe('1')
+  for (const strip of parts[0].querySelectorAll('.grip')) {
+    expect(strip.getAttribute('aria-hidden')).toBe('true')
+    expect(getComputedStyle(strip).cursor).toBe('ns-resize')
+  }
+  // No tab stop of their own.
+  expect(parts[0].querySelectorAll('button, [tabindex]')).toHaveLength(0)
+})
+
+test('an entry that cannot be resized shows no handles (#622)', async () => {
+  // Locked on Monday; across midnight, from Tuesday on.
+  const overnight = aTimeEntry({
+    id: 7,
+    start: '2026-12-16T23:00:00Z',
+    end: '2026-12-17T01:00:00Z',
+    customer: 'Globex',
+  })
+  serve({ tracker: { ...ada, editLock: '2026-12-15' }, entries: [mockups, overnight] })
+  const { unmount } = render(WeekView, { zone: 'UTC' })
+  await screen.findAllByRole('button', { name: /Globex/ })
+  expect(document.querySelectorAll('.run').length).toBeGreaterThanOrEqual(3)
+  expect(document.querySelectorAll('.run .grip')).toHaveLength(0)
+  unmount()
+
+  serve({ tracker: { ...ada, needsLogin: true }, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+  const stale = await screen.findByRole('button', { name: /Acme · Website/ })
+  expect(handles(stale)).toEqual([])
+})
+
+test('the end pulled off a Time entry keeps its handle on the preview (#622)', async () => {
+  serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, 700, 24 * 60)
+  const monday = columns(weekDays('2026-12-16'), '2026-12-16')[0]
+  const clientX = ((monday.left + monday.width / 2) / 100) * 700
+  run.getBoundingClientRect = () => new DOMRect(0, 8 * 60, 50, 60)
+  await fireEvent.pointerDown(run, { clientX, clientY: 9 * 60, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { clientX, clientY: 10 * 60, pointerId: 1 })
+  expect(handles(await screen.findByTestId('entry-preview'))).toEqual(['end'])
+  await fireEvent.pointerCancel(grid, { pointerId: 1 })
+
+  // A move pulls neither end.
+  await fireEvent.pointerDown(run, { clientX, clientY: 8.5 * 60, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { clientX, clientY: 10 * 60, pointerId: 1 })
+  expect(handles(await screen.findByTestId('entry-preview'))).toEqual([])
+  await fireEvent.pointerCancel(grid, { pointerId: 1 })
+})
+
 test('a top-edge drag resizes a Time entry start, keeping its end, even with Ctrl (#550)', async () => {
   const calls = serve({ tracker: ada, entries: [mockups] })
   render(WeekView, { zone: 'UTC' })

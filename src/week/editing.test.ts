@@ -1912,6 +1912,90 @@ test("dragging a card's top edge resizes its start, keeping the end (#550)", asy
   expect(sent[0][1].fields).toEqual({ start: '2026-12-16T10:00', end: '2026-12-16T11:00' })
 })
 
+/** The ends a card shows a resize handle for, each painted without hover,
+ * selection or focus, over the card's full width (#622). */
+function shownHandles(card: Element) {
+  return [...card.querySelectorAll('.grip')].map((strip) => {
+    expect(strip.getAttribute('aria-hidden')).toBe('true')
+    expect(getComputedStyle(strip)).toMatchObject({ left: '0px', right: '0px', height: '6px' })
+    expect(getComputedStyle(strip).cursor).toBe('ns-resize')
+    const bar = getComputedStyle(strip.querySelector('.bar')!)
+    expect(bar.width).toBe('100%')
+    expect(bar.height).toBe('50%')
+    expect(bar.opacity || '1').toBe('1')
+    expect(bar.display).not.toBe('none')
+    expect(bar.visibility).not.toBe('hidden')
+    return strip.classList.contains('start') ? 'start' : 'end'
+  })
+}
+
+test('a movable Event shows both resize handles at rest, thicker once selected (#622)', async () => {
+  serve([timed('Workshop', '2026-12-16T09:00:00Z', '2026-12-16T11:00:00Z')])
+  render(WeekView, { zone: 'UTC' })
+  const card = await screen.findByRole('article', { name: /Workshop/ })
+  expect(shownHandles(card)).toEqual(['start', 'end'])
+
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  expect(card.classList.contains('selected')).toBe(true)
+  for (const bar of card.querySelectorAll('.bar')) expect(getComputedStyle(bar).height).toBe('67%')
+})
+
+test('a 15-minute Event keeps both handles, thin and on its very edges (#622)', async () => {
+  serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  const card = await screen.findByRole('article', { name: /Standup/ })
+  const bar = (end: string) => getComputedStyle(card.querySelector(`.grip.${end} .bar`)!)
+  expect(bar('start')).toMatchObject({ top: '0px', height: 'min(2px, 67%)' })
+  expect(bar('end')).toMatchObject({ bottom: '0px', height: 'min(2px, 67%)' })
+})
+
+test('an end that cannot be resized shows no handle (#622)', async () => {
+  serve([
+    timed('Fixed', '2026-12-16T09:00:00Z', '2026-12-16T11:00:00Z', { readOnly: true }),
+    { ...standup(), title: 'Off', id: { ...standup().id, uid: 'off' }, allDay: true },
+    timed('Trip', '2026-12-16T22:00:00Z', '2026-12-18T02:00:00Z'),
+  ])
+  render(WeekView, { zone: 'UTC' })
+  expect(shownHandles(await screen.findByRole('article', { name: /Fixed/ }))).toEqual([])
+  const pieces = screen.getAllByRole('article', { name: /Trip/ })
+  // Each end's handle is on the piece that holds it.
+  expect(pieces.map(shownHandles)).toEqual([['start'], [], ['end']])
+  // The All-day strip has none.
+  expect(document.querySelectorAll('.allday .grip')).toHaveLength(0)
+})
+
+test.each(
+  (['start', 'end'] as const).flatMap((edge) => [
+    { edge, where: 'left end', along: 0.02 },
+    { edge, where: 'centre', along: 0.5 },
+    { edge, where: 'right end', along: 0.98 },
+  ]),
+)("a card's whole $edge edge resizes: grabbed at its $where (#622)", async ({ edge, along }) => {
+  const sent = serve([timed('Workshop', '2026-12-16T09:00:00Z', '2026-12-16T11:00:00Z')])
+  render(WeekView, { zone: 'UTC' })
+  const card = await screen.findByRole('article', { name: /Workshop/ })
+  const grid = sizeGrid()
+  const column = columns(weekDays('2026-12-16'), '2026-12-16')[2]
+  const clientX = ((column.left + column.width * along) / 100) * WIDTH
+  card.getBoundingClientRect = () => new DOMRect(0, 9 * HOUR, WIDTH, 2 * HOUR)
+  const [from, to] = edge === 'start' ? [9, 10] : [11, 12]
+  const strip = card.querySelector(`.grip.${edge}`)!
+  await fireEvent.pointerDown(strip, { clientX, clientY: from * HOUR, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { clientX, clientY: to * HOUR, pointerId: 1 })
+  // The grabbed end stays marked while it is pulled, and only that one.
+  const grabbed = () => [...document.querySelectorAll('.grip.grabbed')]
+  await waitFor(() => expect(grabbed()).toHaveLength(1))
+  expect(grabbed()[0].classList.contains(edge)).toBe(true)
+  await fireEvent.pointerUp(grid, { clientX, clientY: to * HOUR, pointerId: 1 })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual(
+    edge === 'start'
+      ? { start: '2026-12-16T10:00', end: '2026-12-16T11:00' }
+      : { start: '2026-12-16T09:00', end: '2026-12-16T12:00' },
+  )
+  expect(grabbed()).toHaveLength(0)
+})
+
 test('a continuation piece of a multi-day Event moves, never resizes the end it does not hold (#550 review)', async () => {
   const sent = serve([timed('Trip', '2026-12-16T22:00:00Z', '2026-12-17T02:00:00Z')])
   render(WeekView, { zone: 'UTC' })
