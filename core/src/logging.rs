@@ -665,6 +665,28 @@ impl Sanitized for crate::account::SetupError {
     }
 }
 
+impl Sanitized for crate::subscription::SubscriptionError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::InvalidUrl => "invalid_url",
+            Self::Insecure { .. } => "insecure",
+            Self::CredentialsInUrl => "credentials_in_url",
+            Self::NeedsLogin { .. } => "needs_login",
+            Self::NotACalendar { .. } => "not_a_calendar",
+            Self::NotOneCalendar { .. } => "not_one_calendar",
+            Self::Message { .. } => "message",
+            Self::AlreadySubscribed => "already_subscribed",
+            Self::Unreachable { .. } => "unreachable",
+            Self::UnknownSubscription => "unknown_subscription",
+            Self::Store(_) => "store",
+        }
+    }
+
+    fn status(&self) -> Option<u16> {
+        matches!(self, Self::NeedsLogin { .. }).then_some(401)
+    }
+}
+
 impl Sanitized for crate::pending::PendingError {
     fn kind(&self) -> &'static str {
         match self {

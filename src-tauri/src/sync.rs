@@ -31,6 +31,7 @@ use tauri::{AppHandle, Manager, State, async_runtime::spawn_blocking};
 use tauri_specta::Event;
 use tca_core::{
     contract::{SyncActivity, SyncOutcome},
+    logging::{Category, Field, Level, Operation, Record},
     mutex::lock,
     store::{AccountId, CalendarId, Store},
     subscription::Subscriptions,
@@ -379,7 +380,9 @@ impl BackgroundSync {
                 }
             }) {
             Ok(_) => {}
-            Err(err) => eprintln!("tca: the sync schedule thread could not start: {err}"),
+            Err(err) => Record::new(Level::Warn, Category::Sync, Operation::SYNC_RUN)
+                .with_error(&err)
+                .emit(),
         }
     }
 
@@ -425,7 +428,9 @@ impl BackgroundSync {
                         }
                     }
                 }
-                Err(err) => eprintln!("tca: sync schedule could not list Subscriptions: {err}"),
+                Err(err) => Record::new(Level::Warn, Category::Sync, Operation::SYNC_RUN)
+                    .with_error(&err)
+                    .emit(),
             }
             match lock(store).accounts() {
                 Ok(accounts) => {
@@ -441,7 +446,9 @@ impl BackgroundSync {
                         }
                     }
                 }
-                Err(err) => eprintln!("tca: sync schedule could not list Accounts: {err}"),
+                Err(err) => Record::new(Level::Warn, Category::Sync, Operation::SYNC_RUN)
+                    .with_error(&err)
+                    .emit(),
             }
         });
     }
@@ -487,7 +494,10 @@ impl BackgroundSync {
                         this.queue(source, Trigger::default());
                     }
                 }
-                Err(err) => eprintln!("tca: sync could not resolve Calendars {targets:?}: {err}"),
+                Err(err) => Record::new(Level::Warn, Category::Sync, Operation::SYNC_RUN)
+                    .with_error(&err)
+                    .field(Field::Count("targets", targets.len() as u64))
+                    .emit(),
             }
         });
     }
@@ -501,10 +511,9 @@ impl BackgroundSync {
         match self.accounts.store() {
             Ok(store) => Some(store),
             Err(failure) => {
-                eprintln!(
-                    "tca: sync skipped, the store is unavailable: {}",
-                    failure.message
-                );
+                Record::new(Level::Error, Category::Store, Operation::STORE_OPEN)
+                    .with_error(&failure)
+                    .emit();
                 None
             }
         }
@@ -522,7 +531,15 @@ impl BackgroundSync {
                 }
             });
             if std::panic::catch_unwind(once).is_err() {
-                eprintln!("tca: sync of {source:?} panicked and was stopped");
+                let mut record = Record::new(Level::Error, Category::Sync, Operation::SYNC_RUN)
+                    .field(Field::Kind("panic"));
+                record = match source {
+                    Source::Account(account) => record.field(Field::Id("account", account.raw())),
+                    Source::Subscription(calendar) => {
+                        record.field(Field::Id("calendar", calendar.raw()))
+                    }
+                };
+                record.emit();
             }
             match lock(&self.schedule).finish(source) {
                 Some(next) => trigger = next,
@@ -555,9 +572,11 @@ impl BackgroundSync {
                 force_reconcile,
             )
         };
-        // The error names the host, never the URL, so it may be logged.
         if let Err(err) = outcome {
-            eprintln!("tca: refresh of Subscription {calendar:?} failed: {err}");
+            Record::new(Level::Warn, Category::Sync, Operation::SYNC_PULL)
+                .with_error(&err)
+                .field(Field::Id("calendar", calendar.raw()))
+                .emit();
         }
         self.announce(vec![calendar.raw()]);
     }
@@ -568,7 +587,9 @@ impl BackgroundSync {
         let stored = match lock(store).accounts() {
             Ok(accounts) => accounts.into_iter().find(|a| a.id == account),
             Err(err) => {
-                eprintln!("tca: sync could not list Accounts: {err}");
+                Record::new(Level::Warn, Category::Sync, Operation::SYNC_RUN)
+                    .with_error(&err)
+                    .emit();
                 return;
             }
         };
@@ -623,12 +644,18 @@ impl BackgroundSync {
                 return;
             }
             Err(SyncError::Store(err)) => {
-                eprintln!("tca: Calendar refresh of Account {account:?} failed: {err}");
+                Record::new(Level::Warn, Category::Sync, Operation::SYNC_RUN)
+                    .with_error(&err)
+                    .field(Field::Id("account", account.raw()))
+                    .emit();
                 self.announce(account_calendar_ids(store, account));
                 return;
             }
             Err(err) => {
-                eprintln!("tca: Calendar refresh of Account {account:?} failed: {err}");
+                Record::new(Level::Warn, Category::Sync, Operation::SYNC_RUN)
+                    .with_error(&err)
+                    .field(Field::Id("account", account.raw()))
+                    .emit();
             }
         }
         let observer = RunObserver {
@@ -692,7 +719,10 @@ impl BackgroundSync {
                 self.announce(account_calendar_ids(store, account));
             }
             Some(err) => {
-                eprintln!("tca: sync of Account {account:?} failed: {err}");
+                Record::new(Level::Warn, Category::Sync, Operation::SYNC_RUN)
+                    .with_error(&err)
+                    .field(Field::Id("account", account.raw()))
+                    .emit();
                 self.announce(account_calendar_ids(store, account));
             }
         }
@@ -702,13 +732,19 @@ impl BackgroundSync {
     /// store marking itself is the core's (`Store::set_needs_login`).
     fn mark_needs_login(&self, store: &Mutex<Store>, account: AccountId) {
         if let Err(err) = lock(store).set_needs_login(account, true) {
-            eprintln!("tca: marking Account {account:?} needs-login failed: {err}");
+            Record::new(Level::Warn, Category::Account, Operation::SYNC_RUN)
+                .with_error(&err)
+                .field(Field::Id("account", account.raw()))
+                .emit();
         }
     }
 
     fn clear_needs_login(&self, store: &Mutex<Store>, account: AccountId) {
         if let Err(err) = lock(store).set_needs_login(account, false) {
-            eprintln!("tca: clearing Account {account:?} needs-login failed: {err}");
+            Record::new(Level::Warn, Category::Account, Operation::SYNC_RUN)
+                .with_error(&err)
+                .field(Field::Id("account", account.raw()))
+                .emit();
         }
     }
 
