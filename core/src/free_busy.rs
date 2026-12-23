@@ -157,7 +157,11 @@ pub fn query(
             return Ok(view);
         }
     };
-    let addresses: Vec<String> = people.iter().map(|one| one.address.clone()).collect();
+    let addresses: Vec<String> = people
+        .iter()
+        .map(|one| one.address.clone())
+        .filter(|one| safe_address(one))
+        .collect();
     let request = request(
         &organizer,
         &addresses,
@@ -185,11 +189,19 @@ pub fn query(
             return Ok(view);
         }
     };
-    let answers = read_answer(&body, &addresses);
+    let mut answers = read_answer(&body, &addresses).into_iter();
     view.attendees = people
         .into_iter()
-        .zip(answers)
-        .map(|(one, answer)| {
+        .map(|one| {
+            // An address the request could not carry was never asked:
+            // never read the reply as its answer.
+            let answer = if safe_address(&one.address) {
+                answers.next().unwrap_or_else(|| {
+                    Answer::unknown("the server gave no answer for this attendee")
+                })
+            } else {
+                Answer::unknown("the address can't be asked as it is")
+            };
             let (busy, too_many) = periods_view(
                 &answer.busy,
                 from_at.as_second()..to_at.as_second(),
@@ -564,11 +576,19 @@ fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
                                     );
                                 }
                             }
-                            // No recipient binds the status to anyone: an
+                            // No recipient binds the status to anyone: the
                             // attendee the embedded iCalendar names is not
-                            // vouched for. The one-asked fallback below still
-                            // reads an unnamed reply as that one address.
-                            None => component.who.clear(),
+                            // vouched for. Read it as unknown, never as that
+                            // attendee's answer or as a free answer for
+                            // whoever was asked.
+                            None => {
+                                if !component.who.is_empty() {
+                                    component.who.clear();
+                                    component.answer = Answer::unknown(
+                                        "the server's answer names an attendee no recipient vouches for",
+                                    );
+                                }
+                            }
                         }
                         found.push(component);
                     }
@@ -1374,9 +1394,87 @@ mod tests {
         assert!(answers[0].busy.is_empty());
         assert!(answers[1].busy.is_empty());
         assert!(answers[1].unknown.is_some());
-        // A single asked address still reads the unnamed reply as its own.
+        // Nor is it the named attendee's answer, even when that one alone was asked.
         let answers = read_answer(body, &asked(&["two@example.org"]));
+        assert!(answers[0].busy.is_empty());
+        assert!(answers[0].unknown.is_some());
+        // An unnamed reply is still read as the one address asked.
+        let unnamed = body.replace("ATTENDEE:mailto:two@example.org\r\n", "");
+        let answers = read_answer(&unnamed, &asked(&["two@example.org"]));
         assert_eq!(answers[0].busy.len(), 1);
+    }
+
+    #[test]
+    fn an_address_the_request_cannot_carry_is_never_read_as_answered() {
+        use crate::{
+            attendees::AttendeeInput,
+            ical::AttendeeRole,
+            store::{NewAccount, Store},
+        };
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            thread,
+        };
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/", server.local_addr().unwrap());
+        thread::spawn(move || {
+            let Ok((mut conn, _)) = server.accept() else {
+                return;
+            };
+            let mut request = [0; 8192];
+            let _ = conn.read(&mut request);
+            // An unnamed, empty answer: it reads as free for whoever was
+            // asked, but the only attendee could not be asked.
+            let body = "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VFREEBUSY\r\n\
+                        END:VFREEBUSY\r\nEND:VCALENDAR\r\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/calendar\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = conn.write_all(response.as_bytes());
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = store
+            .add_account(&NewAccount {
+                base_url: base.clone(),
+                username: "me@example.org".into(),
+                email_address: "me@example.org".into(),
+            })
+            .unwrap();
+        let calendar = store
+            .add_calendar(account, "/dav/calendars/me/work/", "Work")
+            .unwrap();
+        store
+            .set_account_outbox_url(account, Some(&format!("{base}outbox/")))
+            .unwrap();
+        let store = Mutex::new(store);
+        let attendees = [AttendeeInput {
+            address: "ann@example.org\r\nATTENDEE:mailto:evil@example.org".into(),
+            name: None,
+            role: AttendeeRole::Required,
+        }];
+        let view = query(
+            &store,
+            Some(&Login {
+                username: "me".into(),
+                password: "secret".into(),
+            }),
+            calendar,
+            &attendees,
+            "2026-12-16T08:00",
+            "2026-12-16T12:00",
+            "UTC",
+            None,
+        )
+        .unwrap();
+        assert!(view.attendees[0].busy.is_empty());
+        assert_eq!(
+            view.attendees[0].unknown.as_deref(),
+            Some("the address can't be asked as it is")
+        );
     }
 
     #[test]
