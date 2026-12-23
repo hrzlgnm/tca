@@ -392,7 +392,7 @@ fn an_invitation_delete_replays_as_a_resource_delete_not_a_reply() {
     };
     contract::delete_event(&mut lock(&store), &id, contract::Scope::All, "UTC").unwrap();
     let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
-    assert_eq!(intent["invitation"], true, "{intent}");
+    assert_eq!(intent["theirs"], true, "{intent}");
 
     let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
     assert_eq!((report.pushed, report.conflicts), (1, 0));
@@ -483,7 +483,7 @@ fn an_edit_of_a_meeting_pushes_only_while_the_user_organizes_it() {
 }
 
 #[test]
-fn an_invitation_delete_conflicts_when_the_copy_is_no_longer_an_invitation() {
+fn a_delete_of_another_organizers_meeting_conflicts_when_the_copy_no_longer_is_one() {
     for (name, served, reason) in [
         (
             "organized by me",
@@ -541,7 +541,71 @@ fn an_invitation_delete_conflicts_when_the_copy_is_no_longer_an_invitation() {
 }
 
 #[test]
-fn delete_anyway_keeps_the_invitation_guard() {
+fn a_delete_of_a_meeting_that_names_me_nowhere_reaches_the_server() {
+    let theirs = INVITATION.replace("mailto:me@example.com", "mailto:other@example.com");
+    let meeting = Meeting::new(
+        &theirs,
+        vec![
+            answer("GET", "/cal/a.ics", "200 OK", &theirs, Some("\"1\"")),
+            answer("DELETE", "/cal/a.ics", "204 No Content", "", None),
+        ],
+    );
+    pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), true).unwrap();
+    assert_eq!(meeting.push().pushed, 1);
+    meeting.requests();
+    assert!(lock(&meeting.store).pending_changes().unwrap().is_empty());
+}
+
+/// Someone else's Series with one Occurrence the user organizes: still
+/// another organizer's meeting, as every component counts (ADR 0024).
+#[test]
+fn a_meeting_with_mixed_organizers_is_deleted_unless_it_changed_on_the_server() {
+    let part = |organizer: &str, times: &str| {
+        format!(
+            "BEGIN:VEVENT\r\nUID:invite@tca\r\nDTSTAMP:20260901T000000Z\r\n{times}\
+             SUMMARY:Planning\r\nORGANIZER:mailto:{organizer}\r\n\
+             ATTENDEE:mailto:other@example.org\r\nEND:VEVENT\r\n"
+        )
+    };
+    let mixed = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n{}{}END:VCALENDAR\r\n",
+        part(
+            "boss@example.org",
+            "DTSTART:20260907T090000Z\r\nDTEND:20260907T100000Z\r\n\
+             RRULE:FREQ=WEEKLY;COUNT=3\r\n",
+        ),
+        part(
+            "me@example.com",
+            "RECURRENCE-ID:20260914T090000Z\r\n\
+             DTSTART:20260914T110000Z\r\nDTEND:20260914T120000Z\r\n",
+        ),
+    );
+    for (etag, conflict) in [("\"1\"", None), ("\"2\"", Some(pending::DELETE_RACES_EDIT))] {
+        let mut script = vec![answer("GET", "/cal/a.ics", "200 OK", &mixed, Some(etag))];
+        if conflict.is_none() {
+            script.push(answer("DELETE", "/cal/a.ics", "204 No Content", "", None));
+        }
+        let meeting = Meeting::new(&mixed, script);
+        let id = contract::OccurrenceId {
+            calendar_id: meeting.cal.raw(),
+            uid: "invite@tca".into(),
+            recurrence_id: Some("20260914T090000Z".into()),
+        };
+        contract::delete_event(&mut lock(&meeting.store), &id, contract::Scope::All, "UTC")
+            .unwrap();
+        meeting.push();
+        meeting.requests();
+        match conflict {
+            None => assert!(lock(&meeting.store).pending_changes().unwrap().is_empty()),
+            Some(reason) => {
+                assert_eq!(meeting.only_state(), ChangeState::Conflict(reason.into()));
+            }
+        }
+    }
+}
+
+#[test]
+fn delete_anyway_keeps_the_ownership_guard() {
     let (_dir, store) = rig();
     let id = account(&store);
     let cal = lock(&store).add_calendar(id, "/cal/", "Fake").unwrap();
@@ -556,42 +620,52 @@ fn delete_anyway_keeps_the_invitation_guard() {
     let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
     assert_eq!(intent["force"], true, "{intent}");
     // Forcing the race never forces a delete onto an Event that stopped
-    // being an Invitation: the replay still checks it.
-    assert_eq!(intent["invitation"], true, "{intent}");
+    // being another organizer's: the replay still checks it.
+    assert_eq!(intent["theirs"], true, "{intent}");
 }
 
+/// A 403 on the delete of another organizer's meeting is about that meeting,
+/// not the Calendar losing write access: what else is queued there goes on.
 #[test]
-fn a_refused_invitation_delete_reverts_with_a_notice() {
-    let body: &'static str = Box::leak(INVITATION.into());
-    let (base, _requests, _extra, _guard) = scripted(vec![
-        Exchange {
-            method: "GET",
-            path: "/cal/a.ics",
-            status: "200 OK",
-            body,
-            headers: vec![("ETag", "\"1\"")],
-        },
-        Exchange {
-            method: "DELETE",
-            path: "/cal/a.ics",
-            status: "403 Forbidden",
-            body: "",
-            headers: vec![],
-        },
-    ]);
-    let (_dir, store, creds, cal) = fake_store(&base);
-    lock(&store)
-        .set_account_user_addresses(creds.account, &["me@example.com".into()])
+fn a_refused_delete_of_another_organizers_meeting_leaves_other_changes_alone() {
+    let foreign = INVITATION.replace("mailto:me@example.com", "mailto:other@example.com");
+    for theirs in [INVITATION, foreign.as_str()] {
+        let meeting = Meeting::new(
+            theirs,
+            vec![
+                answer("GET", "/cal/a.ics", "200 OK", theirs, Some("\"1\"")),
+                answer("DELETE", "/cal/a.ics", "403 Forbidden", "", None),
+                answer("GET", "/cal/b.ics", "404 Not Found", "", None),
+            ],
+        );
+        lock(&meeting.store)
+            .record_server_copy(
+                meeting.cal,
+                "/cal/b.ics",
+                Some("\"1\""),
+                FAKE_EVENT.replace("a@tca", "b@tca").as_bytes(),
+            )
+            .unwrap();
+        pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), true).unwrap();
+        pending::queue_delete(
+            &mut lock(&meeting.store),
+            &target(meeting.cal, "/cal/b.ics"),
+            false,
+        )
         .unwrap();
-    lock(&store)
-        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), body.as_bytes())
-        .unwrap();
-    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"), true).unwrap();
 
-    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
-    assert_eq!((report.pushed, report.reverted), (0, 1));
-    let changes = lock(&store).pending_changes().unwrap();
-    assert_eq!(changes[0].state, ChangeState::Reverted);
+        let report = meeting.push();
+        assert_eq!(
+            (report.pushed, report.conflicts, report.reverted),
+            (1, 1, 0),
+            "{report:?}"
+        );
+        meeting.requests();
+        assert_eq!(
+            meeting.only_state(),
+            ChangeState::Conflict(pending::rejected(403))
+        );
+    }
 }
 
 #[test]
@@ -5814,6 +5888,27 @@ fn a_reply_to_a_cancelled_invitation_settles_silently() {
     assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
     meeting.requests();
     assert!(lock(&meeting.store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_delete_of_my_event_never_reaches_an_invitation_that_took_its_place() {
+    let meeting = Meeting::new(
+        &hosted(),
+        vec![answer(
+            "GET",
+            "/cal/a.ics",
+            "200 OK",
+            INVITATION,
+            Some("\"1\""),
+        )],
+    );
+    pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), false).unwrap();
+    assert_eq!(meeting.push().conflicts, 1);
+    meeting.requests();
+    assert_eq!(
+        meeting.only_state(),
+        ChangeState::Conflict(pending::READ_ONLY.into())
+    );
 }
 
 #[test]

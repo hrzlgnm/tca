@@ -1314,13 +1314,13 @@ impl Sync {
             force,
             base_etag,
             await_create: _,
-            invitation,
+            theirs,
         } = intent
         else {
             unreachable!("push_delete is only called for a Delete intent")
         };
         let force = *force;
-        let invitation = *invitation;
+        let theirs = *theirs;
         // Re-read the intent as it stands now: a Create that landed
         // earlier in this same push persisted its verified ETag into
         // this Delete (await_create resolved), which the snapshot
@@ -1364,12 +1364,11 @@ impl Sync {
                 }
                 Err(err) => return settle_failure(err, change.revision),
             };
-            // A delete queued on an Invitation replays only onto one: a
-            // copy that is no longer an Invitation, or one the user now
-            // organizes with attendees, must not be deleted by the stale
-            // action. An unreadable copy can't be told, so it is not
-            // deleted either.
-            if invitation {
+            // A delete queued on another organizer's meeting replays only
+            // onto one: a copy the user organizes by now, or that is no
+            // meeting any more, must not be deleted by the stale action. An
+            // unreadable copy can't be told, so it is not deleted either.
+            if theirs {
                 let me = lock(store).user_addresses(calendar.id)?;
                 // No address to tell the user by: never guess the Event is
                 // theirs to delete.
@@ -1380,7 +1379,7 @@ impl Sync {
                     ));
                 }
                 match EventResource::parse(&fresh.raw) {
-                    Ok(event) if event.is_invitation(&me) => {}
+                    Ok(event) if event.organized_by_another(&me) => {}
                     Ok(_) => {
                         return Ok(Outcome::at(
                             OutcomeKind::Conflict(pending::READ_ONLY.into()),
@@ -1396,11 +1395,10 @@ impl Sync {
                 }
             }
             // Any other delete must not reach a meeting that is by now
-            // another organizer's, unless it is an Invitation: deleting one
-            // whole is the user's choice.
-            if !invitation && let Ok(event) = EventResource::parse(&fresh.raw) {
+            // another organizer's: that is not what the user deleted.
+            if !theirs && let Ok(event) = EventResource::parse(&fresh.raw) {
                 let me = lock(store).user_addresses(calendar.id)?;
-                if event.organized_by_another(&me) && (me.is_empty() || !event.is_invitation(&me)) {
+                if event.organized_by_another(&me) {
                     return Ok(Outcome::at(
                         OutcomeKind::Conflict(pending::READ_ONLY.into()),
                         change.revision,
@@ -2072,7 +2070,8 @@ fn settle_failure(err: SyncError, revision: u32) -> Result<Outcome, SyncError> {
 /// A 403 on a write of a meeting the user organizes is the server's
 /// scheduling saying no (RFC 6638 §3.2.4), not the Calendar losing write
 /// access: the change stays as the user's Conflict instead of reverting
-/// everything queued there.
+/// everything queued there. So does a refused delete of another organizer's
+/// meeting: that is about the meeting too.
 fn keep_refused_meeting(
     store: &Mutex<Store>,
     calendar: &StoredCalendar,
@@ -2082,8 +2081,14 @@ fn keep_refused_meeting(
     if !matches!(outcome.kind, OutcomeKind::ReadOnlyCalendar) {
         return Ok(outcome);
     }
-    let me = lock(store).user_addresses(calendar.id)?;
     let intent = Intent::from_stored(&change.kind, &change.intent);
+    if matches!(intent, Some(Intent::Delete { theirs: true, .. })) {
+        return Ok(Outcome::at(
+            OutcomeKind::Conflict(pending::rejected(403)),
+            outcome.revision,
+        ));
+    }
+    let me = lock(store).user_addresses(calendar.id)?;
     // The server's copies as well as the local view: a delete hides the
     // Event there, and an edit may have taken its last attendee away.
     let hosted = {

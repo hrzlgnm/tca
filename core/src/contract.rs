@@ -2223,17 +2223,17 @@ pub fn delete_event(
     let display = self::display_zone(display_zone)?;
     let context = views::Context::of(store)?;
     let local = editable(store, &context, id, scope, Write::Delete)?;
-    let invitation = context.is_invitation(&local);
-    if invitation && scope != Scope::All {
-        // An Invitation is the organizer's Series: deleting part of it
-        // would rewrite their Event, so the whole resource goes.
+    let theirs = local.event.organized_by_another(context.me(local.calendar));
+    if theirs && scope != Scope::All {
+        // It is the organizer's Series: deleting part of it would rewrite
+        // their Event, so the whole resource goes.
         return Err(ApiError::validation(
-            "an Invitation is deleted whole, not by Occurrence",
+            "another organizer's meeting is deleted whole, not by Occurrence",
         ));
     }
     // A retained Override is deleted as its own component, never as the
     // former Primary beside it.
-    let scope = card_scope(&local, id, scope, invitation);
+    let scope = card_scope(&local, id, scope, theirs);
     let around = views::find_placed(&local, id, &display)
         .and_then(|placed| match placed.occurrence.when {
             When::Timed { start, .. } => Some(start.as_second()),
@@ -2243,7 +2243,7 @@ pub fn delete_event(
         .unwrap_or(0);
     let target = whole(&local);
     match scope {
-        Scope::All => pending::queue_delete(store, &target, invitation).map_err(pending_error)?,
+        Scope::All => pending::queue_delete(store, &target, theirs).map_err(pending_error)?,
         Scope::ThisOne => {
             let recurrence_id = id.recurrence_id.clone().unwrap_or_default();
             Some(pending::queue_exclude(store, &target, &recurrence_id).map_err(pending_error)?)
@@ -2923,11 +2923,8 @@ pub(crate) fn editable(
         let may_change = match write {
             Write::Reminders => true,
             Write::Reply => true,
-            // Another organizer's Event is the user's to delete only as an
-            // Invitation to them.
-            Write::Delete if !context.is_invitation(&local) => false,
-            // Without an address, the user can't be told from any other
-            // attendee: never guess that the Event is theirs to delete.
+            // Without an address, the user can't be told from anybody else:
+            // never guess whose meeting is deleted.
             Write::Delete if context.me(local.calendar).is_empty() => {
                 return Err(ApiError::new(
                     ErrorKind::ReadOnly,
@@ -2935,6 +2932,8 @@ pub(crate) fn editable(
                      sync it or give it an email address",
                 ));
             }
+            // Also one that names the user nowhere, such as their own under
+            // an address the server no longer lists.
             Write::Delete => true,
             Write::Fields => false,
         };
@@ -3004,14 +3003,14 @@ pub(crate) fn writable(calendar: &StoredCalendar) -> Result<(), ApiError> {
 /// The scope a card really reaches: a retained Override (a card of a
 /// resource that no longer repeats) is its own component, so the "all" a
 /// non-Series UI sends means "this one" for it, never the former Primary.
-/// An Invitation is the organizer's and stays whole.
+/// `stays_whole` keeps the resource together, as for an Invitation.
 pub(crate) fn card_scope(
     local: &LocalEvent,
     id: &OccurrenceId,
     scope: Scope,
-    invitation: bool,
+    stays_whole: bool,
 ) -> Scope {
-    if !invitation && id.recurrence_id.is_some() && !local.event.is_series() {
+    if !stays_whole && id.recurrence_id.is_some() && !local.event.is_series() {
         Scope::ThisOne
     } else {
         scope

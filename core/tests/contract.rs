@@ -1671,7 +1671,7 @@ fn an_incoming_invitation_is_deleted_whole_but_never_edited() {
     let changes = f.store.pending_changes().unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].kind, "delete");
-    assert_eq!(changes[0].intent["invitation"], true);
+    assert_eq!(changes[0].intent["theirs"], true);
     let range =
         json_of(contract::get_calendar_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
     assert!(!titles(&range).contains(&"Planning"));
@@ -1701,7 +1701,7 @@ fn an_invitation_series_is_deleted_whole_never_by_occurrence() {
     contract::delete_event(&mut f.store, &occurrence, Scope::All, "UTC").unwrap();
     let changes = f.store.pending_changes().unwrap();
     assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].intent["invitation"], true);
+    assert_eq!(changes[0].intent["theirs"], true);
 }
 
 /// An Event `organizer` runs, with `attendee` invited.
@@ -1758,7 +1758,7 @@ fn an_event_i_organize_with_attendees_is_mine_to_change_under_any_alias() {
         contract::delete_event(&mut f.store, &hosted, Scope::All, "UTC").unwrap();
         let changes = f.store.pending_changes().unwrap();
         assert_eq!(changes.last().unwrap().kind, "delete");
-        assert_eq!(changes.last().unwrap().intent["invitation"], false);
+        assert_eq!(changes.last().unwrap().intent["theirs"], false);
     }
 }
 
@@ -1770,8 +1770,6 @@ fn a_shared_event_someone_else_organizes_without_me_stays_read_only() {
         retitle(&mut f, &hosted).unwrap_err().kind,
         ErrorKind::ReadOnly
     );
-    let err = contract::delete_event(&mut f.store, &hosted, Scope::All, "UTC").unwrap_err();
-    assert_eq!(err.kind, ErrorKind::ReadOnly);
     assert_eq!(f.store.pending_changes().unwrap(), vec![]);
 }
 
@@ -1818,21 +1816,52 @@ fn an_event_i_organize_still_respects_its_calendar_state() {
 }
 
 #[test]
-fn deleting_an_invitation_where_i_am_not_an_attendee_is_refused() {
-    // An address that matches no attendee: the Event may be someone else's
-    // Invitation to someone else, so the delete is refused rather than
-    // guessed.
-    let mut f = fixture_for_address("stranger@example.org");
-    let err = contract::delete_event(
-        &mut f.store,
-        &id(f.cal, "invite@tca", None),
-        Scope::All,
-        "UTC",
-    )
-    .unwrap_err();
-    assert_eq!(err.kind, ErrorKind::ReadOnly);
-    assert!(err.message.contains("attendee"), "{}", err.message);
+fn a_meeting_that_names_me_nowhere_is_deleted_whole_but_never_edited() {
+    // Such as the user's own, written under an address the server no longer
+    // lists: it would otherwise stay in their Calendar for good.
+    let mut f = fixture();
+    let raw = STANDUP.replace("standup@tca", "theirs@tca").replace(
+        "SUMMARY:Standup",
+        "SUMMARY:Theirs\r\nORGANIZER:mailto:Someone\r\n\
+         ATTENDEE;PARTSTAT=ACCEPTED:mailto:other@example.org\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3",
+    );
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/theirs.ics",
+            Some("\"1\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let whole = id(f.cal, "theirs@tca", None);
+    assert_eq!(
+        retitle(&mut f, &whole).unwrap_err().kind,
+        ErrorKind::ReadOnly
+    );
+    let range = json_of(contract::get_calendar_range(&f.store, &week(f.cal, "UTC")).unwrap());
+    let one = range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["title"] == "Theirs")
+        .unwrap();
+    let one = id(
+        f.cal,
+        "theirs@tca",
+        Some(one["id"]["recurrenceId"].as_str().unwrap()),
+    );
+    for scope in [Scope::ThisOne, Scope::ThisAndFollowing] {
+        let err = contract::delete_event(&mut f.store, &one, scope, "UTC").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation);
+    }
     assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+
+    contract::delete_event(&mut f.store, &one, Scope::All, "UTC").unwrap();
+    let changes = f.store.pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, "delete");
+    assert_eq!(changes[0].intent["theirs"], true);
 }
 
 #[test]

@@ -1487,7 +1487,9 @@
           ? '.'
           : occurrence?.unscheduled
             ? '. Delete removes it without telling them.'
-            : '; Delete removes it.'}
+            : occurrence?.isInvitation
+              ? '; Delete removes it.'
+              : '; Delete removes it. The server may tell the others.'}
       </p>
       {#if detail?.meetingUrl}
         <div class="actions">

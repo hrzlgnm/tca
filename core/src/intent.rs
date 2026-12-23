@@ -78,14 +78,14 @@ pub enum Intent {
     /// copy carried no ETag then — an unverifiable baseline, never a
     /// silent match. `await_create` marks a delete queued behind a
     /// claimed local Create: its baseline is the ETag that Create lands
-    /// with, reconciled when the delete's turn comes. `invitation` marks
-    /// a delete of an incoming Invitation: replay checks the server copy
-    /// is still one, never an Event the user organizes with attendees.
+    /// with, reconciled when the delete's turn comes. `theirs` marks a
+    /// delete of another organizer's meeting: replay checks the server copy
+    /// is still one, never an Event the user organizes.
     Delete {
         force: bool,
         base_etag: Option<String>,
         await_create: bool,
-        invitation: bool,
+        theirs: bool,
     },
     /// A Split: the old Series truncated at `at`'s Occurrence, and a new
     /// one under `uid` at `href`, its bytes already the local row's.
@@ -179,8 +179,8 @@ impl Intent {
                     .get("await_create")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
-                invitation: intent
-                    .get("invitation")
+                theirs: intent
+                    .get("theirs")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
             },
@@ -282,11 +282,11 @@ impl Intent {
                 force,
                 base_etag,
                 await_create,
-                invitation,
+                theirs,
             } => (
                 "delete",
                 json!({"v": 1, "force": force, "etag": base_etag,
-                    "await_create": await_create, "invitation": invitation}),
+                    "await_create": await_create, "theirs": theirs}),
             ),
             Self::Exclude { recurrence_id } => {
                 ("exclude", json!({"v": 1, "recurrence_id": recurrence_id}))
