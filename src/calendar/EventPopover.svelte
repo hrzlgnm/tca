@@ -289,6 +289,9 @@
   let to = $state('')
   let startPass = $state(0)
   let endPass = $state(0)
+  // The endpoints the finder last applied: they are the user's choice, so
+  // the duration-preserving rule must not rewrite them.
+  let applied = $state<{ start: string; end: string } | null>(null)
   let calendarId = $state(-1)
   let reminderOffsets = $state<number[]>([])
   // Once the user changes the Reminders, a Calendar switch leaves them be:
@@ -725,11 +728,15 @@
     const start = `${day}T${from}`
     let end = `${toDay}T${to}`
     const clockKept = from === time(draft.start) && to === time(draft.end)
+    // The finder's applied endpoints are the user's explicit choice: the
+    // duration rule must not rewrite them.
+    const appliedNow = applied !== null && start === applied.start && end === applied.end
     // The duration rule holds only while the End date still follows the
     // Day; an End date set by hand passes through the ordering below (#207).
     const endFollowsDay =
       toDay === addDays(endDayOf(draft), dayShift(splitWall(draft.start).day, day))
     if (
+      !appliedNow &&
       clockKept &&
       endFollowsDay &&
       day !== splitWall(draft.start).day &&
@@ -1843,6 +1850,7 @@
                 from = nextStart.slice(11)
                 toDay = nextEnd.slice(0, 10)
                 to = nextEnd.slice(11)
+                applied = { start: nextStart, end: nextEnd }
                 closeFinder()
               }}
             />

@@ -245,17 +245,28 @@ fn asked(attendees: &[AttendeeInput]) -> Vec<Asked> {
     let mut found: Vec<Asked> = vec![];
     for one in attendees {
         let address = bare(&one.address).trim().to_owned();
-        if address.is_empty()
-            || found
-                .iter()
-                .any(|seen| same_address(&seen.address, &address))
+        if address.is_empty() {
+            continue;
+        }
+        let required = matches!(one.role, AttendeeRole::Required | AttendeeRole::Chair);
+        let name = one.name.clone().filter(|name| !name.trim().is_empty());
+        if let Some(seen) = found
+            .iter_mut()
+            .find(|seen| same_address(&seen.address, &address))
         {
+            // A later entry for the same address still counts: Required
+            // must upgrade the row, or the common-time search would treat
+            // a busy required attendee as optional.
+            seen.required |= required;
+            if seen.name.is_none() {
+                seen.name = name;
+            }
             continue;
         }
         found.push(Asked {
             address,
-            name: one.name.clone().filter(|name| !name.trim().is_empty()),
-            required: matches!(one.role, AttendeeRole::Required | AttendeeRole::Chair),
+            name,
+            required,
         });
     }
     found
@@ -660,6 +671,16 @@ fn calendar_answers(text: &str) -> Vec<Component> {
     let mut unreadable = false;
     for line in unfolded(text) {
         let Some((head, value)) = line.split_once(':') else {
+            // A line with no colon is no property. Inside a VFREEBUSY a
+            // malformed FREEBUSY still hides busy time: keep it unreadable.
+            if in_freebusy
+                && line
+                    .split(';')
+                    .next()
+                    .is_some_and(|name| name.trim().eq_ignore_ascii_case("FREEBUSY"))
+            {
+                unreadable = true;
+            }
             continue;
         };
         let name = head.split(';').next().unwrap_or(head).trim();
@@ -685,6 +706,13 @@ fn calendar_answers(text: &str) -> Vec<Component> {
             periods.extend(read);
             unreadable |= failed;
         }
+    }
+    if in_freebusy {
+        // The body ended inside a component: its remaining busy time is
+        // missing, so the part that was read is not a complete answer.
+        let mut open = component(&attendees, &mut periods, true);
+        open.answer.unknown = Some("the server sent a truncated busy time".to_owned());
+        found.push(open);
     }
     found
 }
@@ -1366,6 +1394,55 @@ mod tests {
         assert_eq!(
             read_answer(body, &asked(&["one@example.org"]))[0].unknown,
             None
+        );
+    }
+
+    #[test]
+    fn a_later_required_entry_upgrades_a_duplicate() {
+        use crate::ical::AttendeeRole;
+        let attendees = [
+            AttendeeInput {
+                address: "ann@example.org".into(),
+                name: None,
+                role: AttendeeRole::Optional,
+            },
+            AttendeeInput {
+                address: "mailto:ann@example.org".into(),
+                name: Some("Ann".into()),
+                role: AttendeeRole::Required,
+            },
+        ];
+        let found = super::asked(&attendees);
+        assert_eq!(found.len(), 1);
+        // The second entry counts: a busy required attendee must block.
+        assert!(found[0].required);
+        assert_eq!(found[0].name.as_deref(), Some("Ann"));
+    }
+
+    #[test]
+    fn a_malformed_freebusy_line_is_unreadable_not_free() {
+        let body = "BEGIN:VCALENDAR\r\nBEGIN:VFREEBUSY\r\n\
+                    ATTENDEE:mailto:one@example.org\r\n\
+                    FREEBUSY\r\n\
+                    END:VFREEBUSY\r\nEND:VCALENDAR\r\n";
+        let answers = read_answer(body, &asked(&["one@example.org"]));
+        assert!(answers[0].busy.is_empty());
+        assert_eq!(
+            answers[0].unknown.as_deref(),
+            Some("the server sent busy times tca can't read")
+        );
+    }
+
+    #[test]
+    fn a_truncated_freebusy_is_unknown_not_dropped() {
+        let body = "BEGIN:VCALENDAR\r\nBEGIN:VFREEBUSY\r\n\
+                    ATTENDEE:mailto:one@example.org\r\n\
+                    FREEBUSY:20261214T100000Z/20261214T110000Z\r\n";
+        let answers = read_answer(body, &asked(&["one@example.org"]));
+        assert_eq!(answers[0].busy.len(), 1);
+        assert_eq!(
+            answers[0].unknown.as_deref(),
+            Some("the server sent a truncated busy time")
         );
     }
 
