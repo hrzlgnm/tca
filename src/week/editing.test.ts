@@ -4846,6 +4846,47 @@ async function openFinder(view: FreeBusyView) {
   return { sent, popover }
 }
 
+test('the finder button toggles the finder and never steals the keyboard', async () => {
+  const { popover } = await openFinder({
+    own: [],
+    attendees: [availability('bob@example.com', [], { name: 'Bob' })],
+    from: '2026-12-16T00:00',
+    to: '2026-12-23T00:00',
+    unavailable: null,
+  })
+  const finder = within(popover).getByRole('region', { name: 'Find a time' })
+  // Opened from the attendee editor: the section does not take focus.
+  expect(document.activeElement).not.toBe(finder)
+  const button = within(popover).getByRole('button', { name: 'Find a time…' })
+  expect(button.getAttribute('aria-expanded')).toBe('true')
+  expect(button.getAttribute('aria-controls')).toBe('find-a-time')
+  await fireEvent.click(button)
+  expect(within(popover).queryByRole('region', { name: 'Find a time' })).toBeNull()
+  expect(button.getAttribute('aria-expanded')).toBe('false')
+  expect(button.getAttribute('aria-controls')).toBeNull()
+})
+
+test('the palette finder takes the keyboard into it', async () => {
+  const hosted = standup({ end: zoned('2026-12-16T10:00:00Z') })
+  serve([hosted], {
+    get_occurrence: () => hostedDetail(hosted),
+    get_free_busy: () => ({
+      own: [],
+      attendees: [],
+      from: '2026-12-16T00:00',
+      to: '2026-12-23T00:00',
+      unavailable: null,
+    }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.click(await screen.findByRole('option', { name: /Find a time for “Standup”/ }))
+  const finder = await screen.findByRole('region', { name: 'Find a time' })
+  await waitFor(() => expect(document.activeElement).toBe(finder))
+})
+
 test('the finder shows each attendee’s busy time and never shows unknown as free', async () => {
   const { sent, popover } = await openFinder({
     own: [period('2026-12-16T08:00', '2026-12-16T09:00')],

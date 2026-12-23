@@ -96,15 +96,9 @@ pub fn query(
                 .find(|account| account.id == id),
             None => None,
         };
-        let organizer = account
-            .as_ref()
-            .and_then(|account| {
-                account.user_addresses.first().cloned().or_else(|| {
-                    (!account.account.email_address.is_empty())
-                        .then(|| account.account.email_address.clone())
-                })
-            })
-            .filter(|address| safe_address(address));
+        let organizer = account.as_ref().and_then(|account| {
+            organizer_address(&account.user_addresses, &account.account.email_address)
+        });
         let outbox = account
             .as_ref()
             .and_then(|account| account.outbox_url.clone());
@@ -464,6 +458,20 @@ fn safe_address(address: &str) -> bool {
     !address.is_empty()
         && !address.chars().any(|ch| {
             ch.is_control() || ch.is_whitespace() || matches!(ch, ':' | ';' | ',' | '<' | '>' | '"')
+        })
+}
+
+/// The address the iTIP request names as organizer: the principal's first
+/// address the request can carry, else the Account's email when that one can.
+/// An address the request cannot carry is skipped, not the whole fallback.
+fn organizer_address(user_addresses: &[String], email_address: &str) -> Option<String> {
+    user_addresses
+        .iter()
+        .find(|address| safe_address(address))
+        .cloned()
+        .or_else(|| {
+            (!email_address.is_empty() && safe_address(email_address))
+                .then(|| email_address.to_owned())
         })
 }
 
@@ -1107,6 +1115,27 @@ mod tests {
             own_busy(&store, window(), &display, "UTC", None).unwrap(),
             vec![]
         );
+    }
+
+    #[test]
+    fn an_unsafe_organizer_address_falls_back_to_the_next_one() {
+        let evil = "ann@example.org\r\nATTENDEE:mailto:evil@example.org".to_owned();
+        // The first address can't be carried: the next one can.
+        assert_eq!(
+            organizer_address(
+                &[evil.clone(), "second@example.org".to_owned()],
+                "me@example.org"
+            )
+            .as_deref(),
+            Some("second@example.org")
+        );
+        // No usable principal address: the email address is tried.
+        assert_eq!(
+            organizer_address(std::slice::from_ref(&evil), "me@example.org").as_deref(),
+            Some("me@example.org")
+        );
+        // Neither can be carried: nothing is asked, rather than a broken line.
+        assert_eq!(organizer_address(&[evil], "not an address"), None);
     }
 
     #[test]

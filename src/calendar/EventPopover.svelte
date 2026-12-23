@@ -188,6 +188,9 @@
   // The find-a-time panel, open inside the popover so a found time can fill
   // this very form.
   let finding = $state(untrack(() => focusOn === 'find-time'))
+  // Opened from the palette, the finder takes the keyboard; opened from the
+  // attendee editor, its button keeps it.
+  let focusFinder = $state(untrack(() => focusOn === 'find-time'))
   let attendeeInputElement = $state<HTMLInputElement | null>(null)
   $effect.pre(() => {
     const invited = detail?.attendees
@@ -764,6 +767,12 @@
       ? options
       : zonedInstants(endWall, zone)
   })
+
+  /** Whether the finder is drawn: the disclosure button's state must match
+   * these very conditions, never claim a missing region is expanded. */
+  const finderShown = $derived(
+    finding && !allDay && schedules && attendees.length > 0 && !!day && !!from && !!endWall,
+  )
 
   /** A picked time must leave a span: a start at or past the end pushes
    * the end a quarter hour past it, and an end at the start does too; an
@@ -1799,17 +1808,24 @@
             <button
               type="button"
               class="pill"
-              aria-expanded={finding}
-              aria-controls="find-a-time"
+              aria-expanded={finderShown}
+              aria-controls={finderShown ? 'find-a-time' : undefined}
               onclick={() => {
+                if (finderShown) {
+                  closeFinder()
+                  return
+                }
                 // An address still in the field is one of the attendees.
-                if (commitAttendee()) finding = true
+                if (commitAttendee()) {
+                  finding = true
+                  focusFinder = false
+                }
               }}
             >
               Find a time…
             </button>
           {/if}
-          {#if finding && !allDay && schedules && attendees.length && day && from && endWall}
+          {#if finderShown}
             <FreeBusyPanel
               {attendees}
               {calendarId}
@@ -1817,6 +1833,7 @@
               start="{day}T{from}"
               end={endWall}
               {zone}
+              focusOnOpen={focusFinder}
               onclose={closeFinder}
               ontake={(nextStart, nextEnd) => {
                 day = nextStart.slice(0, 10)

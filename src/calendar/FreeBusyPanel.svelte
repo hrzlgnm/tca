@@ -27,6 +27,7 @@
     zone,
     onclose,
     ontake,
+    focusOnOpen = false,
   }: {
     attendees: AttendeeInput[]
     calendarId: number
@@ -39,6 +40,8 @@
     onclose: () => void
     /** Takes a found time over into the form; nothing is saved here. */
     ontake: (start: WallTime, end: WallTime) => void
+    /** Opened from the palette: take the keyboard into the finder. */
+    focusOnOpen?: boolean
   } = $props()
 
   /** A wall clock as minutes on one absolute scale, so rows and the planned
@@ -290,10 +293,10 @@
   )
 
   // Opened from the palette, the finder is the starting field: take the
-  // keyboard into it.
+  // keyboard into it. Opened from the attendee editor, the button keeps it.
   let section = $state<HTMLElement>()
   $effect(() => {
-    section?.focus()
+    if (focusOnOpen) section?.focus()
   })
 </script>
 
@@ -320,7 +323,7 @@
   {#if loading}
     <p class="note" role="status"><Spinner size="0.9rem" /> Asking when everyone is free…</p>
   {:else if failure}
-    <p class="note" role="alert">{failure}</p>
+    <p class="failure" role="alert">{failure}</p>
   {:else if view}
     {#if view.unavailable}
       <p class="note">{view.unavailable}</p>
@@ -541,6 +544,10 @@
    * surface (ADR 0014). */
   .note {
     color: var(--fg);
+    font-size: 12.5px;
+  }
+  .failure {
+    color: var(--danger);
     font-size: 12.5px;
   }
 </style>
