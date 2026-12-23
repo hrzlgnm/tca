@@ -556,6 +556,54 @@ fn a_delete_of_a_meeting_that_names_me_nowhere_reaches_the_server() {
     assert!(lock(&meeting.store).pending_changes().unwrap().is_empty());
 }
 
+/// Someone else's Series with one Occurrence the user organizes: still
+/// another organizer's meeting, as every component counts (ADR 0024).
+#[test]
+fn a_meeting_with_mixed_organizers_is_deleted_unless_it_changed_on_the_server() {
+    let part = |organizer: &str, times: &str| {
+        format!(
+            "BEGIN:VEVENT\r\nUID:invite@tca\r\nDTSTAMP:20260901T000000Z\r\n{times}\
+             SUMMARY:Planning\r\nORGANIZER:mailto:{organizer}\r\n\
+             ATTENDEE:mailto:other@example.org\r\nEND:VEVENT\r\n"
+        )
+    };
+    let mixed = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n{}{}END:VCALENDAR\r\n",
+        part(
+            "boss@example.org",
+            "DTSTART:20260907T090000Z\r\nDTEND:20260907T100000Z\r\n\
+             RRULE:FREQ=WEEKLY;COUNT=3\r\n",
+        ),
+        part(
+            "me@example.com",
+            "RECURRENCE-ID:20260914T090000Z\r\n\
+             DTSTART:20260914T110000Z\r\nDTEND:20260914T120000Z\r\n",
+        ),
+    );
+    for (etag, conflict) in [("\"1\"", None), ("\"2\"", Some(pending::DELETE_RACES_EDIT))] {
+        let mut script = vec![answer("GET", "/cal/a.ics", "200 OK", &mixed, Some(etag))];
+        if conflict.is_none() {
+            script.push(answer("DELETE", "/cal/a.ics", "204 No Content", "", None));
+        }
+        let meeting = Meeting::new(&mixed, script);
+        let id = contract::OccurrenceId {
+            calendar_id: meeting.cal.raw(),
+            uid: "invite@tca".into(),
+            recurrence_id: Some("20260914T090000Z".into()),
+        };
+        contract::delete_event(&mut lock(&meeting.store), &id, contract::Scope::All, "UTC")
+            .unwrap();
+        meeting.push();
+        meeting.requests();
+        match conflict {
+            None => assert!(lock(&meeting.store).pending_changes().unwrap().is_empty()),
+            Some(reason) => {
+                assert_eq!(meeting.only_state(), ChangeState::Conflict(reason.into()));
+            }
+        }
+    }
+}
+
 #[test]
 fn delete_anyway_keeps_the_ownership_guard() {
     let (_dir, store) = rig();
