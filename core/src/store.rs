@@ -27,7 +27,7 @@ use crate::{
         bare_address, wall_seconds,
     },
     intent::Intent,
-    logging::{Category, Level, Operation, Record, Sanitized},
+    logging::{Category, Field, Level, Operation, Record, Sanitized},
 };
 
 /// Schema migrations, in order: the database's `user_version` counts how
@@ -1229,6 +1229,7 @@ impl Store {
         {
             Record::new(Level::Warn, Category::Store, Operation::STORE_VACUUM)
                 .with_error(&err)
+                .field(Field::Id("account", id.0))
                 .emit();
         }
         Ok(())
@@ -1236,13 +1237,17 @@ impl Store {
 
     /// Rebuilds the file without its free pages. In WAL mode the rebuilt
     /// image goes through the WAL, so the file only shrinks, and the WAL is
-    /// only emptied, once a truncating checkpoint has run.
+    /// only emptied, once a truncating checkpoint has run. That runs after a
+    /// failed rebuild too: the WAL still holds the deletion.
     fn reclaim_space(&self) -> Result<(), StoreError> {
-        self.conn.execute_batch("VACUUM")?;
-        let busy: bool = self
+        let rebuilt = self.conn.execute_batch("VACUUM");
+        let busy = self
             .conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
-        if busy {
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                row.get::<_, bool>(0)
+            });
+        rebuilt?;
+        if busy? {
             // The pragma answers this in its row instead of failing.
             let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY);
             return Err(rusqlite::Error::SqliteFailure(code, None).into());

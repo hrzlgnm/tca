@@ -808,6 +808,13 @@ fn footprint(path: &Path) -> (u64, u64, i64) {
     )
 }
 
+/// How long the file of a store holding nothing is, made in `dir`.
+fn fresh_size(dir: &Path) -> u64 {
+    let path = dir.join("fresh.db");
+    drop(Store::open(&path).unwrap());
+    footprint(&path).0
+}
+
 /// Fills `cal` with 300 Events of some 4 KB each: over a megabyte.
 fn fill(store: &Store, cal: CalendarId) {
     let notes = format!("SUMMARY:Bulk\r\nDESCRIPTION:{}", "x".repeat(4000));
@@ -843,7 +850,8 @@ fn removing_an_account_gives_its_disk_space_back_and_keeps_the_others() {
 
     // Read while the store is still open: no restart is needed.
     let (file, wal, free) = footprint(&path);
-    assert!(file < 600_000, "the file still takes {file} bytes");
+    let start = fresh_size(dir.path());
+    assert!(file <= start + 16_384, "{file} bytes, {start} when fresh");
     assert_eq!((wal, free), (0, 0));
 
     drop(store);
@@ -855,8 +863,6 @@ fn removing_an_account_gives_its_disk_space_back_and_keeps_the_others() {
 #[test]
 fn removing_the_only_account_returns_the_store_to_its_starting_size() {
     let dir = tempfile::tempdir().unwrap();
-    let fresh = dir.path().join("fresh.db");
-    drop(Store::open(&fresh).unwrap());
     let path = dir.path().join("tca.db");
     let mut store = Store::open(&path).unwrap();
     let cal = calendar(&store);
@@ -866,7 +872,7 @@ fn removing_the_only_account_returns_the_store_to_its_starting_size() {
     store.remove_account(account).unwrap();
 
     let (file, wal, free) = footprint(&path);
-    let start = footprint(&fresh).0;
+    let start = fresh_size(dir.path());
     assert!(file <= start + 16_384, "{file} bytes, {start} when fresh");
     assert_eq!((wal, free), (0, 0));
 }
