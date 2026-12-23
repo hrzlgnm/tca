@@ -80,7 +80,15 @@
   import { TRANSPARENCY_LABEL, EVENT_TRANSPARENCIES } from './event-transparency'
   import { spellcheck } from '../spell/spellcheck'
   import type { ApiError, AttendeeInput, ErrorField } from '../contract'
-  import { attendeeSummary, inputsOf, parseAttendee, sameAddress, sameAttendees } from './attendees'
+  import {
+    attendeeStateSummary,
+    attendeeSummary,
+    inputsOf,
+    parseAttendee,
+    ROLE_LABEL,
+    sameAddress,
+    sameAttendees,
+  } from './attendees'
   import { conflictText, readOnlyReason } from './explain'
   import { partText, placeText, spanText } from './invitation-changes'
 
@@ -216,6 +224,17 @@
     attendeeInput = ''
     return true
   }
+  /** Switches an attendee between required and optional, keeping their
+   * name and the rest of the list as it is. */
+  function toggleAttendeeRole(address: string) {
+    attendees = attendees.map((one) =>
+      sameAddress(one.address, address)
+        ? { ...one, role: one.role === 'optional' ? 'required' : 'optional' }
+        : one,
+    )
+    attendeesTouched = true
+  }
+
   function removeAttendee(address: string) {
     attendees = attendees.filter((one) => !sameAddress(one.address, address))
     attendeesTouched = true
@@ -1695,8 +1714,25 @@
                 {const state = $derived(attendeeState(attendee.address))}
                 <li class="chip">
                   {attendee.name ? `${attendee.name} <${attendee.address}>` : attendee.address}
+                  {#if attendee.role === 'required' || attendee.role === 'optional'}
+                    {#if schedules}
+                      <button
+                        type="button"
+                        class={['pill', { chosen: attendee.role === 'optional' }]}
+                        aria-pressed={attendee.role === 'optional'}
+                        aria-label="{attendee.address}: {attendee.role}"
+                        onclick={() => toggleAttendeeRole(attendee.address)}
+                      >
+                        {attendee.role}
+                      </button>
+                    {:else if attendee.role === 'optional'}
+                      <span class="answer">{ROLE_LABEL[attendee.role]}</span>
+                    {/if}
+                  {:else}
+                    <span class="answer">{ROLE_LABEL[attendee.role]}</span>
+                  {/if}
                   {#if state}
-                    <span class="answer">{attendeeSummary(state)}</span>
+                    <span class="answer">{attendeeStateSummary(state)}</span>
                   {/if}
                   {#if state?.delivery === 'failed' && onresend && !occurrence?.cancelled}
                     <button

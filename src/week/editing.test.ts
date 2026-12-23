@@ -4669,7 +4669,10 @@ test('the organizer sees every answer and delivery, and can retry a failed one',
     'listitem',
   )
   expect(ann.textContent).toContain('Ann <ann@example.com>')
-  expect(ann.textContent).toContain('optional, accepted, delivered')
+  // The role is shown once, by the control that edits it, not also in the
+  // server summary.
+  expect(ann.textContent).toContain('accepted, delivered')
+  expect(ann.textContent?.match(/optional/g)).toHaveLength(1)
   expect(within(ann).queryByRole('button', { name: /Retry the Invitation/ })).toBeNull()
   expect(bob.textContent).toContain('no answer yet, not delivered')
   await fireEvent.click(
@@ -4713,6 +4716,67 @@ test('the organizer adds and removes attendees by keyboard, keeping the others',
       ],
     },
   })
+})
+
+test('an added attendee is required until marked optional', async () => {
+  const { sent, popover } = await openHosted()
+  const input = within(popover).getByRole('textbox', { name: 'Add attendee' })
+  await fireEvent.input(input, { target: { value: 'cy@example.com' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  const required = within(popover).getByRole('button', { name: 'cy@example.com: required' })
+  expect(required.getAttribute('aria-pressed')).toBe('false')
+  expect(required.classList.contains('chosen')).toBe(false)
+  await fireEvent.click(required)
+  const optional = within(popover).getByRole('button', { name: 'cy@example.com: optional' })
+  expect(optional.getAttribute('aria-pressed')).toBe('true')
+  expect(optional.classList.contains('chosen')).toBe(true)
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toMatchObject({
+    attendees: {
+      after: [
+        { address: 'ann@example.com', role: 'optional' },
+        { address: 'bob@example.com', role: 'required' },
+        { address: 'cy@example.com', role: 'optional' },
+      ],
+    },
+  })
+})
+
+test('switching an attendee back before saving leaves nothing to save', async () => {
+  const { sent, popover } = await openHosted()
+  await fireEvent.click(within(popover).getByRole('button', { name: 'bob@example.com: required' }))
+  await fireEvent.click(within(popover).getByRole('button', { name: 'bob@example.com: optional' }))
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(sent).toEqual([])
+})
+
+test('a chair or informed attendee shows its role but cannot be switched', async () => {
+  const hosted = standup()
+  const detail = aDetail(hosted, {
+    organizer: { email: 'me@example.com', name: 'Me', isMe: true },
+    attendees: [
+      {
+        email: 'chair@example.com',
+        name: null,
+        role: 'chair',
+        partstat: 'accepted',
+        delivery: 'delivered',
+        isMe: false,
+      },
+    ],
+  })
+  serve([hosted], { get_occurrence: () => detail })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const list = await within(popover).findByRole('list', { name: 'Attendees' })
+  // The role itself, not just the address that happens to contain it.
+  expect(within(list).getByText('chair')).toBeTruthy()
+  expect(
+    within(list).queryByRole('button', { name: /chair@example.com: (required|optional)/ }),
+  ).toBeNull()
 })
 
 test('an attendee added again with another name or role is a change', async () => {

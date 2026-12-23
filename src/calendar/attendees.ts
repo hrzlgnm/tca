@@ -29,18 +29,21 @@ const DELIVERY_LABEL: Record<DeliveryState, string> = {
 }
 
 /** How someone takes part, where it is not the plain "required". */
-const ROLE_LABEL: Record<AttendeeRole, string> = {
+export const ROLE_LABEL: Record<AttendeeRole, string> = {
   chair: 'chair',
   required: '',
   optional: 'optional',
   informed: 'for information',
 }
 
+/** An attendee's answer and delivery in one line, no role: the editor
+ * shows the role it edits beside it. */
+export const attendeeStateSummary = ({ partstat, delivery }: AttendeeView) =>
+  [PARTSTAT_LABEL[partstat], delivery ? DELIVERY_LABEL[delivery] : ''].filter(Boolean).join(', ')
+
 /** An attendee's role, answer and delivery in one line. */
-export const attendeeSummary = ({ role, partstat, delivery }: AttendeeView) =>
-  [ROLE_LABEL[role], PARTSTAT_LABEL[partstat], delivery ? DELIVERY_LABEL[delivery] : '']
-    .filter(Boolean)
-    .join(', ')
+export const attendeeSummary = (attendee: AttendeeView) =>
+  [ROLE_LABEL[attendee.role], attendeeStateSummary(attendee)].filter(Boolean).join(', ')
 
 export const sameAddress = (one: string, other: string) => asciiLower(one) === asciiLower(other)
 const asciiLower = (text: string) => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
