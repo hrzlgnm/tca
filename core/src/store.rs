@@ -27,7 +27,7 @@ use crate::{
         bare_address, wall_seconds,
     },
     intent::Intent,
-    logging::Sanitized,
+    logging::{Category, Level, Operation, Record, Sanitized},
 };
 
 /// Schema migrations, in order: the database's `user_version` counts how
@@ -1216,10 +1216,37 @@ impl Store {
         Ok(())
     }
 
-    /// Removes an Account with everything stored for it, unsynced changes included.
+    /// Removes an Account with everything stored for it, unsynced changes
+    /// included, and gives the disk space it took back. Reclaiming is best
+    /// effort: the Account is gone by then, so a failure (a nearly full disk,
+    /// say) is recorded rather than returned.
     pub fn remove_account(&mut self, id: AccountId) -> Result<(), StoreError> {
-        self.conn
+        let removed = self
+            .conn
             .execute("DELETE FROM accounts WHERE id = ?1", params![id.0])?;
+        if removed > 0
+            && let Err(err) = self.reclaim_space()
+        {
+            Record::new(Level::Warn, Category::Store, Operation::STORE_VACUUM)
+                .with_error(&err)
+                .emit();
+        }
+        Ok(())
+    }
+
+    /// Rebuilds the file without its free pages. In WAL mode the rebuilt
+    /// image goes through the WAL, so the file only shrinks, and the WAL is
+    /// only emptied, once a truncating checkpoint has run.
+    fn reclaim_space(&self) -> Result<(), StoreError> {
+        self.conn.execute_batch("VACUUM")?;
+        let busy: bool = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        if busy {
+            // The pragma answers this in its row instead of failing.
+            let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY);
+            return Err(rusqlite::Error::SqliteFailure(code, None).into());
+        }
         Ok(())
     }
 

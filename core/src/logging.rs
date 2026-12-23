@@ -138,6 +138,7 @@ pub struct Operation(&'static str);
 impl Operation {
     pub const STARTUP: Self = Self::new("startup");
     pub const STORE_OPEN: Self = Self::new("store_open");
+    pub const STORE_VACUUM: Self = Self::new("store_vacuum");
     pub const ACCOUNT_PREVIEW: Self = Self::new("account_preview");
     pub const ACCOUNT_ADD: Self = Self::new("account_add");
     pub const ACCOUNT_LOGIN: Self = Self::new("account_login");
