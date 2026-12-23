@@ -400,6 +400,7 @@ test('with Accounts, the week view shows; Accounts open from the palette', async
   await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
   expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
   const configDialog = screen.getByRole('dialog', { name: 'Accounts' })
+  expect((configDialog as HTMLElement).style.width).toBe('512px')
   expect(configDialog.querySelector('[aria-labelledby=\"tracker-title\"]')).toBeTruthy()
   // Focus moves in, and the calendar behind can't be reached.
   expect(screen.getByRole('dialog', { name: 'Accounts' }).contains(document.activeElement)).toBe(
@@ -429,7 +430,8 @@ test('with Accounts, the week view shows; Accounts open from the palette', async
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'accounts' } })
   await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
-  await screen.findByRole('dialog', { name: 'Accounts' })
+  const paletteDialog = await screen.findByRole('dialog', { name: 'Accounts' })
+  expect((paletteDialog as HTMLElement).style.width).toBe('512px')
   await fireEvent.click(screen.getByRole('button', { name: 'Back to the calendar' }))
 
   // Closing hands focus back to the calendar, not to the gone palette.
