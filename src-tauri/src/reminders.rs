@@ -323,7 +323,7 @@ fn tick(
 }
 
 /// How many projection reads a startup spends finishing a rebuild backlog
-/// (a migration drops the rows): each read rebuilds the store's own bounded
+/// (a migration may drop the rows): each read rebuilds the store's own bounded
 /// slice, and the lock is released between them.
 const CONVERGE_READS: usize = 512;
 
