@@ -1399,7 +1399,7 @@ test('each editable part of a run shows both resize handles at rest (#622)', asy
     ['start', 'end'],
   ])
   const bar = () => getComputedStyle(parts[0].querySelector('.bar')!)
-  expect(bar()).toMatchObject({ width: '100%', height: '50%' })
+  expect(bar()).toMatchObject({ width: '100%', height: 'min(3px, 67%)' })
   expect(bar().opacity || '1').toBe('1')
   for (const strip of parts[0].querySelectorAll('.grip')) {
     expect(strip.getAttribute('aria-hidden')).toBe('true')

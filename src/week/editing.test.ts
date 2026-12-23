@@ -1964,11 +1964,13 @@ test('an end that cannot be resized shows no handle (#622)', async () => {
   expect(document.querySelectorAll('.allday .grip')).toHaveLength(0)
 })
 
-test.each([
-  ['left end', 0.02],
-  ['centre', 0.5],
-  ['right end', 0.98],
-])("a card's whole edge resizes: grabbed at its %s (#622)", async (_where, along) => {
+test.each(
+  (['start', 'end'] as const).flatMap((edge) => [
+    { edge, where: 'left end', along: 0.02 },
+    { edge, where: 'centre', along: 0.5 },
+    { edge, where: 'right end', along: 0.98 },
+  ]),
+)("a card's whole $edge edge resizes: grabbed at its $where (#622)", async ({ edge, along }) => {
   const sent = serve([timed('Workshop', '2026-12-16T09:00:00Z', '2026-12-16T11:00:00Z')])
   render(WeekView, { zone: 'UTC' })
   const card = await screen.findByRole('article', { name: /Workshop/ })
@@ -1976,16 +1978,21 @@ test.each([
   const column = columns(weekDays('2026-12-16'), '2026-12-16')[2]
   const clientX = ((column.left + column.width * along) / 100) * WIDTH
   card.getBoundingClientRect = () => new DOMRect(0, 9 * HOUR, WIDTH, 2 * HOUR)
-  const strip = card.querySelector('.grip.start')!
-  await fireEvent.pointerDown(strip, { clientX, clientY: 9 * HOUR, button: 0, pointerId: 1 })
-  await fireEvent.pointerMove(grid, { clientX, clientY: 10 * HOUR, pointerId: 1 })
+  const [from, to] = edge === 'start' ? [9, 10] : [11, 12]
+  const strip = card.querySelector(`.grip.${edge}`)!
+  await fireEvent.pointerDown(strip, { clientX, clientY: from * HOUR, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { clientX, clientY: to * HOUR, pointerId: 1 })
   // The grabbed end stays marked while it is pulled, and only that one.
   const grabbed = () => [...document.querySelectorAll('.grip.grabbed')]
-  await waitFor(() => expect(grabbed().map((one) => one.className)).toHaveLength(1))
-  expect(grabbed()[0].classList.contains('start')).toBe(true)
-  await fireEvent.pointerUp(grid, { clientX, clientY: 10 * HOUR, pointerId: 1 })
+  await waitFor(() => expect(grabbed()).toHaveLength(1))
+  expect(grabbed()[0].classList.contains(edge)).toBe(true)
+  await fireEvent.pointerUp(grid, { clientX, clientY: to * HOUR, pointerId: 1 })
   await waitFor(() => expect(sent).toHaveLength(1))
-  expect(sent[0][1].fields).toEqual({ start: '2026-12-16T10:00', end: '2026-12-16T11:00' })
+  expect(sent[0][1].fields).toEqual(
+    edge === 'start'
+      ? { start: '2026-12-16T10:00', end: '2026-12-16T11:00' }
+      : { start: '2026-12-16T09:00', end: '2026-12-16T12:00' },
+  )
   expect(grabbed()).toHaveLength(0)
 })
 

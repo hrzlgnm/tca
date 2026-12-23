@@ -3974,7 +3974,7 @@
 
 <!-- The handle of an end that can be resized: decoration, the press is the
      card's. -->
-{#snippet grip(edge: ResizeEdge, held = false)}
+{#snippet resizeHandle(edge: ResizeEdge, held = false)}
   <span class={['grip', edge, { grabbed: held }]} aria-hidden="true">
     <span class="bar"></span>
   </span>
@@ -4421,8 +4421,8 @@
                     <div class="d">{card.occurrence.description}</div>
                   {/if}
                   {#if movable(card.occurrence)}
-                    {#if startHere}{@render grip('start', grabbedEnd === 'start')}{/if}
-                    {#if endHere}{@render grip('end', grabbedEnd === 'end')}{/if}
+                    {#if startHere}{@render resizeHandle('start', grabbedEnd === 'start')}{/if}
+                    {#if endHere}{@render resizeHandle('end', grabbedEnd === 'end')}{/if}
                   {/if}
                 </article>
               {/each}
@@ -4461,6 +4461,7 @@
                   {
                     unbillable: !run.billable,
                     short: partHeight < 0.5,
+                    tight: partHeight >= 0.5 && partHeight < 0.75,
                     projected,
                     locked: !!lock,
                   },
@@ -4515,8 +4516,8 @@
                   </span>
                 {/if}
                 {#if entry && !lock && !projected && !entryReason(entry)}
-                  {@render grip('start')}
-                  {@render grip('end')}
+                  {@render resizeHandle('start')}
+                  {@render resizeHandle('end')}
                 {/if}
               </button>
             {/each}
@@ -4564,7 +4565,7 @@
           {const box = $derived(laneBox(cols[entryPreview.column], laneShare))}
           {const moving = $derived(entryDrag.entry)}
           <div
-            class="lane booking moving"
+            class={['lane booking moving', { short: entryPreview.end - entryPreview.start < 0.5 }]}
             data-testid="entry-preview"
             style="top:{entryPreview.start * HOUR + 1}px; height:{(entryPreview.end -
               entryPreview.start) *
@@ -4577,7 +4578,10 @@
             {#if entryPreview.end - entryPreview.start >= 0.5}
               <span>{clockText(entryPreview.start)} – {clockText(entryPreview.end)}</span>
             {/if}
-            {#if entryDrag.kind === 'resize'}{@render grip(entryDrag.edge ?? 'end', true)}{/if}
+            {#if entryDrag.kind === 'resize'}{@render resizeHandle(
+                entryDrag.edge ?? 'end',
+                true,
+              )}{/if}
           </div>
         {/if}
         {#if visibleDays.includes(nowAt.day)}
@@ -5393,10 +5397,10 @@
    * inside it shows that it does, at rest too (#622). One rule for both,
    * tinted per surface. */
   .ev {
-    --tint: var(--c);
+    --grip-color: var(--c);
   }
   .lane {
-    --tint: var(--customer-color, var(--muted));
+    --grip-color: var(--customer-color, var(--muted));
   }
   .grip {
     position: absolute;
@@ -5426,7 +5430,7 @@
     transform: translateY(-50%);
     background: color-mix(
       in srgb,
-      color-mix(in srgb, var(--tint) 25%, var(--fg)) var(--wash, 65%),
+      color-mix(in srgb, var(--grip-color) 25%, var(--fg)) var(--wash, 65%),
       transparent
     );
   }
@@ -5443,19 +5447,31 @@
     height: 67%;
     background: var(--fg);
   }
-  /* A one-line card has no room beside its title: a thin bar on the very
-   * edge leaves the title readable. */
-  .ev.short .grip .bar,
-  .run.short .grip .bar {
-    height: min(2px, 67%);
+  /* An entry's text starts right under its edge, and a one-line card has no
+   * room beside its title: there the bar lies on the very edge, clear of
+   * the text (ADR 0014), and only its color strengthens. */
+  .lane .grip .bar,
+  .short .grip .bar {
+    height: min(3px, 67%);
     transform: none;
   }
+  .short .grip .bar,
+  .tight .grip .bar {
+    height: min(2px, 67%);
+  }
+  .lane .grip.start .bar,
   .short .grip.start .bar {
     top: 0;
   }
+  .lane .grip.end .bar,
   .short .grip.end .bar {
     top: auto;
     bottom: 0;
+  }
+  @media (forced-colors: active) {
+    .grip .bar {
+      background: CanvasText;
+    }
   }
   .ev.selected,
   .ad.selected {
@@ -5740,12 +5756,22 @@
     border-style: dashed;
     background: color-mix(in srgb, var(--customer-color, var(--muted)) 8%, transparent);
   }
+  /* Two lines on half an hour: closer together, off the handles. */
+  .run.tight {
+    gap: 0;
+    line-height: 12px;
+  }
   .run .t {
     font-weight: 600;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     max-width: 100%;
+  }
+  /* The tighter line would clip its descenders. */
+  .run.tight .t {
+    margin-bottom: -2px;
+    padding-bottom: 2px;
   }
   .run .m {
     color: var(--muted);
