@@ -622,36 +622,6 @@ impl Sanitized for crate::account::SetupError {
     }
 }
 
-impl Sanitized for crate::tracking::clockodo::TrackerError {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::NoKeyring => "no_keyring",
-            Self::InvalidEmail => "invalid_email",
-            Self::WrongLogin => "wrong_login",
-            Self::RateLimited => "rate_limited",
-            Self::NeedsLogin => "needs_login",
-            Self::Refused(_) => "refused",
-            Self::AbsenceRefused { .. } => "absence_refused",
-            Self::NotFound(_) => "not_found",
-            Self::Stale(_) => "stale",
-            Self::Unreachable(_) => "unreachable",
-            Self::Uncertain(_) => "uncertain",
-            Self::Server(_) => "server",
-            Self::Keyring(_) => "keyring",
-            Self::Store(_) => "store",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        match self {
-            Self::WrongLogin | Self::NeedsLogin => Some(401),
-            Self::RateLimited => Some(429),
-            Self::NotFound(_) => Some(404),
-            _ => None,
-        }
-    }
-}
-
 impl Sanitized for crate::pending::PendingError {
     fn kind(&self) -> &'static str {
         match self {
@@ -818,12 +788,6 @@ mod tests {
             Box::new(crate::account::SetupError::Server(canary.to_string())),
             Box::new(crate::account::SetupError::InvalidAddress(
                 canary.to_string(),
-            )),
-            Box::new(crate::tracking::clockodo::TrackerError::Refused(
-                canary.to_string(),
-            )),
-            Box::new(crate::tracking::clockodo::TrackerError::Store(
-                crate::store::StoreError::NotALocalRow(canary.to_string()),
             )),
             Box::new(crate::pending::PendingError::WrongState(canary.to_string())),
             Box::new(crate::dav::DavError::Unexpected(canary.to_string())),
