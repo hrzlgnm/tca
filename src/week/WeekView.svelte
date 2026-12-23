@@ -1235,15 +1235,11 @@
   /** Its Calendar is listed and still on the server. */
   const calendarPresent = (occurrence: OccurrenceView) =>
     calendars.some((calendar) => calendar.id === occurrence.id.calendarId && !calendar.gone)
-  /** Whether the Occurrence can be deleted: a writable Event, or an
-   * incoming Invitation, or a Meeting of the user's that its server can't
-   * schedule, whose Calendar is writable, enabled and present. */
+  /** Whether the Occurrence can be deleted: any Event whose Calendar is
+   * writable, enabled and present, whoever organizes it. */
   const deletable = (occurrence: OccurrenceView) =>
     !occurrence.readOnly ||
-    ((occurrence.isInvitation || occurrence.unscheduled) &&
-      !occurrence.calendarReadOnly &&
-      !occurrence.calendarDisabled &&
-      calendarPresent(occurrence))
+    (!occurrence.calendarReadOnly && !occurrence.calendarDisabled && calendarPresent(occurrence))
   const movable = (occurrence: OccurrenceView) =>
     !occurrence.allDay && !occurrence.readOnly && !isGhost(occurrence)
   const unmovable = (occurrence: OccurrenceView) =>
@@ -2096,6 +2092,8 @@
   let asking = $state<{
     occurrence: OccurrenceView
     title: string
+    /** The scopes to offer, when not every one applies. */
+    available?: Scope[]
     apply: (scope: Scope) => void
     revert: () => void
   } | null>(null)
@@ -2258,11 +2256,17 @@
     // (a card of its own in a resource that no longer repeats) goes alone;
     // the former Primary stays.
     if (occurrence.isInvitation) return run('all')
-    if (!occurrence.isSeries) return run(occurrence.isOverride ? 'thisOne' : 'all')
+    // Any other meeting of someone else's goes whole too, but it may be the
+    // user's own under an old address: ask before more than this card goes.
+    const theirs = occurrence.readOnly && !occurrence.unscheduled
+    if (!occurrence.isSeries && !(theirs && occurrence.isOverride)) {
+      return run(occurrence.isOverride ? 'thisOne' : 'all')
+    }
     anchorOf = cardElement(occurrence)
     asking = {
       occurrence,
       title: 'Delete',
+      available: theirs ? ['all'] : undefined,
       apply: (scope) => {
         asking = null
         select(null)
@@ -4802,7 +4806,7 @@
     >
       <ScopePrompt
         title="{prompt.title}: which Occurrences?"
-        available={prompt.occurrence.isFirst ? ['thisOne', 'all'] : undefined}
+        available={prompt.available ?? (prompt.occurrence.isFirst ? ['thisOne', 'all'] : undefined)}
         onpick={prompt.apply}
         oncancel={prompt.revert}
       />

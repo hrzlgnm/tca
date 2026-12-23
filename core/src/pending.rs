@@ -390,12 +390,12 @@ fn queue_reply_intent(
 /// reached the server, and `None` comes back (there is no pending change
 /// left). A Create a push already tried may have landed, so it is
 /// reconciled by the normal path: the queued delete carries its
-/// queue-time baseline like any other. `invitation` marks a delete of an
-/// incoming Invitation, which replay re-checks against the server copy.
+/// queue-time baseline like any other. `theirs` marks a delete of another
+/// organizer's meeting, which replay re-checks against the server copy.
 pub fn queue_delete(
     store: &mut Store,
     target: &Target,
-    invitation: bool,
+    theirs: bool,
 ) -> Result<Option<ChangeId>, PendingError> {
     let row = store.server_copy(target.calendar, &target.href)?;
     if row.as_ref().is_some_and(|row| row.local) {
@@ -431,7 +431,7 @@ pub fn queue_delete(
         force: false,
         base_etag,
         await_create: row_is_local,
-        invitation,
+        theirs,
     };
     let (kind, payload) = intent.to_stored();
     let result = store

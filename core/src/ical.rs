@@ -3978,8 +3978,8 @@ impl EventResource {
     /// not the user's to change: it has an organizer and attendees to tell,
     /// and `me` does not organize every component that names an organizer.
     /// Without an address to tell the user by, any such Event counts as
-    /// another's. Only a Reply, a Reminder and the delete of an Invitation
-    /// may still be written.
+    /// another's. Only a Reply, a Reminder and its delete as a whole may
+    /// still be written.
     pub fn organized_by_another(&self, me: &[String]) -> bool {
         self.organizer_with_attendees()
             && self

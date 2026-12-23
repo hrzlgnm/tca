@@ -392,7 +392,7 @@ fn an_invitation_delete_replays_as_a_resource_delete_not_a_reply() {
     };
     contract::delete_event(&mut lock(&store), &id, contract::Scope::All, "UTC").unwrap();
     let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
-    assert_eq!(intent["invitation"], true, "{intent}");
+    assert_eq!(intent["theirs"], true, "{intent}");
 
     let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
     assert_eq!((report.pushed, report.conflicts), (1, 0));
@@ -483,7 +483,7 @@ fn an_edit_of_a_meeting_pushes_only_while_the_user_organizes_it() {
 }
 
 #[test]
-fn an_invitation_delete_conflicts_when_the_copy_is_no_longer_an_invitation() {
+fn a_delete_of_a_foreign_meeting_conflicts_when_the_copy_no_longer_is_one() {
     for (name, served, reason) in [
         (
             "organized by me",
@@ -541,7 +541,23 @@ fn an_invitation_delete_conflicts_when_the_copy_is_no_longer_an_invitation() {
 }
 
 #[test]
-fn delete_anyway_keeps_the_invitation_guard() {
+fn a_delete_of_a_meeting_that_names_me_nowhere_reaches_the_server() {
+    let theirs = INVITATION.replace("mailto:me@example.com", "mailto:other@example.com");
+    let meeting = Meeting::new(
+        &theirs,
+        vec![
+            answer("GET", "/cal/a.ics", "200 OK", &theirs, Some("\"1\"")),
+            answer("DELETE", "/cal/a.ics", "204 No Content", "", None),
+        ],
+    );
+    pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), true).unwrap();
+    assert_eq!(meeting.push().pushed, 1);
+    meeting.requests();
+    assert!(lock(&meeting.store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn delete_anyway_keeps_the_ownership_guard() {
     let (_dir, store) = rig();
     let id = account(&store);
     let cal = lock(&store).add_calendar(id, "/cal/", "Fake").unwrap();
@@ -556,8 +572,8 @@ fn delete_anyway_keeps_the_invitation_guard() {
     let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
     assert_eq!(intent["force"], true, "{intent}");
     // Forcing the race never forces a delete onto an Event that stopped
-    // being an Invitation: the replay still checks it.
-    assert_eq!(intent["invitation"], true, "{intent}");
+    // being another organizer's: the replay still checks it.
+    assert_eq!(intent["theirs"], true, "{intent}");
 }
 
 #[test]
