@@ -318,7 +318,7 @@
     <button type="button" class="pill" aria-label="Close find a time" onclick={onclose}>×</button>
   </div>
   {#if loading}
-    <p class="note"><Spinner size="0.9rem" /> Asking when everyone is free…</p>
+    <p class="note" role="status"><Spinner size="0.9rem" /> Asking when everyone is free…</p>
   {:else if failure}
     <p class="note" role="alert">{failure}</p>
   {:else if view}
@@ -326,10 +326,13 @@
       <p class="note">{view.unavailable}</p>
     {/if}
     <div class="timeline">
-      <div class="axis" aria-hidden="true">
-        {#each days as one (one)}
-          <span style="left:{leftOf(instantOf(`${one}T00:00`))}%">{one.slice(5)}</span>
-        {/each}
+      <div class="axis-row" aria-hidden="true">
+        <span class="who-spacer"></span>
+        <div class="axis">
+          {#each days as one (one)}
+            <span style="left:{leftOf(instantOf(`${one}T00:00`))}%">{one.slice(5)}</span>
+          {/each}
+        </div>
       </div>
       {#each rows as row (row.key)}
         <div
@@ -426,10 +429,19 @@
     position: relative;
   }
   /* The axis and the planned band line up with the tracks, past the name
-   * column every row shares. */
+   * column every row shares. The spacer shares the name column's flex so
+   * both shrink together on a narrow popover. */
+  .axis-row {
+    display: flex;
+    gap: 0.4rem;
+  }
+  .who-spacer {
+    flex: 0 1 7rem;
+    min-width: 3.5rem;
+  }
   .axis {
+    flex: 1;
     height: 1.1rem;
-    margin-left: 7.4rem;
     position: relative;
   }
   .axis span {
@@ -444,8 +456,9 @@
     height: 1.5rem;
   }
   .who {
-    flex: 0 0 7rem;
+    flex: 0 1 7rem;
     font-size: 0.75rem;
+    min-width: 3.5rem;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
