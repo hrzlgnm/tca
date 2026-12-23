@@ -20,7 +20,7 @@ cat <<EOF
 pkgname=tca-calendar-bin
 pkgver=$version
 pkgrel=1
-pkgdesc="Desktop calendar for CalDAV with Clockodo time tracking"
+pkgdesc="Desktop calendar for CalDAV with clocko:do time tracking"
 arch=('x86_64')
 url="https://github.com/hrzlgnm/tca"
 license=('MIT' 'OFL-1.1' 'GPL-2.0-only OR GPL-3.0-only')
