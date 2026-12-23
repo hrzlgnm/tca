@@ -206,3 +206,13 @@ test('a half-day Absence refuses up to noon itself, not the snapped quarter hour
   await dragFrom(await mark('Founders Day'), 11 * 60 + 56)
   expect(screen.queryByTestId('lane-preview')).toBeNull()
 })
+
+test('a half-day Absence on a half Nonbusiness day blocks its morning only, and the mark still says half day', async () => {
+  show([aNonbusinessDay({ halfDay: true })], { absences: [anAbsence({ halfDay: true })] })
+  const label = await mark('Founders Day, half day')
+  expect(label.textContent).toMatch(/Founders Day.*half day/s)
+  await dragFrom(label, 9 * 60)
+  expect(screen.queryByTestId('lane-preview')).toBeNull()
+  await dragFrom(label, 12 * 60)
+  expect((await screen.findByTestId('lane-preview')).textContent).toContain('12:00 – 14:00')
+})
