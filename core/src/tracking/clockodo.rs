@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
 
 use crate::{
+    logging::Sanitized,
     mutex::lock,
     store::{Store, StoreError},
     tracking::store::{StoredAbsence, StoredTimeCustomerColor, StoredTimeEntry, StoredTimeTracker},
@@ -2055,11 +2056,44 @@ fn entry(keyring: &Arc<CredentialStore>, app_id: &str, email: &str) -> Result<En
     Ok(keyring.build(app_id, &format!("clockodo:{email}"), None)?)
 }
 
+// Clockodo failures reach a record as a closed kind and status, never
+// their text (which names entries, customers and URLs).
+impl Sanitized for TrackerError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::NoKeyring => "no_keyring",
+            Self::InvalidEmail => "invalid_email",
+            Self::WrongLogin => "wrong_login",
+            Self::RateLimited => "rate_limited",
+            Self::NeedsLogin => "needs_login",
+            Self::Refused(_) => "refused",
+            Self::AbsenceRefused { .. } => "absence_refused",
+            Self::NotFound(_) => "not_found",
+            Self::Stale(_) => "stale",
+            Self::Unreachable(_) => "unreachable",
+            Self::Uncertain(_) => "uncertain",
+            Self::Server(_) => "server",
+            Self::Keyring(_) => "keyring",
+            Self::Store(_) => "store",
+        }
+    }
+
+    fn status(&self) -> Option<u16> {
+        match self {
+            Self::WrongLogin => Some(401),
+            Self::RateLimited => Some(429),
+            Self::NotFound(_) => Some(404),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::logging::{Category, Level, Operation, Record};
 
     fn connection(tracker: &TimeTracker) -> Connection<'_> {
         Connection {
@@ -2067,6 +2101,27 @@ mod tests {
             generation: 0,
             user_id: 42,
         }
+    }
+
+    #[test]
+    fn a_tracker_error_records_only_its_kind_and_status() {
+        let canary = "CANARY Clockodo Customer";
+        let line = |error: &TrackerError| {
+            Record::new(Level::Trace, Category::Tracking, Operation::TRACKING)
+                .with_error(error)
+                .to_string()
+        };
+        let refused = line(&TrackerError::Refused(canary.into()));
+        assert!(refused.contains("kind=refused"));
+        assert!(!refused.contains(canary));
+        let store = line(&TrackerError::Store(StoreError::NotALocalRow(
+            canary.into(),
+        )));
+        assert!(store.contains("kind=store"));
+        assert!(!store.contains(canary));
+        assert!(line(&TrackerError::RateLimited).contains("status=429"));
+        // Also raised locally, before any request.
+        assert!(!line(&TrackerError::NeedsLogin).contains("status="));
     }
 
     #[test]
