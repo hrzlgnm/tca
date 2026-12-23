@@ -2234,7 +2234,9 @@
     return series.filter((one) => (one.id.recurrenceId ?? '') >= cut).map(key)
   }
 
-  function remove(occurrence: OccurrenceView) {
+  /** Deletes the Occurrence, asking first where more than its card goes or
+   * the Meeting is someone else's; `reask` asks about an Invitation too. */
+  function remove(occurrence: OccurrenceView, reask = false) {
     if (!deletable(occurrence)) return say(readOnlyReason(occurrence))
     // A staged move's timer must not replace this Delete prompt.
     if (stagedTimer) clearTimeout(stagedTimer)
@@ -2258,11 +2260,12 @@
     // never a scope that would rewrite their Event. A retained Override
     // (a card of its own in a resource that no longer repeats) goes alone;
     // the former Primary stays.
-    if (occurrence.isInvitation) return run('all')
+    if (occurrence.isInvitation && !reask) return run('all')
     // Any other read-only Event that can be deleted, and that the user does
     // not organize, is someone else's Meeting. It goes whole too, but never
     // unasked: they are not in it, and the server may tell those who are.
-    const theirs = occurrence.readOnly && !occurrence.unscheduled
+    const isTheirs = (one: OccurrenceView) => one.readOnly && !one.unscheduled
+    const theirs = isTheirs(occurrence)
     if (!occurrence.isSeries && !theirs) return run(occurrence.isOverride ? 'thisOne' : 'all')
     anchorOf = cardElement(occurrence)
     asking = {
@@ -2272,6 +2275,12 @@
       available: theirs ? ['all'] : undefined,
       apply: (scope) => {
         asking = null
+        // A sync may have made it someone else's Meeting while this asked:
+        // the answer was not given for that, so ask again.
+        const now = occurrences.find(
+          ({ id }) => id.calendarId === occurrence.id.calendarId && id.uid === occurrence.id.uid,
+        )
+        if (now && !theirs && isTheirs(now)) return remove(now, true)
         select(null)
         run(scope)
       },
@@ -4807,12 +4816,15 @@
       width={240}
       onclose={prompt.revert}
     >
-      <ScopePrompt
-        title={prompt.question ?? `${prompt.title}: which Occurrences?`}
-        available={prompt.available ?? (prompt.occurrence.isFirst ? ['thisOne', 'all'] : undefined)}
-        onpick={prompt.apply}
-        oncancel={prompt.revert}
-      />
+      {#key prompt}
+        <ScopePrompt
+          title={prompt.question ?? `${prompt.title}: which Occurrences?`}
+          available={prompt.available ??
+            (prompt.occurrence.isFirst ? ['thisOne', 'all'] : undefined)}
+          onpick={prompt.apply}
+          oncancel={prompt.revert}
+        />
+      {/key}
     </Popover>
   {/if}
 

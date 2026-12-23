@@ -2482,6 +2482,34 @@ test('Delete on a one-off Meeting someone else organizes without me asks first',
   expect(sent[0]).toEqual(['delete_event', { id: hosted.id, scope: 'all', displayZone: 'UTC' }])
 })
 
+test('a Series that becomes someone else’s while Delete asks is asked about again', async () => {
+  const mine = timed('Planning', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    isSeries: true,
+    id: { calendarId: 1, uid: 'Planning', recurrenceId: '20261216T130000Z' },
+  })
+  const shown = [mine]
+  const sent = serve(shown, { delete_event: () => result() })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  await screen.findByRole('option', { name: /^All/ })
+  expect(screen.getByRole('listbox').textContent).not.toContain('The server may tell the others.')
+
+  // An Invitation too, which goes unasked when it was one from the start.
+  shown[0] = { ...mine, title: 'Theirs now', readOnly: true, isInvitation: true }
+  await core!.emit('calendarChanged', { calendarIds: [1] })
+  await screen.findByRole('article', { name: /Theirs now/ })
+  await fireEvent.click(screen.getByRole('option', { name: /^All/ }))
+  await waitFor(() =>
+    expect(screen.getByRole('listbox').textContent).toContain('The server may tell the others.'),
+  )
+  expect(sent).toEqual([])
+  await fireEvent.click(screen.getByRole('option', { name: /^All/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0]).toEqual(['delete_event', { id: mine.id, scope: 'all', displayZone: 'UTC' }])
+})
+
 test('a Meeting someone else organizes in a Read-only Calendar offers no Delete', async () => {
   const hosted = timed('Hosted', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
     readOnly: true,

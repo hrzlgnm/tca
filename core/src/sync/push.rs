@@ -2070,7 +2070,8 @@ fn settle_failure(err: SyncError, revision: u32) -> Result<Outcome, SyncError> {
 /// A 403 on a write of a meeting the user organizes is the server's
 /// scheduling saying no (RFC 6638 §3.2.4), not the Calendar losing write
 /// access: the change stays as the user's Conflict instead of reverting
-/// everything queued there.
+/// everything queued there. So does a refused delete of another organizer's
+/// meeting: that is about the meeting too.
 fn keep_refused_meeting(
     store: &Mutex<Store>,
     calendar: &StoredCalendar,
@@ -2080,8 +2081,14 @@ fn keep_refused_meeting(
     if !matches!(outcome.kind, OutcomeKind::ReadOnlyCalendar) {
         return Ok(outcome);
     }
-    let me = lock(store).user_addresses(calendar.id)?;
     let intent = Intent::from_stored(&change.kind, &change.intent);
+    if matches!(intent, Some(Intent::Delete { theirs: true, .. })) {
+        return Ok(Outcome::at(
+            OutcomeKind::Conflict(pending::rejected(403)),
+            outcome.revision,
+        ));
+    }
+    let me = lock(store).user_addresses(calendar.id)?;
     // The server's copies as well as the local view: a delete hides the
     // Event there, and an edit may have taken its last attendee away.
     let hosted = {

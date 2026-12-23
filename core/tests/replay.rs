@@ -624,38 +624,48 @@ fn delete_anyway_keeps_the_ownership_guard() {
     assert_eq!(intent["theirs"], true, "{intent}");
 }
 
+/// A 403 on the delete of another organizer's meeting is about that meeting,
+/// not the Calendar losing write access: what else is queued there goes on.
 #[test]
-fn a_refused_invitation_delete_reverts_with_a_notice() {
-    let body: &'static str = Box::leak(INVITATION.into());
-    let (base, _requests, _extra, _guard) = scripted(vec![
-        Exchange {
-            method: "GET",
-            path: "/cal/a.ics",
-            status: "200 OK",
-            body,
-            headers: vec![("ETag", "\"1\"")],
-        },
-        Exchange {
-            method: "DELETE",
-            path: "/cal/a.ics",
-            status: "403 Forbidden",
-            body: "",
-            headers: vec![],
-        },
-    ]);
-    let (_dir, store, creds, cal) = fake_store(&base);
-    lock(&store)
-        .set_account_user_addresses(creds.account, &["me@example.com".into()])
+fn a_refused_delete_of_another_organizers_meeting_leaves_other_changes_alone() {
+    let foreign = INVITATION.replace("mailto:me@example.com", "mailto:other@example.com");
+    for theirs in [INVITATION, foreign.as_str()] {
+        let meeting = Meeting::new(
+            theirs,
+            vec![
+                answer("GET", "/cal/a.ics", "200 OK", theirs, Some("\"1\"")),
+                answer("DELETE", "/cal/a.ics", "403 Forbidden", "", None),
+                answer("GET", "/cal/b.ics", "404 Not Found", "", None),
+            ],
+        );
+        lock(&meeting.store)
+            .record_server_copy(
+                meeting.cal,
+                "/cal/b.ics",
+                Some("\"1\""),
+                FAKE_EVENT.replace("a@tca", "b@tca").as_bytes(),
+            )
+            .unwrap();
+        pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), true).unwrap();
+        pending::queue_delete(
+            &mut lock(&meeting.store),
+            &target(meeting.cal, "/cal/b.ics"),
+            false,
+        )
         .unwrap();
-    lock(&store)
-        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), body.as_bytes())
-        .unwrap();
-    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"), true).unwrap();
 
-    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
-    assert_eq!((report.pushed, report.reverted), (0, 1));
-    let changes = lock(&store).pending_changes().unwrap();
-    assert_eq!(changes[0].state, ChangeState::Reverted);
+        let report = meeting.push();
+        assert_eq!(
+            (report.pushed, report.conflicts, report.reverted),
+            (1, 1, 0),
+            "{report:?}"
+        );
+        meeting.requests();
+        assert_eq!(
+            meeting.only_state(),
+            ChangeState::Conflict(pending::rejected(403))
+        );
+    }
 }
 
 #[test]
