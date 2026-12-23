@@ -1502,8 +1502,8 @@
   }
   // Booking an Absence (#128): the same gate as manual Time entries —
   // a connected tracker that does not need login, outside the Calendar
-  // view. The form opens on a day, from the palette/shortcut (the
-  // selected day, else today's) or from that day's header.
+  // view. The form opens on the selected Event's day, else today's, from
+  // the week header's button (#615), the palette or the shortcut.
   let bookingAbsence = $state<{
     start: IsoDate
     anchor: Element | null
@@ -1522,20 +1522,13 @@
     return absences.find((one) => one.id === open.id) ?? null
   })
   const absenceBookable = $derived(!!tracker && !tracker.needsLogin && view !== 'calendar')
-  function bookAbsenceFrom(day: IsoDate, anchor: Element | null) {
+  /** Opens the form beside `anchor` on the selected Event's day, else
+   * today's when shown, else the first shown day (#128). */
+  function bookAbsenceNow(anchor: Element | null) {
     if (!absenceBookable) return
-    const lock = lockFor(day)
-    if (lock) {
-      say(`Absences before ${lock} are locked by the edit lock`)
-      return
-    }
-    absenceOpen = null
-    bookingAbsence = { start: day, anchor, login: tracker?.email ?? null, epoch: loginEpoch }
-  }
-  /** The palette/shortcut day: the selected Event's, else today's when
-   * shown, else the first shown day (#128). */
-  function bookAbsenceNow() {
-    if (view === 'calendar') return
+    // The form's anchor stays pressable while it is open: a new form would
+    // drop the draft, and let an uncertain booking be sent again.
+    if (bookingAbsence) return
     const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
     const selectedSpan = selected ? span(selected) : null
     const selectedDay = selected
@@ -1551,7 +1544,13 @@
         : visibleDays.includes(clock.day)
           ? clock.day
           : visibleDays[0]
-    bookAbsenceFrom(day, grid ?? null)
+    const lock = lockFor(day)
+    if (lock) {
+      say(`Absences before ${lock} are locked by the edit lock`)
+      return
+    }
+    absenceOpen = null
+    bookingAbsence = { start: day, anchor, login: tracker?.email ?? null, epoch: loginEpoch }
   }
   /** An Absence booked (#128): shown at once with the status Clockodo
    * assigned it. Read-only afterwards, like a Time entry in the lane.
@@ -3403,13 +3402,13 @@
           },
         ]
       : []),
-    ...(tracker && !tracker.needsLogin && view !== 'calendar'
+    ...(absenceBookable
       ? [
           {
             label: 'Book an Absence in Clockodo',
             icon: mdiAirplaneTakeoff,
             shortcut: keyPress('a'),
-            run: bookAbsenceNow,
+            run: () => bookAbsenceNow(grid ?? null),
           },
         ]
       : []),
@@ -4125,6 +4124,17 @@
         <span aria-hidden="true">{summary.text}</span>
       </span>
     {/if}
+    {#if absenceBookable}
+      <button
+        class="book-absence"
+        aria-label="Book an Absence"
+        title="Book an Absence (a)"
+        onclick={(event) => bookAbsenceNow(event.currentTarget)}
+      >
+        <span aria-hidden="true"><Icon path={mdiAirplaneTakeoff} /></span>
+        <span class="word">Absence</span>
+      </button>
+    {/if}
     <button class="cmd" bind:this={commandsButton} onclick={openPalette}>
       <kbd>Ctrl K</kbd> Commands
     </button>
@@ -4175,26 +4185,6 @@
             <span class="tracked" title="Tracked {duration(totals[i])}">
               <span class="sronly">Tracked</span> <b>{duration(totals[i])}</b>
             </span>
-          {/if}
-          {#if absenceBookable}
-            {const lock = $derived(lockFor(column.day))}
-            <button
-              type="button"
-              class="book-absence"
-              aria-label="Absence starting {date(column.day, { weekday: 'long' })}{lock
-                ? `, locked by the edit lock (editable from ${lock})`
-                : ''}"
-              title={lock
-                ? `Locked by the edit lock (${lock}): no Absence can be booked before this day`
-                : 'Book an Absence'}
-              aria-disabled={!!lock}
-              onclick={(event) => bookAbsenceFrom(column.day, event.currentTarget)}
-            >
-              <span aria-hidden="true"><Icon path={mdiAirplaneTakeoff} /></span>
-              {#if lock}<span class="lock-badge" aria-hidden="true">
-                  <Icon path={mdiLock} size={12} />
-                </span>{/if}
-            </button>
           {/if}
         </div>
       {/each}
@@ -5006,7 +4996,8 @@
     vertical-align: 1px;
     padding: 0;
   }
-  .cmd {
+  .cmd,
+  .book-absence {
     flex: none;
     white-space: nowrap;
     display: flex;
@@ -5018,9 +5009,20 @@
     border-radius: 9px;
     border: 1px solid var(--muted);
   }
-  .cmd:hover {
+  .cmd:hover,
+  .book-absence:hover {
     color: var(--fg);
     background: var(--surface);
+  }
+  /* A narrow window: the Absence button makes room for itself, so Commands
+   * stays as reachable as without it (#615). */
+  @media (max-width: 1100px) {
+    header {
+      gap: 10px;
+    }
+    .book-absence .word {
+      display: none;
+    }
   }
   kbd {
     font:
@@ -5704,50 +5706,6 @@
     color: var(--muted);
     font-variant-numeric: tabular-nums;
     max-width: 100%;
-  }
-  /* Booking an Absence from a day's header (#128): a compact airplane that
-   * fits a narrow column, its aria-label naming the day. */
-  .book-absence {
-    position: relative;
-    flex: none;
-    align-self: center;
-    min-width: 24px;
-    min-height: 24px;
-    margin-left: auto;
-    padding: 0 6px;
-    border: 1px solid var(--muted);
-    border-radius: 6px;
-    color: var(--muted);
-    font-size: 0.9em;
-    line-height: 1;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .book-absence:hover:not([aria-disabled='true']) {
-    color: var(--fg);
-  }
-  /* A day before the edit lock (#361): the button stays, aria-disabled and
-   * still focusable, so the refusal is visible and announced rather than
-   * silent. Hatching and a dashed edge match the week's other locked
-   * surfaces without dimming the label: muting text that carries meaning
-   * is a defect, not a style (ADR 0014). */
-  .book-absence[aria-disabled='true'] {
-    border-style: dashed;
-    color: var(--fg);
-    background: repeating-linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--muted) 16%, transparent) 0 3px,
-      transparent 3px 6px
-    );
-    cursor: not-allowed;
-  }
-  /* The lock badge sits on the airplane's corner: the refusal reads at a
-   * glance without widening the button or hiding what it books. */
-  .book-absence .lock-badge {
-    position: absolute;
-    top: -5px;
-    right: -5px;
-    pointer-events: none;
   }
   /* A day a non-working Absence blocks (#128): quietly hatched, with the
    * not-allowed cursor saying the refusal before a press. */
