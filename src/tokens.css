@@ -10,6 +10,11 @@
   --muted: #71737e;
   --line: rgb(22 23 29 / 0.06);
   --line2: rgb(22 23 29 / 0.1);
+  /* The week grid's lines, each step fainter. Dark needs them stronger than
+   * its borders to show at all. */
+  --grid-hour: rgb(22 23 29 / 0.1);
+  --grid-half: rgb(22 23 29 / 0.06);
+  --grid-quarter: rgb(22 23 29 / 0.033);
   --surface: #ffffff;
   --accent: #6e56cf;
   --danger: #c42b2b;
@@ -26,6 +31,9 @@
     --muted: #797b8a;
     --line: rgb(255 255 255 / 0.045);
     --line2: rgb(255 255 255 / 0.09);
+    --grid-hour: rgb(255 255 255 / 0.16);
+    --grid-half: rgb(255 255 255 / 0.1);
+    --grid-quarter: rgb(255 255 255 / 0.065);
     --surface: #17181e;
     --accent: #9d8cff;
     --danger: #ff8080;
@@ -42,6 +50,9 @@
   --muted: #797b8a;
   --line: rgb(255 255 255 / 0.045);
   --line2: rgb(255 255 255 / 0.09);
+  --grid-hour: rgb(255 255 255 / 0.16);
+  --grid-half: rgb(255 255 255 / 0.1);
+  --grid-quarter: rgb(255 255 255 / 0.065);
   --surface: #17181e;
   --accent: #9d8cff;
   --danger: #ff8080;

@@ -2102,29 +2102,29 @@ function alphaOf(color: string): number {
   return Number(/color\(srgb [^)]*\/ ([\d.]+)\)/.exec(color)?.[1])
 }
 
-/** A layer's drawn line: where it starts and how opaque it is. */
-function lineOf(layer: string): { at: number; alpha: number } {
-  const stops = [...layer.matchAll(/(rgba?\([^)]*\)|color\([^)]*\))\s+([\d.]+)px/g)]
-  const drawn = stops.find(([, color]) => alphaOf(color) > 0)!
-  return { at: Number(drawn[2]), alpha: alphaOf(drawn[1]) }
-}
-
 test('the grid draws the quarter-hour ruler the gestures snap to', async () => {
   serve(() => [])
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
   const grid = document.querySelector<HTMLElement>('.grid')!
   // The app loads the theme tokens globally; a lone view render does not.
-  grid.style.setProperty('--line', 'rgb(0 0 0 / 0.06)')
-  grid.style.setProperty('--line2', 'rgb(0 0 0 / 0.1)')
+  grid.style.setProperty('--grid-hour', 'rgb(0 0 0 / 0.1)')
+  grid.style.setProperty('--grid-half', 'rgb(0 0 0 / 0.06)')
+  grid.style.setProperty('--grid-quarter', 'rgb(0 0 0 / 0.03)')
   // The computed background resolves the inline hour height and snap step.
-  const layers = getComputedStyle(grid).backgroundImage.split(/,\s*(?=repeating-linear-gradient\()/)
-  const lines = layers.map(lineOf)
+  const style = getComputedStyle(grid)
+  const lines = style.backgroundImage.split(/,\s*(?=linear-gradient\()/).map((layer) => {
+    // Every line opens its tile: WebKitGTK loses or smears a 1px stop
+    // further down a gradient.
+    const line = /^linear-gradient\((?:to bottom, )?(.+\)) 1px, /.exec(layer)
+    return { alpha: alphaOf(line![1]) }
+  })
   // Each tier draws only where the stronger ones don't, so no boundary stacks.
-  expect(lines.map((line) => line.at)).toEqual([0, 30, 15])
-  const periods = layers.map((layer) => Number(/([\d.]+)px\)$/.exec(layer)?.[1]))
-  expect(periods).toEqual([60, 60, 30])
+  const starts = style.backgroundPosition.split(', ').map((at) => at.split(' ')[1])
+  expect(starts.map((at) => parseFloat(at))).toEqual([0, 30, 15, 45])
+  expect(style.backgroundSize).toBe('100% 60px')
   // Relative opacity, not pinned theme colours: a swap of two tiers fails.
   expect(lines[0].alpha).toBeGreaterThan(lines[1].alpha)
   expect(lines[1].alpha).toBeGreaterThan(lines[2].alpha)
+  expect(lines[3].alpha).toBe(lines[2].alpha)
 })
