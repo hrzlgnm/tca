@@ -24,7 +24,9 @@
   }: {
     anchor: Element | null
     label: string
-    width?: number
+    // A number is a pixel width; a percentage string is that share of the
+    // window's inner width, resolved on every placement pass.
+    width?: number | `${number}%`
     onclose: (cause?: 'outside') => void
     closeOnOutsidePointer?: boolean
     modal?: boolean
@@ -44,7 +46,8 @@
     // Its own height, capped to the window by CSS, keeps it on screen.
     const height = root?.offsetHeight ?? 0
     // Never wider than the window, and never past its right edge.
-    const wide = Math.min(width, innerWidth - 24)
+    const requested = typeof width === 'string' ? (parseFloat(width) / 100) * innerWidth : width
+    const wide = Math.min(requested, innerWidth - 24)
     const box = anchor?.getBoundingClientRect()
     if (!box) return { left: 12, top: 12, wide, origin: 'left top' }
     const right = box.right + GAP + wide < innerWidth
