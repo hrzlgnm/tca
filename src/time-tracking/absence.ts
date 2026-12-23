@@ -125,24 +125,24 @@ export function blockingAbsence(
 }
 
 /** One shown day a non-working Absence blocks for work booking. */
-export interface BlockedSpan {
+export interface BlockedDay {
   day: number
   absence: AbsenceView
 }
 
 /** Each shown day blocked by an enquired or approved non-working Absence
  * (#128): the lane refuses booking there and shows a not-allowed cursor. */
-export function blockedSpans(absences: AbsenceView[], days: IsoDate[]): BlockedSpan[] {
+export function blockedDays(absences: AbsenceView[], days: IsoDate[]): BlockedDay[] {
   const blocking = workBlocking(absences)
-  const spans: BlockedSpan[] = []
+  const blocked: BlockedDay[] = []
   days.forEach((day, index) => {
     for (const absence of blocking) {
       if (absence.startDate <= day && day <= absence.endDate) {
-        spans.push({ day: index, absence })
+        blocked.push({ day: index, absence })
       }
     }
   })
-  return spans
+  return blocked
 }
 
 /** A plain calendar date as shown (`21 Dec 2026`): read at UTC noon so

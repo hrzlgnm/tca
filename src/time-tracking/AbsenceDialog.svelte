@@ -72,6 +72,8 @@
   const isMultiDay = $derived(/^\d{4}-\d{2}-\d{2}$/.test(startDate) && resolvedEnd > startDate)
   /** The half-day choice exists only where it can be booked (#128). */
   const showHalfDay = $derived(!info.hourBased && !isMultiDay)
+  /** A tick left from a choice that is no longer offered doesn't count. */
+  const bookedHalfDay = $derived(showHalfDay && halfDay)
   const showHours = $derived(info.hourBased)
   const showSickNote = $derived(info.sickNote)
   /** The two states of a sick note, as the dropdown offers them: Clockodo's
@@ -153,7 +155,7 @@
   })
   const clashing = $derived.by(() => {
     // Work fits beside a half day: Clockodo doesn't say which half is off.
-    if (spanRead !== 'ready' || (showHalfDay && halfDay)) return []
+    if (spanRead !== 'ready' || bookedHalfDay) return []
     const iso = /^\d{4}-\d{2}-\d{2}$/
     if (!iso.test(startDate) || !iso.test(resolvedEnd) || resolvedEnd < startDate) {
       return []
@@ -248,7 +250,7 @@
       absenceType,
       startDate,
       endDate: endDate || null,
-      halfDay: showHalfDay && halfDay,
+      halfDay: bookedHalfDay,
       countHours: showHours ? Number(hours) : null,
       sickNote: showSickNote && sickNote,
       note: note.trim(),
