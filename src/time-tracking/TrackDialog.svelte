@@ -48,6 +48,9 @@
   import {
     allowedServices,
     choiceOfEntry,
+    coveredEntries,
+    entryLabel,
+    entryReadOnlyReason,
     overlapText,
     singletonService,
     stepsFor,
@@ -64,6 +67,8 @@
     anchor,
     target,
     entries,
+    projectedIds,
+    deletingIds,
     absences = [],
     tracker,
     zone,
@@ -73,6 +78,8 @@
     onedited,
     ondeleting,
     ondeleted,
+    oncovereddeleted,
+    oncoveredfailed,
     onfailed,
     onclose,
   }: {
@@ -82,6 +89,12 @@
     target: TrackTarget
     /** The lane's Time entries, for the overlap warning. */
     entries: TimeEntryView[]
+    /** Projections Clockodo is still booking (#221): never offered as
+     * covered, since only entries Clockodo really holds can be deleted. */
+    projectedIds?: ReadonlySet<number>
+    /** Entries whose deletion is already in flight (#616): never offered
+     * again. */
+    deletingIds?: ReadonlySet<number>
     /** The lane's Absences (#128): a non-working one blocks new spans. */
     absences?: AbsenceView[]
     /** The Time tracker booked on: its login and edit lock can refuse. */
@@ -92,11 +105,17 @@
     /** Projects a booking the lane draws until Clockodo answers (#221):
      * returns the operation's key, which `onbooked` settles. */
     onpending?: (entry: RequestedEntry) => number
-    onbooked: (booked: Booked, pendingKey: number | null) => void
-    onedited?: (booked: Booked) => void
+    onbooked: (booked: Booked, pendingKey: number | null, deletedCovered?: number) => void
+    onedited?: (booked: Booked, deletedCovered?: number) => void
     /** Hides an entry while Clockodo deletes it (#221). */
     ondeleting?: (entryId: number) => void
     ondeleted?: (entryId: number) => void
+    /** A covered entry's deletion landed (#616): settled in the lane, with
+     * no toast or close of its own — the booking's toast counts it. */
+    oncovereddeleted?: (entryId: number) => void
+    /** A covered entry's deletion failed after the booking landed (#616):
+     * the entry id and the words for the lane's error toast. */
+    oncoveredfailed?: (entryId: number, message: string) => void
     /** A save failed in a way the lane must resync for (#126, #221); the
      * failure names the projection to settle, if one was drawn. */
     onfailed?: (failed: PendingFailure) => void
@@ -275,6 +294,31 @@
       end: keepEnd ? entryTarget!.entry.end : zonedInstant(end, zone),
     }
   })
+  /** Whether saving deletes the Time entries the span fully covers (#616):
+   * a visible choice, defaulting to deleting, kept while stepping back and
+   * forth in the dialog. */
+  let deleteCovered = $state(true)
+  /** The covered list frozen while its booking (and any covered deletions)
+   * runs, so hiding entries in the lane cannot unmount the choice — or the
+   * focus on it — mid-flight. */
+  let coveredAtBook = $state<TimeEntryView[] | null>(null)
+  /** The entries this span eats up (#616), offered for deletion: fully
+   * covered, strictly smaller, never this dialog's own entry, and never one
+   * the lane's read-only rule (or a deletion already in flight) refuses. */
+  const covered = $derived.by(() => {
+    if (!times) return []
+    return coveredEntries(entries, times.start, times.end, entryTarget?.entry.id).filter(
+      (one) =>
+        !deletingIds?.has(one.id) &&
+        !entryReadOnlyReason(one, {
+          zone,
+          needsLogin: tracker?.needsLogin,
+          editLock: tracker?.editLock,
+          projected: projectedIds?.has(one.id),
+        }),
+    )
+  })
+  const shownCovered = $derived(coveredAtBook ?? covered)
   const length = $derived(times ? Date.parse(times.end) - Date.parse(times.start) : 0)
   // Editing one entry never warns about itself (#126).
   const overlap = $derived(
@@ -924,6 +968,10 @@
     if (entryTarget?.reason && entryTarget.apply === 'update') return
     busy = true
     error = null
+    // The covered set this save applies to, taken before the write: only a
+    // covering write that lands may delete any of it (#616).
+    const toDelete = deleteCovered ? covered : []
+    coveredAtBook = covered
     // A new Time entry is drawn as a temporary one while Clockodo books it;
     // an edit replaces the entry it already has (#221).
     const pendingKey =
@@ -942,30 +990,60 @@
             subprojectId: choice.subprojectId,
             serviceId: choice.serviceId,
           }) ?? null)
+    let result: Booked
     try {
       if (entryTarget?.apply === 'update') {
-        onedited?.(
-          await commands.updateTimeEntry({
-            entryId: entryTarget.entry.id,
-            expected: timeEntrySnapshot(entryTarget.prior),
-            choice,
-            start: times.start,
-            end: times.end,
-            text: text.trim(),
-            zone,
-          }),
-        )
+        result = await commands.updateTimeEntry({
+          entryId: entryTarget.entry.id,
+          expected: timeEntrySnapshot(entryTarget.prior),
+          choice,
+          start: times.start,
+          end: times.end,
+          text: text.trim(),
+          zone,
+        })
       } else {
-        onbooked(
-          await commands.bookTracking({
-            category,
-            choice,
-            start: times.start,
-            end: times.end,
-            text: text.trim(),
-            zone,
-          }),
-          pendingKey,
+        result = await commands.bookTracking({
+          category,
+          choice,
+          start: times.start,
+          end: times.end,
+          text: text.trim(),
+          zone,
+        })
+      }
+      // The covering write landed: only now may the covered entries go, one
+      // at a time, each hidden at once and settled by Clockodo's answer
+      // (#616). A failed or uncertain write never reaches here, so it
+      // deletes nothing. A failed deletion stops the sequence, keeps the
+      // booking, and is reported after it — earlier deletions remain.
+      let deletedCovered = 0
+      let failure: { entryId: number; message: string; remaining: number } | null = null
+      for (const coveredEntry of toDelete) {
+        ondeleting?.(coveredEntry.id)
+        try {
+          await commands.deleteTimeEntry(coveredEntry.id, zone)
+          oncovereddeleted?.(coveredEntry.id)
+          deletedCovered++
+        } catch (err) {
+          failure = {
+            entryId: coveredEntry.id,
+            message: apiError(err).message,
+            remaining: toDelete.length - deletedCovered,
+          }
+          break
+        }
+      }
+      if (entryTarget?.apply === 'update') onedited?.(result, deletedCovered)
+      else onbooked(result, pendingKey, deletedCovered)
+      if (failure) {
+        const deletedText = deletedCovered
+          ? ` ${deletedCovered} covered ${deletedCovered === 1 ? 'entry was' : 'entries were'} already deleted.`
+          : ''
+        const remains = `${failure.remaining} covered ${failure.remaining === 1 ? 'entry was' : 'entries were'} not deleted.`
+        oncoveredfailed?.(
+          failure.entryId,
+          `Booking saved, but a covered Time entry could not be deleted: ${failure.message.replace(/\.$/, '')}.${deletedText} ${remains}`,
         )
       }
     } catch (err) {
@@ -1012,6 +1090,7 @@
       }
     } finally {
       busy = false
+      coveredAtBook = null
     }
   }
 
@@ -1199,6 +1278,30 @@
   </div>
 {/snippet}
 
+<!-- The entries this span eats up (#616), named by duration, time and
+     Customer/Project/Service, under the one choice that deletes them after
+     the booking lands. Default on, always visible, never silent. -->
+{#snippet coveredField()}
+  {#if shownCovered.length}
+    <div class="covered">
+      <label>
+        <input type="checkbox" bind:checked={deleteCovered} />
+        Delete {shownCovered.length}
+        {shownCovered.length === 1 ? 'covered Time entry' : 'covered Time entries'}
+      </label>
+      <ul aria-label="Covered Time entries">
+        {#each shownCovered as one (one.id)}
+          <li>
+            {duration(Date.parse(one.end) - Date.parse(one.start))} · {clock(one.start)}–{clock(
+              one.end,
+            )} · {entryLabel(one)}
+          </li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
+{/snippet}
+
 <!-- Everything tca already knows about the span, editable while Clockodo
      is still answering (#243): a slow or failed read never empties the
      dialog, only the choice-dependent action waits. -->
@@ -1283,6 +1386,7 @@
           {entryTarget.reason} Copying it here will be refused.
         </p>{/if}
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
+      {@render coveredField()}
       <div class="actions">
         {@render deleteEntryButton()}
         {@render retryButton()}
@@ -1370,6 +1474,7 @@
             {entryTarget.reason} Copying it here will be refused.
           </p>{/if}
         {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
+        {@render coveredField()}
         <div class="actions">
           {@render deleteEntryButton()}
           <button type="button" class="book" disabled={!bookable} onclick={book}>
@@ -1382,6 +1487,7 @@
       {#if !listsFailed && !refusal}<p class="muted" role="status">Asking Clockodo…</p>{/if}
       {@render whenFields()}
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
+      {@render coveredField()}
       <div class="actions">
         {@render deleteEntryButton()}
         {@render retryButton()}
@@ -1496,10 +1602,20 @@
     font-size: 14px;
   }
   .billable,
-  .show-hidden {
+  .show-hidden,
+  .covered label {
     display: flex;
     align-items: center;
     gap: 6px;
+    font-size: 12.5px;
+  }
+  .covered ul {
+    list-style: none;
+    margin: 4px 0 0;
+    padding: 0 0 0 22px;
+    max-height: none;
+    overflow: visible;
+    color: var(--muted);
     font-size: 12.5px;
   }
   .actions {

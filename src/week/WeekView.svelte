@@ -157,6 +157,7 @@
     bookedText,
     choiceOfEntry,
     createChoiceCache,
+    entryReadOnlyReason,
     overlapText,
     type PendingFailure,
     type RequestedEntry,
@@ -392,6 +393,7 @@
   const shownTimeEntries = $derived(lane.shown)
   const advisoryEntries = $derived(lane.advisory)
   const projectedIds = $derived(lane.projectedIds)
+  const deletingIds = $derived(lane.deletingIds)
   /** The Clockodo Time tracker, `null` when none is connected. */
   let tracker = $state<TimeTrackerStatus | null>(null)
   /** The tracking dialog's choice lists for this login (#243): a
@@ -1597,13 +1599,13 @@
     }
   }
 
-  function booked(result: Booked, key: number | null) {
+  function booked(result: Booked, key: number | null, deletedCovered = 0) {
     // This answer, and only it, confirms the entry it named (#241 review).
     entryWrites.booked(result.entry, key)
     tracking = null
     // The lists and last-used choice may have moved with this booking.
     choiceCache.invalidate()
-    say(bookedText(result.entry))
+    say(bookedText(result.entry, 'Booked', deletedCovered))
     // The reload below is newer than any pull begun before this answer, so
     // it reconciles from Clockodo instead of undoing it.
     reloadTracking()
@@ -1630,30 +1632,16 @@
   )
 
   /** Why a lane entry is read-only here, if it is (#126): shown in the
-   * editor, and refused again core-side. Multi-day and type come from
-   * the entry; the lock from the connected tracker's stored date. */
-  const entryReason = (entry: TimeEntryView): string | null => {
-    if (projectedIds.has(entry.id)) {
-      return 'This Time entry is still being booked in Clockodo.'
-    }
-    // A clipped entry's shown times are not its own (#126 review):
-    // editing from them would silently shrink it.
-    if (entry.clipped) {
-      return 'This entry extends beyond the shown range, so its full span is not visible here — edit it in Clockodo.'
-    }
-    const day = (iso: string) => splitWall(wallAt(iso, zone)).day
-    if (day(entry.start) !== day(entry.end)) {
-      return 'Multi-day Time tracking is read-only in tca — edit it in Clockodo.'
-    }
-    if (tracker?.needsLogin) {
-      return 'Clockodo needs login: reconnect before changing this entry.'
-    }
-    const lock = entryLock(entry)
-    if (lock) {
-      return `This entry is before the edit lock (${lock}) and cannot be changed in tca.`
-    }
-    return null
-  }
+   * editor, and refused again core-side. The one shared rule lives in the
+   * Time tracking domain (#616), so the booking dialog offers no deletion
+   * the lane would refuse. */
+  const entryReason = (entry: TimeEntryView): string | null =>
+    entryReadOnlyReason(entry, {
+      zone,
+      needsLogin: tracker?.needsLogin,
+      editLock: tracker?.editLock,
+      projected: projectedIds.has(entry.id),
+    })
 
   const entryById = (id: number) => shownTimeEntries.find((one) => one.id === id)
 
@@ -1688,13 +1676,13 @@
   }
 
   /** An edit landed (#126). */
-  function edited(result: Booked, opening?: number) {
+  function edited(result: Booked, opening?: number, deletedCovered = 0) {
     // An answer belongs to the opening that asked: a later editor stays
     // open, and a reopened entry is not focused by an older save (#517).
     const current = tracking?.opening === opening
     if (current) tracking = null
     choiceCache.invalidate()
-    say(bookedText(result.entry, 'Updated'))
+    say(bookedText(result.entry, 'Updated', deletedCovered))
     const returnFocus = current && dismissedOutsideOpening !== opening
     if (dismissedOutsideOpening === opening) dismissedOutsideOpening = null
     void reloadTracking().then(() => {
@@ -1754,6 +1742,15 @@
     say('Deleted the Time entry')
     // The reload below is newer than any pull begun before this answer.
     reloadTracking()
+  }
+
+  /** A covered entry's deletion failed after its covering booking landed
+   * (#616): the booking stands, the entry comes back from Clockodo with its
+   * reason said plainly. Earlier deletions in the sequence remain. */
+  function coveredFailed(entryId: number, message: string) {
+    entryWrites.failed({ kind: 'deletion', entryId })
+    sayError(message)
+    void resync()
   }
 
   /** A Time-entry write failed: never keep claiming it, and reconcile from
@@ -4741,15 +4738,19 @@
         anchor={tracking.anchor}
         target={tracking.target}
         entries={advisoryEntries}
+        {projectedIds}
+        {deletingIds}
         {absences}
         {tracker}
         {zone}
         choices={choiceCache}
         onpending={entryWrites.project}
         onbooked={booked}
-        onedited={(result) => edited(result, opening)}
+        onedited={(result, deletedCovered) => edited(result, opening, deletedCovered)}
         ondeleting={entryWrites.deleting}
         ondeleted={(entryId) => deleted(entryId, opening)}
+        oncovereddeleted={(entryId) => entryWrites.deleted(entryId)}
+        oncoveredfailed={coveredFailed}
         onfailed={pendingFailed}
         onclose={closeTracking}
       />

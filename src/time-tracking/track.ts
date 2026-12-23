@@ -40,6 +40,7 @@ export type TrackTarget =
       reason: string | null
     }
 import { duration } from './lane'
+import { wallAt } from '../shared/layout'
 
 export type Step = 'customer' | 'project' | 'subproject' | 'service'
 
@@ -232,6 +233,67 @@ export function choiceOfEntry(entry: TimeEntryView): Choice | null {
 const label = (entry: TimeEntryView) =>
   [entry.project ?? entry.customer, entry.service].filter(Boolean).join(' · ')
 
+/** The Customer/Project/Service label the overlap warning names an entry by. */
+export const entryLabel = label
+
+/** The Time entries a span being saved fully covers (#616): strictly shorter
+ * entries lying inside it, in lane order (start, then id). Touching edges,
+ * an equal span (a duplicate, not eaten) and a larger entry are never
+ * covered, nor the excluded entry (the one being edited or copied), nor a
+ * pending projection (a negative id: only entries Clockodo really holds can
+ * be deleted). */
+export function coveredEntries(
+  entries: TimeEntryView[],
+  start: string,
+  end: string,
+  excludeId?: number | null,
+): TimeEntryView[] {
+  const [from, to] = [Date.parse(start), Date.parse(end)]
+  if (!(to > from)) return []
+  const span = to - from
+  return entries
+    .filter((entry) => {
+      if (entry.id === excludeId || entry.id < 0) return false
+      const [entryStart, entryEnd] = [Date.parse(entry.start), Date.parse(entry.end)]
+      return entryStart >= from && entryEnd <= to && entryEnd - entryStart < span
+    })
+    .sort((a, b) => Date.parse(a.start) - Date.parse(b.start) || a.id - b.id)
+}
+
+/** What keeps a lane Time entry read-only (#126, #616): the one rule the
+ * lane and the booking dialog share, so an entry the dialog offers to delete
+ * can never be one the lane would refuse to change. `projected` is a booking
+ * Clockodo is still processing; the lock is the connected tracker's stored
+ * edit lock, which a login still owed makes stale. */
+export function entryReadOnlyReason(
+  entry: TimeEntryView,
+  context: {
+    zone: string
+    needsLogin?: boolean
+    editLock?: string | null
+    projected?: boolean
+  },
+): string | null {
+  if (context.projected) return 'This Time entry is still being booked in Clockodo.'
+  // A clipped entry's shown times are not its own (#126 review): editing
+  // from them would silently shrink it.
+  if (entry.clipped) {
+    return 'This entry extends beyond the shown range, so its full span is not visible here — edit it in Clockodo.'
+  }
+  const day = (iso: string) => wallAt(iso, context.zone).slice(0, 10)
+  if (day(entry.start) !== day(entry.end)) {
+    return 'Multi-day Time tracking is read-only in tca — edit it in Clockodo.'
+  }
+  if (context.needsLogin) {
+    return 'Clockodo needs login: reconnect before changing this entry.'
+  }
+  const lock = context.editLock
+  if (lock && day(entry.start) < lock) {
+    return `This entry is before the edit lock (${lock}) and cannot be changed in tca.`
+  }
+  return null
+}
+
 /** The amber warning for a booking over already tracked time, phrased as
  * time, not entry count (decision #18); `null` when nothing overlaps. */
 export function overlapText(entries: TimeEntryView[], start: string, end: string): string | null {
@@ -260,12 +322,19 @@ export function overlapText(entries: TimeEntryView[], start: string, end: string
 }
 
 /** The toast after saving a Time entry: what Clockodo actually stored. An
- * update says "Updated", so it never reads as a new booking. */
-export function bookedText(entry: TimeEntryView, verb: 'Booked' | 'Updated' = 'Booked'): string {
+ * update says "Updated", so it never reads as a new booking. Covered entries
+ * deleted after the write (#616) are counted in the same toast. */
+export function bookedText(
+  entry: TimeEntryView,
+  verb: 'Booked' | 'Updated' = 'Booked',
+  deletedCovered = 0,
+): string {
   const ms = Date.parse(entry.end) - Date.parse(entry.start)
-  return [
+  const text = [
     `${verb} ${duration(ms)}`,
     label(entry),
     entry.billable ? 'billable' : 'not billable',
   ].join(' · ')
+  if (!deletedCovered) return text
+  return `${text} · Deleted ${deletedCovered} covered ${deletedCovered === 1 ? 'entry' : 'entries'}`
 }
