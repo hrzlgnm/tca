@@ -14,7 +14,11 @@
 use std::{
     cell::{Cell, RefCell},
     fmt,
-    sync::{Arc, OnceLock},
+    hash::{BuildHasher, RandomState},
+    sync::{
+        Arc, LazyLock, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 /// How loud a record is. A closed set: the filter and the sink match on it.
@@ -441,8 +445,15 @@ impl Drop for CaptureGuard {
 
 /// Mints a correlation id for one command invocation or worker run.
 pub fn next_operation_id() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    static NEXT: LazyLock<AtomicU64> = LazyLock::new(|| AtomicU64::new(first_operation_id()));
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Where a launch starts counting: the log outlives a launch, so counting
+/// from 1 each time would give one reference to several failures. Random, 32
+/// bits to keep references short, and never 0, which means no operation.
+fn first_operation_id() -> u64 {
+    (RandomState::new().hash_one(0) >> 32).max(1)
 }
 
 /// The operation id records on this thread carry, or 0.
@@ -698,6 +709,15 @@ mod tests {
             Record::new(Level::Info, Category::Sync, Operation::SYNC_PULL).emit();
         });
         assert_eq!(outer.len(), 2);
+    }
+
+    #[test]
+    fn each_launch_starts_its_operation_ids_elsewhere() {
+        let (one, other) = (first_operation_id(), first_operation_id());
+        assert_ne!(one, other);
+        for id in [one, other] {
+            assert!((1..=u64::from(u32::MAX)).contains(&id));
+        }
     }
 
     #[test]

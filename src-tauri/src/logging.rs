@@ -32,9 +32,11 @@ const KEEP: usize = 3;
 /// records instead of blocking the operation being logged.
 const QUEUE: usize = 1024;
 
-/// Installs the sink. Best-effort: a log file that cannot be opened never
-/// stops the app from starting.
+/// Installs the panic hook and the sink. Best-effort: a log file that cannot
+/// be opened never stops the app from starting.
 pub fn init(app: &tauri::App) -> Result<(), String> {
+    // First, so a panic's text stays off stderr even when the log cannot open.
+    install_panic_hook();
     let dir = log_dir(app);
     fs::create_dir_all(&dir)
         .map_err(|err| format!("cannot create the log folder {}: {err}", dir.display()))?;
@@ -43,9 +45,7 @@ pub fn init(app: &tauri::App) -> Result<(), String> {
         default_level(),
     );
     let sink = FileSink::start(dir.join(LOG_FILE), filter, MAX_BYTES, KEEP)?;
-    tca_core::logging::install_global(sink).map_err(|err| err.to_string())?;
-    install_panic_hook();
-    Ok(())
+    tca_core::logging::install_global(sink).map_err(|err| err.to_string())
 }
 
 /// Installs the panic hook: one structural record for a panic, never its
