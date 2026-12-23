@@ -1842,6 +1842,34 @@ test('deleting a Time entry hides it before Clockodo answers, and settles on suc
   expect(screen.getByRole('button', { name: /Review/ })).toBeTruthy()
 })
 
+test('a confirmed deletion leaves a Track dialog opened meanwhile alone (#588)', async () => {
+  let releaseDelete!: () => void
+  serve({
+    tracker: ada,
+    entries: [mockups, review],
+    pickers: entryPickers,
+    deleteGate: new Promise<void>((resolve) => (releaseDelete = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Mockups/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: /Mockups/ })).toBeNull())
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  await fireEvent.click(screen.getByRole('button', { name: /Review/ }))
+  const description = await screen.findByLabelText<HTMLInputElement>('Description')
+  await fireEvent.input(description, { target: { value: 'Second review' } })
+
+  releaseDelete()
+  expect(await screen.findByText('Deleted the Time entry')).toBeTruthy()
+  // Past the outro a closing dialog would still be mounted for.
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  expect(screen.getByRole('dialog', { name: 'Edit a Time entry in Clockodo' })).toBeTruthy()
+  expect(screen.getByLabelText<HTMLInputElement>('Description').value).toBe('Second review')
+})
+
 test('a failed Time entry deletion brings it back from Clockodo (#221)', async () => {
   let releaseDelete!: () => void
   serve({
