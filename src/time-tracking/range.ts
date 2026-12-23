@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // Time tracking's range source: the cached Time entries, Absences,
-// Nonbusiness days and Target hours. A module of its own, plain TS, so the week view only wires it to commands.
+// Nonbusiness days and Target hours. A module of its own, plain TS, so the
+// week view only wires it to commands.
 
 import type {
   AbsenceView,

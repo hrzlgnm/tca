@@ -1019,6 +1019,19 @@ pub fn absence_years(since: Timestamp, until: Timestamp) -> Vec<i64> {
     (utc_year(since).saturating_sub(1)..=utc_year(until)).collect()
 }
 
+/// What a read beside the Time entries answered, or `None` after recording
+/// its failure as `operation`: the refresh goes on and the cache keeps the
+/// last answer.
+fn best_effort<T>(operation: &'static str, answer: Result<T, TrackerError>) -> Option<T> {
+    answer
+        .inspect_err(|err| {
+            Record::new(Level::Warn, Category::Tracking, Operation::new(operation))
+                .with_error(err)
+                .emit();
+        })
+        .ok()
+}
+
 fn utc_year(at: Timestamp) -> i64 {
     at.strftime("%Y").to_string().parse().unwrap_or_default()
 }
@@ -1565,19 +1578,7 @@ impl TimeTracker {
         };
         // Customer colors are best-effort: an unavailable customer endpoint
         // must not discard a successful Time-entry refresh or its last colors.
-        let customers = match self.api.customer_colors(login) {
-            Ok(customers) => Some(customers),
-            Err(err) => {
-                Record::new(
-                    Level::Warn,
-                    Category::Tracking,
-                    Operation::new("customer_colors"),
-                )
-                .with_error(&err)
-                .emit();
-                None
-            }
-        };
+        let customers = best_effort("customer_colors", self.api.customer_colors(login));
         // Absences are best-effort too (#128): an unavailable absences
         // endpoint keeps the last fetched ones. Clockodo filters them
         // by the year they start in, so ask for the widened window's
@@ -1603,37 +1604,16 @@ impl TimeTracker {
         // Nonbusiness days are best-effort as well (#600): any failure keeps
         // the last ones. A refused key is the entries read's to notice.
         let nonbusiness_years: Vec<i64> = (utc_year(since)..=utc_year(until)).collect();
-        let nonbusiness_days =
-            match self
-                .api
-                .nonbusiness_days(login, tracker.user_id, &nonbusiness_years)
-            {
-                Ok(days) => Some(days),
-                Err(err) => {
-                    Record::new(
-                        Level::Warn,
-                        Category::Tracking,
-                        Operation::new("nonbusiness_days"),
-                    )
-                    .with_error(&err)
-                    .emit();
-                    None
-                }
-            };
+        let nonbusiness_days = best_effort(
+            "nonbusiness_days",
+            self.api
+                .nonbusiness_days(login, tracker.user_id, &nonbusiness_years),
+        );
         // So are Target hours (#601).
-        let target_hours = match self.api.target_hours(login, tracker.user_id) {
-            Ok(rows) => Some(rows),
-            Err(err) => {
-                Record::new(
-                    Level::Warn,
-                    Category::Tracking,
-                    Operation::new("target_hours"),
-                )
-                .with_error(&err)
-                .emit();
-                None
-            }
-        };
+        let target_hours = best_effort(
+            "target_hours",
+            self.api.target_hours(login, tracker.user_id),
+        );
         let mut store = lock(store);
         // Connected anew while Clockodo answered: that answer is someone
         // else's, or older than the new connection.
