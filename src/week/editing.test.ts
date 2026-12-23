@@ -214,6 +214,24 @@ test('a click opens the popover, Enter saves what changed, and the toast reports
   expect(within(toast).queryByRole('button', { name: /Undo|Redo/ })).toBeNull()
 })
 
+test('the Event popover is wider than the shared default, capped to the window', async () => {
+  serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  sizeGrid()
+  const card = await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.pointerDown(card, { ...point(2, 9.1), button: 0, pointerId: 1 })
+  await fireEvent.pointerUp(card, { ...point(2, 9.1), pointerId: 1 })
+
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  expect(popover.style.width).toBe('480px')
+
+  // A window narrower than the requested width leaves the popover a margin.
+  const innerWidth = vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(400)
+  await fireEvent(window, new Event('resize'))
+  await waitFor(() => expect(popover.style.width).toBe('376px'))
+  innerWidth.mockRestore()
+})
+
 test('a failed save keeps the popover open and shows the reason', async () => {
   const sent = serve([standup()], {
     get_occurrence: () => aDetail(standup(), { location: 'Room 1' }),
