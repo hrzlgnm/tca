@@ -35,6 +35,7 @@
     type OccurrenceId,
     type InvitationChange,
     type NonbusinessDayView,
+    type TargetHoursView,
     type OccurrenceView,
     type OpenedIcs,
     type ReminderView,
@@ -51,7 +52,7 @@
     type EventClass,
     type EventTransparency,
   } from '../contract'
-  import { timeTrackingRange } from '../time-tracking/range'
+  import { datedInWeek, timeTrackingRange } from '../time-tracking/range'
   import {
     addDays,
     clockText,
@@ -92,6 +93,7 @@
     resizeEdge,
     resizeEntry,
     squeezed,
+    weekSummary,
     type LaneRun,
     type ResizeEdge,
   } from '../time-tracking/lane'
@@ -379,6 +381,8 @@
   let absences = $state<AbsenceView[]>([])
   /** The signed-in login's Nonbusiness days (#600), read with the lane. */
   let nonbusinessDays = $state<NonbusinessDayView[]>([])
+  /** The signed-in login's Target hours (#601), read with the lane. */
+  let targets = $state<TargetHoursView[]>([])
   /** The lane's Time entries and the writes Clockodo is still processing
    * (#221), mirrored from the module that owns their settling. */
   const entryWrites = createEntryWrites({ bookTracking: commands.bookTracking })
@@ -611,6 +615,7 @@
     for (const [id, run] of entrySpanRuns) if (!run.lost) entryWrites.patch(id, run.span)
     absences = range.absences
     nonbusinessDays = range.nonbusinessDays
+    targets = range.targets
   }
 
   /** Drops Occurrences whose Calendar is no longer listed: an authoritative
@@ -1073,6 +1078,13 @@
       : [],
   )
   const totals = $derived(totalDays.size ? dayTotals(shownTimeEntries, visibleDays, zone) : [])
+  /** The Time tracking view's week total (#601): all seven days, a hidden
+   * weekend included. Targets of a week just left don't count. */
+  const summary = $derived(
+    tracker && view === 'entries'
+      ? weekSummary(shownTimeEntries, datedInWeek(targets, days), days, zone)
+      : null,
+  )
   const eventColumn = (day: number) =>
     view === 'combined' && laneDays.has(day) ? squeezed(cols[day]) : cols[day]
   // The all-day row draws the core's Occurrences and a ghost preview alike
@@ -3841,6 +3853,7 @@
       trackingLoader.reset()
       absences = []
       nonbusinessDays = []
+      targets = []
       tracking = null
       bookingAbsence = null
       absenceOpen = null
@@ -4104,6 +4117,12 @@
         <span class="sronly" id="time-entries-sync">
           {sync.timeTracking ? 'Refreshing Time tracking' : ''}
         </span>
+      </span>
+    {/if}
+    {#if summary}
+      <span class="weeksummary" title={summary.label}>
+        <span class="sronly">{summary.label}</span>
+        <span aria-hidden="true">{summary.text}</span>
       </span>
     {/if}
     <button class="cmd" bind:this={commandsButton} onclick={openPalette}>
@@ -5798,6 +5817,15 @@
     padding: 2px;
     border: 1px solid var(--muted);
     border-radius: 9px;
+  }
+  .weeksummary {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--fg);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .viewswitch button {
     display: inline-flex;

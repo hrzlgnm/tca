@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 //! What the UI sees of Time tracking: Time entries, Absences, Nonbusiness
-//! days and customer colors, and the read of a range of them.
+//! days, Target hours and customer colors, and the read of a range of them.
 
 use std::collections::HashMap;
 
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 
-use super::store::{StoredAbsence, StoredNonbusinessDay, StoredTimeCustomerColor, StoredTimeEntry};
+use super::{
+    store::{StoredAbsence, StoredNonbusinessDay, StoredTimeCustomerColor, StoredTimeEntry},
+    targets::target_ms,
+};
 use crate::{
     api::{ApiError, ErrorKind, range_window},
     store::Store,
@@ -175,6 +178,15 @@ fn nonbusiness_day_view(day: StoredNonbusinessDay) -> NonbusinessDayView {
     }
 }
 
+/// The connected login's Target hours for one date (#601), in milliseconds.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetHoursView {
+    /// A plain calendar date.
+    pub date: String,
+    pub ms: i64,
+}
+
 /// [`get_time_tracking_range`]'s answer.
 #[derive(specta::Type, Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -185,11 +197,15 @@ pub struct TimeTrackingRangeView {
     /// The connected login's Nonbusiness days in the range (#600), by
     /// date, then name.
     pub nonbusiness_days: Vec<NonbusinessDayView>,
+    /// The Target hours of each date in the range that has any set (#601),
+    /// by date: a target of 0 is listed, a date without one is not.
+    pub targets: Vec<TargetHoursView>,
 }
 
-/// The cached Time entries, Absences and Nonbusiness days from `fromDate` to
-/// `toDate` in the Display zone. Entries are clipped to the range; Absences
-/// (#128) and Nonbusiness days (#600) match it by plain calendar date.
+/// The cached Time entries, Absences, Nonbusiness days and Target hours from
+/// `fromDate` to `toDate` in the Display zone. Entries are clipped to the
+/// range; Absences (#128), Nonbusiness days (#600) and Target hours (#601)
+/// match it by plain calendar date.
 pub fn get_time_tracking_range(
     store: &Store,
     query: &TimeTrackingRangeQuery,
@@ -207,7 +223,28 @@ pub fn get_time_tracking_range(
             .into_iter()
             .map(nonbusiness_day_view)
             .collect(),
+        targets: targets(store, &query.from_date, &query.to_date)?,
     })
+}
+
+/// Each covered date's Target hours from `from` to `to`, both included.
+fn targets(store: &Store, from: &str, to: &str) -> Result<Vec<TargetHoursView>, ApiError> {
+    let rows = store.target_hours()?;
+    let date = |text: &str| {
+        text.parse::<Date>()
+            .map_err(|err| ApiError::validation(err.to_string()))
+    };
+    let to = date(to)?;
+    Ok(date(from)?
+        .series(jiff::Span::new().days(1))
+        .take_while(|day| *day <= to)
+        .filter_map(|day| {
+            target_ms(&rows, day).map(|ms| TargetHoursView {
+                date: day.to_string(),
+                ms,
+            })
+        })
+        .collect())
 }
 
 /// The cached Time entries overlapping `window`, clipped to it.

@@ -582,6 +582,26 @@ CREATE TABLE nonbusiness_days (
 );
 CREATE INDEX nonbusiness_days_date ON nonbusiness_days (evaluated_date);
 "#,
+    r#"
+-- The connected Time tracker's target-hour settings, as last read (#601):
+-- the week's target is computed from them, offline too. A row with a
+-- monthly_target is a monthly one, whose weekday columns say 1 for a
+-- workday and 0 for none; in a weekly row they are that weekday's hours.
+CREATE TABLE target_hours (
+    id              INTEGER PRIMARY KEY,
+    user_id         INTEGER NOT NULL,
+    date_since      TEXT NOT NULL,
+    date_until      TEXT,
+    monthly_target  REAL,
+    monday          REAL NOT NULL,
+    tuesday         REAL NOT NULL,
+    wednesday       REAL NOT NULL,
+    thursday        REAL NOT NULL,
+    friday          REAL NOT NULL,
+    saturday        REAL NOT NULL,
+    sunday          REAL NOT NULL
+) STRICT;
+"#,
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.

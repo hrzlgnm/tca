@@ -97,6 +97,9 @@ fn fake_clockodo_gated(
             && let Some(body) = auto_absences
         {
             ("200 OK", body)
+        } else if request.starts_with("GET /api/targethours") {
+            // Best-effort as well (#601).
+            ("200 OK", r#"{"targethours":[]}"#)
         } else if request.starts_with("GET /api/v2/usersNonbusinessDays") {
             // Best-effort beside every refresh (#600): never scripted here.
             (

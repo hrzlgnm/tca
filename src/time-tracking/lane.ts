@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 // The Time-entry lane (decision #16, variant L3): Time entries beside each
-// day's Events, at their exact times, and each day's tracked total. Pure,
-// so the view only draws.
+// day's Events, at their exact times, and the tracked totals of each day and
+// of the week. Pure, so the view only draws.
 
-import type { TimeEntryView } from '../contract'
+import type { TargetHoursView, TimeEntryView } from '../contract'
 import { addDays, wallClock, zonedInstant, type Column, type IsoDate } from '../shared/layout'
 
 /** The lane's share of a day that has Time entries, on its right. */
@@ -202,6 +202,22 @@ export function duration(ms: number): string {
   const rest = minutes % 60
   if (!hours) return `${rest}m`
   return rest ? `${hours}h ${rest}m` : `${hours}h`
+}
+
+/** What `week` has booked, of its Target hours when any of its dates has
+ * some (#601): `text` to show and `label` to say. The booked side is the
+ * day totals' sum, so it never disagrees with what the lane draws. */
+export function weekSummary(
+  entries: TimeEntryView[],
+  targets: TargetHoursView[],
+  week: IsoDate[],
+  zone: string,
+): { text: string; label: string } {
+  const sum = (lengths: number[]) => lengths.reduce((total, ms) => total + ms, 0)
+  const booked = duration(sum(dayTotals(entries, week, zone)))
+  if (!targets.length) return { text: booked, label: `Tracked this week: ${booked}` }
+  const text = `${booked} of ${duration(sum(targets.map(({ ms }) => ms)))}`
+  return { text, label: `Tracked this week: ${text} target` }
 }
 
 /** `ms` as the ISO instant the lane and Clockodo use. */

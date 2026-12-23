@@ -1267,6 +1267,13 @@ export type SyncStatus = {
 
 export type SyncStatusChangedEvent = SyncActivity;
 
+/**  The connected login's Target hours for one date (#601), in milliseconds. */
+export type TargetHoursView = {
+	/**  A plain calendar date. */
+	date: string,
+	ms: number,
+};
+
 export type TimeChange = {
 	from: TimeSpan,
 	to: TimeSpan,
@@ -1370,6 +1377,11 @@ export type TimeTrackingRangeView = {
 	 *  date, then name.
 	 */
 	nonbusinessDays: NonbusinessDayView[],
+	/**
+	 *  The Target hours of each date in the range that has any set (#601),
+	 *  by date: a target of 0 is listed, a date without one is not.
+	 */
+	targets: TargetHoursView[],
 };
 
 /**

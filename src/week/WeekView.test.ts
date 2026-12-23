@@ -42,7 +42,12 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId = 1):
 /** What a range handler answers: Occurrences, a full range answer, or one still in flight. */
 type RangeAnswer = OccurrenceView[] | CalendarRangeView | Promise<CalendarRangeView>
 
-const noTracking: TimeTrackingRangeView = { timeEntries: [], absences: [], nonbusinessDays: [] }
+const noTracking: TimeTrackingRangeView = {
+  timeEntries: [],
+  absences: [],
+  nonbusinessDays: [],
+  targets: [],
+}
 
 /** The fake serving the current test, closed after it. */
 let core: FakeCore | undefined

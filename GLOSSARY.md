@@ -172,6 +172,10 @@ _Avoid_: Holiday, day off
 A date the Time tracker's own calendar marks as non-working for the connected login (e.g. a public holiday or company day off), with its name and whether it is a half day. It is informational only: never an **Absence**, never booked, never blocking a **Time entry**, and never counted as time off.
 _Avoid_: Holiday, day off, Absence
 
+**Target hours**:
+The hours the connected login is expected to work in a period, from Clockodo's target-hour settings: hours per weekday, or a monthly target spread over the month's workdays. Never edited in tca, and not reduced by an **Absence** or a **Nonbusiness day**.
+_Avoid_: Planned time, quota, working hours
+
 **Customer**:
 One Clockodo customer, identified by its stable id, to which a **Time entry** belongs. New bookings use the active customers in the Time tracker's picker lists, scoped to what the connected login may book; a customer's service assignment narrows the **Services** a booking for it may use. Its color identifies its Time entries in the lane, including historical entries after it becomes inactive.
 _Avoid_: Client

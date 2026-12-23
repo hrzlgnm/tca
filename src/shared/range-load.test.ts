@@ -24,6 +24,7 @@ const rangeOf = (...timeEntries: TimeEntryView[]): TimeTrackingRangeView => ({
   timeEntries,
   absences: [],
   nonbusinessDays: [],
+  targets: [],
 })
 
 /** Which range a fake read was asked for. */

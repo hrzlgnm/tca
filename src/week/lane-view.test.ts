@@ -10,6 +10,7 @@ import type {
   AbsenceView,
   CalendarView,
   OccurrenceView,
+  TargetHoursView,
   TimeEntryView,
   TimeTrackerStatus,
 } from '../contract'
@@ -82,6 +83,7 @@ interface Served {
   /** Holds each Clockodo refresh until resolved. */
   refreshGate?: Promise<void>
   absences?: AbsenceView[]
+  targets?: TargetHoursView[]
 }
 
 /** The fake serving the current test, closed after it. */
@@ -118,6 +120,7 @@ function serve(served: Served) {
         occurrences: served.occurrences ?? [],
         timeEntries: laneEntries,
         absences: served.absences ?? [],
+        targets: served.targets,
       }
     }),
     get_clockodo_status: () => served.tracker ?? null,
@@ -1669,4 +1672,90 @@ test('a run is still edited from the Time tracking view (#568)', async () => {
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
   const [, args] = calls.find(([cmd]) => cmd === 'update_time_entry')!
   expect(args.edit).toMatchObject({ entryId: mockups.id, start: '2026-12-14T08:15:00Z' })
+})
+
+/** The week header's summary, or `null`: what is seen, and what is heard. */
+function weekSummary() {
+  const summary = screen.queryByTitle(/^Tracked this week/)
+  if (!summary) return null
+  const heard = summary.querySelector('.sronly')?.textContent
+  expect(summary.title).toBe(heard)
+  return { seen: summary.querySelector('[aria-hidden="true"]')?.textContent, heard }
+}
+
+test('the week header sums the booked hours against the week’s Target hours (#601)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  const HOUR = 3_600_000
+  serve({
+    tracker: ada,
+    entries: [
+      // Monday 08:00–09:30, the overlapped half hour counted once.
+      mockups,
+      aTimeEntry({
+        id: 2,
+        start: '2026-12-14T08:30:00Z',
+        end: '2026-12-14T09:30:00Z',
+        customer: 'Globex',
+      }),
+      // Overnight, an hour on each day.
+      aTimeEntry({ id: 3, start: '2026-12-15T23:00:00Z', end: '2026-12-16T01:00:00Z' }),
+      // On the weekend.
+      aTimeEntry({
+        id: 4,
+        start: '2026-12-19T10:00:00Z',
+        end: '2026-12-19T11:00:00Z',
+        customer: 'Initech',
+      }),
+    ],
+    targets: [14, 15, 16, 17, 18, 19].map((day) => ({
+      date: `2026-12-${day}`,
+      ms: day === 19 ? 0 : 7.5 * HOUR,
+    })),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const saturday = await screen.findByRole('button', { name: /Initech/ })
+  expect(weekSummary()).toEqual({
+    seen: '4h 30m of 37h 30m',
+    heard: 'Tracked this week: 4h 30m of 37h 30m target',
+  })
+
+  saturday.focus()
+  await fireEvent.keyDown(saturday, { key: 'ArrowDown', altKey: true, shiftKey: true })
+  await waitFor(() => expect(weekSummary()?.seen).toBe('4h 45m of 37h 30m'))
+
+  // Hiding the weekend hides columns, never booked hours.
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'weekend' } })
+  await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+  await waitFor(() => expect(screen.getAllByRole('columnheader')).toHaveLength(5))
+  expect(weekSummary()?.seen).toBe('4h 45m of 37h 30m')
+
+  // The Time tracking view's alone.
+  await fireEvent.click(screen.getByRole('button', { name: 'Calendar' }))
+  expect(weekSummary()).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Calendar + Time tracking' }))
+  expect(weekSummary()).toBeNull()
+})
+
+test('the week summary tells no Target hours from a target of zero (#601)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  const served: Served = { tracker: ada }
+  serve(served)
+  const { unmount } = render(WeekView, { zone: 'UTC' })
+  await waitFor(() => expect(weekSummary()).toEqual({ seen: '0m', heard: 'Tracked this week: 0m' }))
+  unmount()
+
+  served.targets = [{ date: '2026-12-14', ms: 0 }]
+  render(WeekView, { zone: 'UTC' })
+  await waitFor(() => expect(weekSummary()?.seen).toBe('0m of 0m'))
+})
+
+test('without a Time tracker the Time tracking view has no week summary (#601)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  const calls = serve({ tracker: null, targets: [{ date: '2026-12-14', ms: 1 }] })
+  render(WeekView, { zone: 'UTC' })
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('get_time_tracking_range'))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('get_clockodo_status'))
+  expect(weekSummary()).toBeNull()
 })

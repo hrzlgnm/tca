@@ -21,6 +21,7 @@ use crate::{
 
 pub mod clockodo;
 pub mod store;
+mod targets;
 pub mod views;
 
 use clockodo::{
