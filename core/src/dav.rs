@@ -14,7 +14,10 @@ use reqwest::{
 };
 use url::Url;
 
-use crate::account::checked_url;
+use crate::{
+    account::checked_url,
+    logging::{self, Category, Field, Level, Operation},
+};
 
 const DAV: &str = "DAV:";
 const CALDAV: &str = "urn:ietf:params:xml:ns:caldav";
@@ -227,6 +230,16 @@ fn exchange(
 /// Checks, without a login, that a WebDAV server answers at `url`; returns
 /// the URL it answered at once redirects were followed.
 pub(crate) fn probe(client: &Client, url: &Url) -> Result<Url, DavError> {
+    logging::outcome(
+        Category::Discovery,
+        Operation::DISCOVERY,
+        Level::Debug,
+        || probe_inner(client, url),
+        |_| Vec::new(),
+    )
+}
+
+fn probe_inner(client: &Client, url: &Url) -> Result<Url, DavError> {
     let (url, response) = propfind(client, url, 0, PRINCIPAL, None)?;
     match response.status() {
         // A server that wants a login before it says anything is the normal case.
@@ -282,6 +295,22 @@ pub(crate) fn calendars(
     url: &Url,
     login: &Login<'_>,
 ) -> Result<Discovery, DavError> {
+    logging::outcome(
+        Category::Discovery,
+        Operation::DISCOVERY,
+        Level::Debug,
+        || calendars_inner(client, url, login),
+        |found| {
+            vec![
+                Field::Count("calendars", found.calendars.len() as u64),
+                Field::Count("user_addresses", found.user_addresses.len() as u64),
+                Field::Flag("scheduling", found.scheduling_available),
+            ]
+        },
+    )
+}
+
+fn calendars_inner(client: &Client, url: &Url, login: &Login<'_>) -> Result<Discovery, DavError> {
     let (url, body) = multistatus(client, url, 0, PRINCIPAL, login)?;
     let principal = href_in(&body, DAV, "current-user-principal")?
         .map(|href| join(&url, &href))

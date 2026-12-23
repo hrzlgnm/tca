@@ -235,6 +235,50 @@ pub fn error_fields(error: &(impl Sanitized + ?Sized)) -> Vec<Field> {
     fields
 }
 
+/// Milliseconds since `start`, for a duration field.
+pub fn millis(start: std::time::Instant) -> u64 {
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Runs `f` under the current operation, minting one when there is none:
+/// the records of one command or worker run then share an id.
+pub fn ensure_operation<T>(f: impl FnOnce() -> T) -> T {
+    if current_operation_id() != 0 {
+        return f();
+    }
+    with_operation(next_operation_id(), f)
+}
+
+/// Runs `f`, emitting one record for its outcome with a duration field:
+/// success at `success_level` with the fields `detail` derives, failure at
+/// `warn` with only the error's sanitised kind and status. Returns the
+/// result unchanged.
+pub fn outcome<T, E: Sanitized>(
+    category: Category,
+    operation: Operation,
+    success_level: Level,
+    f: impl FnOnce() -> Result<T, E>,
+    detail: impl FnOnce(&T) -> Vec<Field>,
+) -> Result<T, E> {
+    let start = std::time::Instant::now();
+    let result = f();
+    let duration = Field::Millis("duration", millis(start));
+    match &result {
+        Ok(value) => {
+            let mut record = Record::new(success_level, category, operation).field(duration);
+            for field in detail(value) {
+                record = record.field(field);
+            }
+            record.emit();
+        }
+        Err(err) => Record::new(Level::Warn, category, operation)
+            .with_error(err)
+            .field(duration)
+            .emit(),
+    }
+    result
+}
+
 /// One structured log record: safe by construction, never user content.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -640,6 +684,12 @@ impl Sanitized for reqwest::Error {
 
     fn status(&self) -> Option<u16> {
         self.status().map(|status| status.as_u16())
+    }
+}
+
+impl Sanitized for std::io::Error {
+    fn kind(&self) -> &'static str {
+        "io"
     }
 }
 

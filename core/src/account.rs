@@ -16,6 +16,7 @@ use url::Url;
 use crate::{
     contract::{ApiError, ErrorKind},
     dav::{self, DavError, Login},
+    logging::{self, Category, Field, Level, Operation},
     mutex::lock,
     store::{AccountId, NewAccount, Store, StoreError, StoredAccount},
 };
@@ -27,6 +28,18 @@ pub enum Via {
     Input,
     KnownProvider,
     Advanced,
+}
+
+impl Via {
+    /// A closed name for records: which source the URL came from, never the URL.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Via::WellKnown => "well_known",
+            Via::Input => "input",
+            Via::KnownProvider => "known_provider",
+            Via::Advanced => "advanced",
+        }
+    }
 }
 
 /// What the setup form holds, the password aside.
@@ -203,6 +216,16 @@ impl AccountSetup {
 
     /// Phase one: resolves the server URL without a password.
     pub fn preview(&self, form: &SetupForm) -> Result<Preview, SetupError> {
+        logging::outcome(
+            Category::Account,
+            Operation::ACCOUNT_PREVIEW,
+            Level::Debug,
+            || self.preview_inner(form),
+            |preview| vec![Field::Kind(preview.via.name())],
+        )
+    }
+
+    fn preview_inner(&self, form: &SetupForm) -> Result<Preview, SetupError> {
         self.keyring()?;
         // The UI previews before it adds: a form that can never become an
         // Account is refused before its server is probed.
@@ -221,6 +244,27 @@ impl AccountSetup {
     /// store is locked only to read and write it, never while waiting on the
     /// server.
     pub fn add(
+        &self,
+        store: &Mutex<Store>,
+        form: &SetupForm,
+        url: &str,
+        password: &str,
+    ) -> Result<Added, SetupError> {
+        logging::outcome(
+            Category::Account,
+            Operation::ACCOUNT_ADD,
+            Level::Info,
+            || self.add_inner(store, form, url, password),
+            |added| {
+                vec![
+                    Field::Id("account", added.id.raw()),
+                    Field::Count("calendars", added.calendars.len() as u64),
+                ]
+            },
+        )
+    }
+
+    fn add_inner(
         &self,
         store: &Mutex<Store>,
         form: &SetupForm,
@@ -318,6 +362,26 @@ impl AccountSetup {
         id: AccountId,
         password: &str,
     ) -> Result<(), SetupError> {
+        logging::outcome(
+            Category::Account,
+            Operation::ACCOUNT_LOGIN,
+            Level::Info,
+            || self.log_in_again_inner(store, id, password),
+            |()| {
+                vec![
+                    Field::Id("account", id.raw()),
+                    Field::Flag("needs_login", false),
+                ]
+            },
+        )
+    }
+
+    fn log_in_again_inner(
+        &self,
+        store: &Mutex<Store>,
+        id: AccountId,
+        password: &str,
+    ) -> Result<(), SetupError> {
         let keyring = self.keyring()?;
         let account = lock(store).account(id)?.ok_or(SetupError::UnknownAccount)?;
         let url = checked_url(&account.base_url)?;
@@ -347,6 +411,16 @@ impl AccountSetup {
     /// The password goes first, so a keyring failure, or no keyring at all,
     /// leaves the Account whole to retry.
     pub fn remove(&self, store: &mut Store, id: AccountId) -> Result<(), SetupError> {
+        logging::outcome(
+            Category::Account,
+            Operation::ACCOUNT_REMOVE,
+            Level::Info,
+            || self.remove_inner(store, id),
+            |()| vec![Field::Id("account", id.raw())],
+        )
+    }
+
+    fn remove_inner(&self, store: &mut Store, id: AccountId) -> Result<(), SetupError> {
         let account = store.account(id)?.ok_or(SetupError::UnknownAccount)?;
         // Without a keyring the password can't be deleted; the Account stays
         // so it can still be removed later, password and all.
