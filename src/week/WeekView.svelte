@@ -2427,6 +2427,9 @@
     origin: { start: WallTime; end: WallTime; length: number }
     travelled: boolean
   } | null = null
+  /** The Event end a drag is resizing, whose handle stays strong while the
+   * pointer is off the card (#622). */
+  let grabbed = $state<{ key: string; edge: ResizeEdge } | null>(null)
 
   /** The wall time under a point of the grid, snapped. */
   /** A grid x as a percentage of its width, or null not yet laid out. */
@@ -2674,6 +2677,7 @@
       restorePreview(drag.occurrence)
     } else if (drag) ghost = null
     drag = null
+    grabbed = null
   }
 
   /** Applies a dropped entry drag (#126): modifiers are read at the
@@ -2975,6 +2979,7 @@
       const [start, end] = point < origin.start ? [point, origin.start] : [origin.start, point]
       ghost = { title: '', start, end: end > start ? end : shiftWall(start, SNAP) }
     } else if (occurrence && movable(occurrence)) {
+      if (drag.edge) grabbed = { key: key(occurrence), edge: drag.edge }
       if (drag.kind === 'resize' && drag.edge === 'start') {
         // The start keeps at most one snap step before the fixed end, and
         // never past where it already is: an Event shorter than a snap
@@ -3016,6 +3021,7 @@
     }
     const was = drag
     drag = null
+    grabbed = null
     if (!was) return
     const point = pointAt(event.clientX, event.clientY)
     if (!was.travelled) {
@@ -3966,6 +3972,14 @@
 
 <svelte:window {onkeydown} {onclick} />
 
+<!-- The handle of an end that can be resized: decoration, the press is the
+     card's. -->
+{#snippet grip(edge: ResizeEdge, held = false)}
+  <span class={['grip', edge, { grabbed: held }]} aria-hidden="true">
+    <span class="bar"></span>
+  </span>
+{/snippet}
+
 {#snippet classBadge(eventClass: EventClass)}
   {#if CLASS_ICON[eventClass]}<span class="lock" aria-hidden="true" title={CLASS_LABEL[eventClass]}>
       <Icon path={CLASS_ICON[eventClass]} size={12} />
@@ -4343,6 +4357,9 @@
                       (splitWall(times.end).minutes === 0 &&
                         addDays(day, 1) === splitWall(times.end).day)),
                 )}
+                {const grabbedEnd = $derived(
+                  grabbed?.key === key(card.occurrence) ? grabbed.edge : null,
+                )}
                 <article
                   class={[
                     'ev',
@@ -4404,8 +4421,8 @@
                     <div class="d">{card.occurrence.description}</div>
                   {/if}
                   {#if movable(card.occurrence)}
-                    {#if startHere}<span class="edge start" aria-hidden="true"></span>{/if}
-                    {#if endHere}<span class="edge end" aria-hidden="true"></span>{/if}
+                    {#if startHere}{@render grip('start', grabbedEnd === 'start')}{/if}
+                    {#if endHere}{@render grip('end', grabbedEnd === 'end')}{/if}
                   {/if}
                 </article>
               {/each}
@@ -4498,8 +4515,8 @@
                   </span>
                 {/if}
                 {#if entry && !lock && !projected && !entryReason(entry)}
-                  <span class="grip start" aria-hidden="true"></span>
-                  <span class="grip end" aria-hidden="true"></span>
+                  {@render grip('start')}
+                  {@render grip('end')}
                 {/if}
               </button>
             {/each}
@@ -4560,6 +4577,7 @@
             {#if entryPreview.end - entryPreview.start >= 0.5}
               <span>{clockText(entryPreview.start)} – {clockText(entryPreview.end)}</span>
             {/if}
+            {#if entryDrag.kind === 'resize'}{@render grip(entryDrag.edge ?? 'end', true)}{/if}
           </div>
         {/if}
         {#if visibleDays.includes(nowAt.day)}
@@ -5371,48 +5389,73 @@
     touch-action: none;
   }
   /* Both ends of a movable card and of an editable entry resize it
-   * (#508, #550): the strip stays transparent, and a small pill inside it
-   * shows on hover or focus. One rule for both, tinted per surface. */
-  .ev .edge,
-  .run .grip {
+   * (#508, #550): a strip along the whole edge takes the press, and the bar
+   * inside it shows that it does, at rest too (#622). One rule for both,
+   * tinted per surface. */
+  .ev {
+    --tint: var(--c);
+  }
+  .lane {
+    --tint: var(--customer-color, var(--muted));
+  }
+  .grip {
     position: absolute;
     left: 0;
     right: 0;
+    /* A sliver of an entry gives each end its half, so the two stay apart. */
     height: 6px;
+    max-height: 50%;
     cursor: ns-resize;
   }
-  .ev .edge.start,
-  .run .grip.start {
+  .grip.start {
     top: 0;
   }
-  .ev .edge.end,
-  .run .grip.end {
+  .grip.end {
     bottom: 0;
   }
-  .ev .edge::before,
-  .run .grip::before {
-    content: '';
+  /* No heavier than it has to be: a wash that keeps 3:1 against the surface
+   * under it on every Calendar and Customer color in both themes (ADR 0014).
+   * It lies behind the text. */
+  .grip .bar {
     position: absolute;
-    left: 50%;
+    left: 0;
     top: 50%;
-    width: 18px;
-    height: 2px;
-    margin: -1px 0 0 -9px;
-    border-radius: 1px;
-    opacity: 0;
+    z-index: -1;
+    width: 100%;
+    height: 50%;
+    transform: translateY(-50%);
+    background: color-mix(
+      in srgb,
+      color-mix(in srgb, var(--tint) 25%, var(--fg)) var(--wash, 65%),
+      transparent
+    );
   }
-  .ev .edge::before {
-    background: color-mix(in srgb, var(--c) 50%, var(--fg));
-  }
-  .run .grip::before {
-    background: color-mix(in srgb, var(--customer-color, var(--muted)) 50%, var(--fg));
+  /* The entry's own fade takes the rest. */
+  .run.unbillable {
+    --wash: 100%;
   }
   /* A card is never focused itself: its keyboard state is the selection. */
-  .ev:hover .edge::before,
-  .ev.selected .edge::before,
-  .run:hover .grip::before,
-  .run:focus-visible .grip::before {
-    opacity: 1;
+  .ev:hover .bar,
+  .ev.selected .bar,
+  .run:hover .bar,
+  .run:focus-visible .bar,
+  .grip.grabbed .bar {
+    height: 67%;
+    background: var(--fg);
+  }
+  /* A one-line card has no room beside its title: a thin bar on the very
+   * edge leaves the title readable. */
+  .ev.short .grip .bar,
+  .run.short .grip .bar {
+    height: min(2px, 67%);
+    transform: none;
+  }
+  .short .grip.start .bar {
+    top: 0;
+  }
+  .short .grip.end .bar {
+    top: auto;
+    bottom: 0;
   }
   .ev.selected,
   .ad.selected {
@@ -5633,6 +5676,8 @@
     max-width: 100%;
   }
   .run {
+    /* Keeps the handles' bars above its own surface. */
+    isolation: isolate;
     /* Explicit, as on .ev: the `button { all: unset }` reset leaves it
      * content-box, growing every entry by its padding and border into
      * the next one. */
