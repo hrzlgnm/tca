@@ -2682,7 +2682,10 @@ pub fn list_attendee_suggestions(
     Ok(store
         .attendee_suggestions(CalendarId::from_raw(calendar_id), now)?
         .into_iter()
-        .map(|(email, name)| PersonSuggestion { email, name })
+        .map(|person| PersonSuggestion {
+            email: person.address,
+            name: person.name,
+        })
         .collect())
 }
 

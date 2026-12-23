@@ -1830,7 +1830,7 @@
           {#if attendeeListed}
             <ul
               id={attendeeListId}
-              class="suggestions"
+              class="suggestions people"
               role="listbox"
               aria-label="Attendee suggestions"
             >
@@ -2150,7 +2150,7 @@
      * ADR 0014 wants 3:1. Static category tags keep the decorative --line2. */
     border-color: var(--muted);
   }
-  .suggestions .chip:hover,
+  .people .chip:hover,
   .suggestions .chip.active {
     border-color: var(--accent);
     background: color-mix(in srgb, var(--accent) 14%, transparent);

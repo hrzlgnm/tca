@@ -540,18 +540,17 @@ ALTER TABLE resources ADD COLUMN last_seen_raw BLOB;
     r#"
 -- The people a Calendar's Events name (#594), learned as each Event resource
 -- is stored, to suggest as attendees. Local only, and cumulative: removing an
--- Event forgets nobody, removing the Calendar forgets everybody. The starts
--- are the Events' coarse first starts in Unix seconds; name_start is that of
--- the Event the name came from. contacts_filled = 0 means the resources
--- stored before this table existed are still to be read.
+-- Event forgets nobody, removing the Calendar forgets everybody. One row per
+-- person and Event start (coarse, in Unix seconds), so that a read can leave
+-- out what Events still to come say; name is the one given at that start.
+-- contacts_filled = 0 means the resources stored before this table existed
+-- are still to be read.
 CREATE TABLE learned_contacts (
     calendar_id INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE,
     address     TEXT NOT NULL COLLATE NOCASE,
+    start       INTEGER NOT NULL,
     name        TEXT,
-    name_start  INTEGER,
-    first_start INTEGER NOT NULL,
-    last_start  INTEGER NOT NULL,
-    PRIMARY KEY (calendar_id, address)
+    PRIMARY KEY (calendar_id, address, start)
 ) STRICT, WITHOUT ROWID;
 ALTER TABLE calendars ADD COLUMN contacts_filled INTEGER NOT NULL DEFAULT 0;
 "#,
@@ -1429,26 +1428,36 @@ impl Store {
         Ok(found)
     }
 
-    /// The people `calendar`'s Events started before `now` name, as `(address,
-    /// name)`, the most recently met first and never the user. Empty for an
-    /// unknown Calendar.
+    /// The people `calendar`'s Events started before `now` name, the most
+    /// recently met first and never the user. Empty for an unknown Calendar.
     pub fn attendee_suggestions(
         &self,
         calendar: CalendarId,
         now: Timestamp,
-    ) -> Result<Vec<(String, Option<String>)>, StoreError> {
+    ) -> Result<Vec<LearnedContact>, StoreError> {
         self.fill_contacts(calendar)?;
         let me = self.user_addresses(calendar)?;
         let mut stmt = self.conn.prepare(
-            "SELECT address, name FROM learned_contacts
-              WHERE calendar_id = ?1 AND first_start < ?2
-              ORDER BY last_start DESC, ifnull(name, address) COLLATE NOCASE, address",
+            "SELECT address, latest_name FROM (
+                 SELECT address, max(start) AS last_start,
+                        (SELECT name FROM learned_contacts AS named
+                          WHERE named.calendar_id = met.calendar_id
+                            AND named.address = met.address
+                            AND named.start < ?2 AND named.name IS NOT NULL
+                          ORDER BY named.start DESC LIMIT 1) AS latest_name
+                   FROM learned_contacts AS met
+                  WHERE calendar_id = ?1 AND start < ?2
+                  GROUP BY address)
+              ORDER BY last_start DESC, ifnull(latest_name, address) COLLATE NOCASE, address",
         )?;
         let rows = stmt.query_map(params![calendar.0, now.as_second()], |row| {
-            Ok((row.get::<_, String>(0)?, row.get(1)?))
+            Ok(LearnedContact {
+                address: row.get(0)?,
+                name: row.get(1)?,
+            })
         })?;
         let mut found = rows.collect::<Result<Vec<_>, _>>()?;
-        found.retain(|(address, _)| {
+        found.retain(|LearnedContact { address, .. }| {
             !me.iter()
                 .any(|mine| bare_address(mine.trim()).eq_ignore_ascii_case(address))
         });
@@ -4154,6 +4163,12 @@ pub type Cancellation<'a> = (&'a [String], &'a [(String, i64, serde_json::Value)
 /// The owned form, while a queue is still computing it.
 pub type OwnedCancellation = (Vec<String>, Vec<(String, i64, serde_json::Value)>);
 
+/// Someone an Event names, as attendee suggestions know them.
+pub struct LearnedContact {
+    pub address: String,
+    pub name: Option<String>,
+}
+
 /// Learns the people an Event resource names as its Calendar's contacts;
 /// called wherever a resource is stored, in the same transaction. One no
 /// parser reads, or without a readable start, teaches nothing.
@@ -4166,7 +4181,7 @@ fn learn_contacts(conn: &Connection, calendar: CalendarId, raw: &[u8]) -> Result
     };
     // One Event may name a person twice (an Override, the organizer as an
     // attendee): the first name it gives counts.
-    let mut found: Vec<(String, Option<String>)> = vec![];
+    let mut found: Vec<LearnedContact> = vec![];
     for person in event.all_people() {
         let address = person.email().trim().to_owned();
         if !is_email_address(&address) {
@@ -4180,26 +4195,24 @@ fn learn_contacts(conn: &Connection, calendar: CalendarId, raw: &[u8]) -> Result
             .map(str::to_owned);
         match found
             .iter_mut()
-            .find(|(seen, _)| seen.eq_ignore_ascii_case(&address))
+            .find(|seen| seen.address.eq_ignore_ascii_case(&address))
         {
-            Some((_, known)) => *known = known.take().or(name),
-            None => found.push((address, name)),
+            Some(seen) => seen.name = seen.name.take().or(name),
+            None => found.push(LearnedContact { address, name }),
         }
     }
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO learned_contacts
-             (calendar_id, address, name, name_start, first_start, last_start)
-         VALUES (?1, ?2, ?3, CASE WHEN ?3 IS NOT NULL THEN ?4 END, ?4, ?4)
-         ON CONFLICT (calendar_id, address) DO UPDATE
-         SET name = CASE WHEN excluded.name_start >= ifnull(name_start, excluded.name_start)
-                         THEN excluded.name ELSE name END,
-             name_start = CASE WHEN excluded.name_start >= ifnull(name_start, excluded.name_start)
-                               THEN excluded.name_start ELSE name_start END,
-             first_start = min(first_start, excluded.first_start),
-             last_start = max(last_start, excluded.last_start)",
+        // Every row of a person keeps the first spelling of the address.
+        "INSERT INTO learned_contacts (calendar_id, address, start, name)
+         VALUES (?1,
+                 ifnull((SELECT address FROM learned_contacts
+                          WHERE calendar_id = ?1 AND address = ?2 LIMIT 1), ?2),
+                 ?3, ?4)
+         ON CONFLICT (calendar_id, address, start) DO UPDATE
+         SET name = ifnull(excluded.name, name)",
     )?;
-    for (address, name) in found {
-        stmt.execute(params![calendar.0, address, name, start])?;
+    for LearnedContact { address, name } in found {
+        stmt.execute(params![calendar.0, address, start, name])?;
     }
     Ok(())
 }
@@ -5227,7 +5240,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         let now = "2026-12-14T12:00:00Z".parse().unwrap();
         let people = |store: &Store| -> Vec<String> {
             let found = store.attendee_suggestions(cal, now).unwrap();
-            found.into_iter().map(|(address, _)| address).collect()
+            found.into_iter().map(|person| person.address).collect()
         };
         assert_eq!(people(&store), ["ann@example.org"]);
         // Behind the store's back, so only another fill could find it.
@@ -5240,6 +5253,37 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             .unwrap();
         store.conn.execute("DELETE FROM resources", []).unwrap();
         assert_eq!(people(&store), ["ann@example.org", "cat@example.org"]);
+    }
+
+    #[test]
+    fn removing_a_calendar_removes_only_its_contacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let mut cals = vec![];
+        for who in ["ann", "bob"] {
+            let account = add_account_at(&store, &format!("{who}-owner@example.org"));
+            let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:{who}\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART:20260301T100000Z\r\nATTENDEE:mailto:{who}@example.org\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            store
+                .record_server_copy(cal, "/cal/a.ics", None, raw.as_bytes())
+                .unwrap();
+            cals.push((account, cal));
+        }
+        store.remove_account(cals[0].0).unwrap();
+        let left: Vec<(i64, String)> = store
+            .conn
+            .prepare("SELECT calendar_id, address FROM learned_contacts")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(left, [(cals[1].1.0, "bob@example.org".to_owned())]);
     }
 
     #[test]

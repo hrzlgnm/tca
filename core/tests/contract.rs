@@ -8331,3 +8331,46 @@ fn a_locally_created_event_teaches_its_attendees() {
         json!([{ "email": "ann@example.org", "name": null }])
     );
 }
+
+#[test]
+fn a_planned_event_neither_renames_nor_reorders_people_already_met() {
+    let f = fixture();
+    let cal = empty_calendar(&f, "people");
+    for (uid, start, attendee) in [
+        (
+            "met-ann",
+            "20260110T100000Z",
+            "ATTENDEE;CN=Ann Lee:mailto:ann@example.org",
+        ),
+        (
+            "met-bob",
+            "20261201T100000Z",
+            "ATTENDEE;CN=Bob:mailto:bob@example.org",
+        ),
+        (
+            "plan",
+            "20270301T100000Z",
+            "ATTENDEE;CN=A.:mailto:ann@example.org",
+        ),
+    ] {
+        store_people(&f, cal, uid, &[&format!("DTSTART:{start}"), attendee]);
+    }
+    assert_eq!(
+        suggested(&f, cal),
+        json!([
+            { "email": "bob@example.org", "name": "Bob" },
+            { "email": "ann@example.org", "name": "Ann Lee" },
+        ])
+    );
+    // Once the planned Event has started, it counts like any other.
+    assert_eq!(
+        json_of(
+            contract::list_attendee_suggestions(&f.store, cal.raw(), "2027-04-01T00:00:00Z")
+                .unwrap()
+        ),
+        json!([
+            { "email": "ann@example.org", "name": "A." },
+            { "email": "bob@example.org", "name": "Bob" },
+        ])
+    );
+}
