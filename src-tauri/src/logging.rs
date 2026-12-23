@@ -15,6 +15,7 @@ use std::{
     thread,
 };
 
+use tauri::Manager;
 use tca_core::logging::{Filter, Level, Record, Sink};
 
 use crate::identity;
@@ -61,7 +62,13 @@ pub fn log_dir(app: &tauri::App) -> PathBuf {
     app.path()
         .app_log_dir()
         .map(|dir| with_effective_identifier(&dir))
-        .unwrap_or_else(|_| PathBuf::from(LOG_FILE))
+        // Still isolated by build when the platform has no log directory:
+        // a dev and a release build never share a file.
+        .unwrap_or_else(|_| {
+            std::env::temp_dir()
+                .join(identity::effective_identifier())
+                .join("logs")
+        })
 }
 
 /// Replaces the configured (release) identifier in a platform path with the
@@ -135,12 +142,19 @@ impl RotatingFile {
     }
 
     fn write_line(&mut self, line: &str) {
+        if self.max_bytes == 0 {
+            return;
+        }
+        // One record never exceeds a file on its own: the cap holds even
+        // for a pathological line.
+        let line = fit(line, self.max_bytes.saturating_sub(1) as usize);
         let bytes = line.len() as u64 + 1;
         if self.file.is_none() {
             self.open();
         }
-        if self.written + bytes > self.max_bytes && self.written > 0 {
-            self.rotate();
+        // A failed rotation drops the record instead of growing the full file.
+        if self.written + bytes > self.max_bytes && self.written > 0 && !self.rotate() {
+            return;
         }
         if let Some(file) = self.file.as_mut() {
             // A failed write drops the line and reopens on the next one.
@@ -172,21 +186,39 @@ impl RotatingFile {
         }
     }
 
-    fn rotate(&mut self) {
+    /// Moves the current file aside; false when it could not, so the
+    /// caller drops the record rather than writing past the cap.
+    fn rotate(&mut self) -> bool {
         self.file = None;
         let old = |n: usize| shifted(&self.path, n);
         let _ = fs::remove_file(old(self.keep));
         for n in (1..self.keep).rev() {
             let _ = fs::rename(old(n), old(n + 1));
         }
-        if self.keep > 0 {
-            let _ = fs::rename(&self.path, old(1));
+        let moved = if self.keep > 0 {
+            fs::rename(&self.path, old(1)).is_ok()
         } else {
-            let _ = fs::remove_file(&self.path);
+            fs::remove_file(&self.path).is_ok()
+        };
+        if !moved {
+            return false;
         }
         self.written = 0;
         self.open();
+        true
     }
+}
+
+/// Cuts `text` to at most `max` bytes, on a character boundary.
+fn fit(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 fn shifted(path: &Path, n: usize) -> PathBuf {
@@ -246,13 +278,23 @@ mod tests {
     }
 
     #[test]
-    fn a_line_longer_than_the_cap_still_gets_written_whole() {
+    fn a_line_longer_than_the_cap_is_cut_to_fit() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join(LOG_FILE);
         let mut file = RotatingFile::new(base.clone(), 10, 1);
         file.write_line("a line far longer than the cap");
         let written = fs::read_to_string(&base).unwrap();
-        assert!(written.contains("far longer"), "{written}");
+        assert_eq!(written, "a line fa\n", "never past the cap");
+    }
+
+    #[test]
+    fn a_multibyte_line_is_cut_on_a_character_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join(LOG_FILE);
+        let mut file = RotatingFile::new(base.clone(), 8, 1);
+        file.write_line("äöüßé");
+        let written = fs::read_to_string(&base).unwrap();
+        assert_eq!(written, "äöü\n");
     }
 
     #[test]
