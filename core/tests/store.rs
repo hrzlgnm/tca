@@ -252,6 +252,170 @@ fn colour_assignment_reuses_a_freed_colour_and_cycles_when_the_palette_is_exhaus
     assert_eq!(colors()[7], "#6e56cf");
 }
 
+/// The names of the files in `dir`, sorted.
+fn files_in(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_fresh_store_is_created_at_version_1_without_a_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tca.db");
+    drop(Store::open(&path).unwrap());
+    assert_eq!(files_in(dir.path()), ["tca.db"]);
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+    // Each table's columns, with their defaults.
+    let expected = [
+        (
+            "absences",
+            "id date_since date_until type status half_day count_hours sick_note note \
+             public_note count_days",
+        ),
+        (
+            "accounts",
+            "id base_url username email_address needs_login=0 user_addresses='[]' \
+             scheduling_available=0 schedule_status_written scheduling_probed=0 outbox_url",
+        ),
+        (
+            "calendar_sync",
+            "calendar_id sync_token ctag last_reconcile feed_etag feed_last_modified \
+             last_refresh last_error",
+        ),
+        (
+            "calendars",
+            "id account_id subscription_url subscription_kind href display_name gone=0 \
+             read_only=0 color='' hidden=0 disabled=0 display_name_override \
+             default_reminder calendar_reminder_timed calendar_reminder_all_day \
+             source_reminders_silenced=0 contacts_filled=0",
+        ),
+        ("category_colors", "name color"),
+        ("default_calendar", "singleton calendar_id"),
+        (
+            "last_used_choice",
+            "singleton customer_id customer project_id project subproject_id subproject \
+             service_id service billable user_id",
+        ),
+        ("learned_contacts", "calendar_id address at name"),
+        ("nonbusiness_days", "id evaluated_date name half_day"),
+        (
+            "pending_changes",
+            "seq calendar_id href recurrence_id kind intent state='pending' conflict_reason \
+             attempts=0 next_attempt_at notice_dismissed=0 revision=0 \
+             push_claimed_at_ms",
+        ),
+        (
+            "reminder_actions",
+            "calendar_id uid recurrence_id='' trigger_at action snooze_until fired_at",
+        ),
+        (
+            "reminder_firings",
+            "calendar_id href uid recurrence_id trigger_at start_at end_at title location \
+             cancelled trigger_wall=0 span_wall=0",
+        ),
+        ("reminder_projection_state", "singleton built_at"),
+        ("reminder_sound", "singleton enabled"),
+        (
+            "resources",
+            "calendar_id href uid etag raw deleted_at origin='server' version=0 \
+             span_known=0 span_first span_last reminder_known=0 reminder_has_alarms=0 \
+             reminder_pending last_seen_raw",
+        ),
+        (
+            "target_hours",
+            "id user_id date_since date_until monthly_target monday tuesday wednesday \
+             thursday friday saturday sunday",
+        ),
+        (
+            "time_customer_booking_preferences",
+            "user_id customer_id customer project_default_set=0 project_id project \
+             service_id service hidden_from_picker=0",
+        ),
+        (
+            "time_customer_colors",
+            "customer_id customer clockodo_color override_color",
+        ),
+        (
+            "time_entries",
+            "id since until customer project service text billable customer_id project_id \
+             subproject_id service_id",
+        ),
+        (
+            "time_tracker",
+            "id email user_id user_name needs_login=0 edit_lock edit_lock_dyn",
+        ),
+        (
+            "tracking_mappings",
+            "user_id category customer_id customer project_id project subproject_id \
+             subproject service_id service billable",
+        ),
+    ];
+    let mut tables = conn
+        .prepare(
+            "SELECT name FROM sqlite_schema
+              WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .unwrap();
+    let tables: Vec<String> = tables
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(tables, expected.map(|(table, _)| table));
+    for (table, columns) in expected {
+        let mut info = conn
+            .prepare("SELECT name, dflt_value FROM pragma_table_info(?1)")
+            .unwrap();
+        let found: Vec<String> = info
+            .query_map([table], |row| {
+                let name: String = row.get(0)?;
+                let default: Option<String> = row.get(1)?;
+                Ok(default.map_or(name.clone(), |default| format!("{name}={default}")))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(found.join(" "), columns, "{table}");
+    }
+}
+
+#[test]
+fn a_store_from_a_development_build_is_refused_and_left_alone() {
+    // Development builds counted up to 44 before the first release restarted
+    // the numbering; 12 is one from along the way.
+    for version in [12, 44] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TABLE accounts (id INTEGER PRIMARY KEY, label TEXT NOT NULL);
+                 INSERT INTO accounts (label) VALUES ('me@example.org');
+                 PRAGMA user_version = {version};"
+            ))
+            .unwrap();
+        let before = fs::read(&path).unwrap();
+        let err = Store::open(&path)
+            .err()
+            .expect("a development store must be refused");
+        assert!(
+            matches!(err, OpenError::NewerSchema { found, supported: 1 } if found == version),
+            "{err}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(files_in(dir.path()), ["tca.db"]);
+    }
+}
+
 #[test]
 fn a_store_from_a_newer_tca_is_refused_and_left_alone() {
     let dir = tempfile::tempdir().unwrap();
