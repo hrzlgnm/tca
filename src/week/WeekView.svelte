@@ -1722,10 +1722,11 @@
       void focusEntry(target.entry.id, anchor, closing)
   }
 
-  /** The deletion landed: settle it for good (#221). */
-  function deleted(entryId: number) {
+  /** The deletion landed: settle it for good (#221). Only the editor that
+   * asked closes: one opened meanwhile stays (#588). */
+  function deleted(entryId: number, opening?: number) {
     entryWrites.deleted(entryId)
-    tracking = null
+    if (tracking?.opening === opening) tracking = null
     choiceCache.invalidate()
     say('Deleted the Time entry')
     // The reload below is newer than any pull begun before this answer.
@@ -4659,7 +4660,7 @@
 
   {#if tracking}
     {#key tracking.occurrence ? key(tracking.occurrence) : tracking.target.kind !== 'entry' ? `${tracking.target.span.start}/${tracking.target.span.end}` : `entry:${tracking.opening}`}
-      <!-- Fixed for this dialog's life, so not a $derived: a late save must
+      <!-- Fixed for this dialog's life, so not a $derived: a late answer must
            name the opening that asked, not the one open by then (#517). -->
       <!-- svelte-ignore state_referenced_locally -->
       {const opening = tracking.opening}
@@ -4675,7 +4676,7 @@
         onbooked={booked}
         onedited={(result) => edited(result, opening)}
         ondeleting={entryWrites.deleting}
-        ondeleted={deleted}
+        ondeleted={(entryId) => deleted(entryId, opening)}
         onfailed={pendingFailed}
         onclose={closeTracking}
       />
