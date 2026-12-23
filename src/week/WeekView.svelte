@@ -3399,7 +3399,7 @@
           },
         ]
       : []),
-    ...(tracker && !tracker.needsLogin && view !== 'calendar'
+    ...(absenceBookable
       ? [
           {
             label: 'Book an Absence in Clockodo',
@@ -4128,7 +4128,8 @@
         title="Book an Absence (a)"
         onclick={(event) => bookAbsenceNow(event.currentTarget)}
       >
-        <span aria-hidden="true"><Icon path={mdiAirplaneTakeoff} /></span> Absence
+        <span aria-hidden="true"><Icon path={mdiAirplaneTakeoff} /></span>
+        <span class="word">Absence</span>
       </button>
     {/if}
     <button class="cmd" bind:this={commandsButton} onclick={openPalette}>
@@ -5009,6 +5010,16 @@
   .book-absence:hover {
     color: var(--fg);
     background: var(--surface);
+  }
+  /* A narrow window: the Absence button makes room for itself, so Commands
+   * stays as reachable as without it (#615). */
+  @media (max-width: 1100px) {
+    header {
+      gap: 10px;
+    }
+    .book-absence .word {
+      display: none;
+    }
   }
   kbd {
     font:

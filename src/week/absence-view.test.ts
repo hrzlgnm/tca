@@ -155,6 +155,9 @@ async function pickType(label: string) {
   await fireEvent.click(await screen.findByRole('button', { name: label }))
 }
 
+/** The track dialog's own button, not the week header's "Book an Absence". */
+const BOOK = /^Book(?! an Absence)/
+
 /** The week header's one button to book an Absence (#615). */
 const absenceButton = () => screen.findByRole('button', { name: 'Book an Absence' })
 const queryAbsenceButton = () => screen.queryByRole('button', { name: 'Book an Absence' })
@@ -702,7 +705,7 @@ test('the booking dialog refuses moving its span onto a blocked day', async () =
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
   const day = screen.getByLabelText('Day')
   await fireEvent.input(day, { target: { value: '2026-12-15' } })
-  await fireEvent.click(screen.getByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(screen.getByRole('button', { name: BOOK }))
 
   expect(screen.getByRole('alert').textContent).toContain('Cannot book work on')
   expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
@@ -773,7 +776,7 @@ test('tracking an Event on a sick day is refused by the dialog, until its Day mo
   )
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
-  const book = screen.getByRole('button', { name: /^Book(?! an Absence)/ })
+  const book = screen.getByRole('button', { name: BOOK })
   expect(book).toHaveProperty('disabled', true)
   await fireEvent.keyDown(book.closest('.track')!, { key: 'Enter' })
   expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
@@ -957,6 +960,15 @@ test('the header button on a locked day announces the edit lock (#361, #615)', a
   expect(screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeNull()
   const toast = await screen.findByTestId('toast')
   expect(toast.textContent).toContain('Absences before 2026-12-18 are locked by the edit lock')
+})
+
+test('the first editable day still books an Absence (#361)', async () => {
+  // Today, Wednesday the 16th, is the lock's own date.
+  serve({ tracker: { ...ada, editLock: '2026-12-16' } })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await absenceButton())
+  await absenceForm()
+  expect(screen.getByLabelText(/Start date/)).toHaveProperty('value', '2026-12-16')
 })
 
 test('the shortcut on a locked day announces the edit lock instead of opening the form (#361)', async () => {

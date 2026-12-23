@@ -29,6 +29,9 @@ import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
 
+/** The track dialog's own button, not the week header's "Book an Absence". */
+const BOOK = /^Book(?! an Absence)/
+
 const calendars = [aCalendar({ id: 1, name: 'Work' })]
 const ada: TimeTrackerStatus = {
   email: 'ada@example.org',
@@ -314,7 +317,7 @@ test('an Event end picked at its start books a quarter hour, not a whole day (#2
   await fireEvent.keyDown(window, { key: 'c' })
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
-  await screen.findByRole('button', { name: /^Book(?! an Absence)/ })
+  await screen.findByRole('button', { name: BOOK })
 
   // An End at the Start would roll into a whole-day booking; it moves a
   // quarter hour past the Start instead.
@@ -325,7 +328,7 @@ test('an Event end picked at its start books a quarter hour, not a whole day (#2
     within(within(menu).getByRole('group', { name: 'Hours' })).getByRole('button', { name: '10' }),
   )
   expect(end.textContent).toContain('10:15')
-  await fireEvent.click(screen.getByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(screen.getByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -353,7 +356,7 @@ test('c on a selected Event books it through the stepper and reports what Clocko
   // the service step collapses (#127) and Meetings is preselected, shown.
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
-  const book = await screen.findByRole('button', { name: /^Book(?! an Absence)/ })
+  const book = await screen.findByRole('button', { name: BOOK })
   const description = screen.getByRole('textbox', { name: 'Description' })
   // No Event text leaks into the entry (ADR 0024).
   expect(description).toHaveProperty('value', '')
@@ -363,13 +366,13 @@ test('c on a selected Event books it through the stepper and reports what Clocko
   // Backspace back to the service step shows it selected, without bouncing
   // forward again; picking it re-advances to confirm.
   await fireEvent.keyDown(book.closest('.track') as HTMLElement, { key: 'Backspace' })
-  expect(screen.queryByRole('button', { name: /^Book(?! an Absence)/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: BOOK })).toBeNull()
   await fireEvent.click(
     within(within(screen.getByRole('dialog')).getByRole('list')).getByRole('button', {
       name: 'Meetings',
     }),
   )
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -441,20 +444,17 @@ test('selecting a Customer applies its saved Project and Service defaults before
   await fireEvent.keyDown(window, { key: 'c' })
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
 
-  expect(await screen.findByRole('button', { name: /^Book(?! an Absence)/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: BOOK })).toBeTruthy()
   expect(screen.getByText('Acme')).toBeTruthy()
   expect(screen.getByText('tca')).toBeTruthy()
   expect(screen.getByText('Development')).toBeTruthy()
-  await fireEvent.keyDown(
-    screen.getByRole('button', { name: /^Book(?! an Absence)/ }).closest('.track')!,
-    {
-      key: 'Backspace',
-    },
-  )
-  expect(screen.queryByRole('button', { name: /^Book(?! an Absence)/ })).toBeNull()
+  await fireEvent.keyDown(screen.getByRole('button', { name: BOOK }).closest('.track')!, {
+    key: 'Backspace',
+  })
+  expect(screen.queryByRole('button', { name: BOOK })).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: 'Meetings' }))
-  expect(await screen.findByRole('button', { name: /^Book(?! an Absence)/ })).toBeTruthy()
-  await fireEvent.click(screen.getByRole('button', { name: /^Book(?! an Absence)/ }))
+  expect(await screen.findByRole('button', { name: BOOK })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -505,7 +505,7 @@ test('a Customer hidden from the picker in an Event mapping is explained and not
   ).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Globex' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Acme' })).toBeNull()
-  expect(screen.queryByRole('button', { name: /^Book(?! an Absence)/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: BOOK })).toBeNull()
 })
 
 const hiddenAcme = {
@@ -579,7 +579,7 @@ test('a revealed hidden Customer books like any other (#254)', async () => {
   await fireEvent.click(await screen.findByRole('checkbox', { name: /show hidden/i }))
   await fireEvent.click(await screen.findByRole('button', { name: /Acme.*hidden/ }))
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -605,7 +605,7 @@ test('unchecking after picking a hidden Customer clears it and returns to the Cu
 
   expect(screen.getByRole('textbox', { name: 'Search customer' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: /Acme/ })).toBeNull()
-  expect(screen.queryByRole('button', { name: /^Book(?! an Absence)/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: BOOK })).toBeNull()
 })
 
 test('the reveal option is absent when nothing is hidden (#254)', async () => {
@@ -752,7 +752,7 @@ test('an older stale-mapping refresh does not restore an unchecked hidden Custom
     new Promise<void>((resolve) => (releaseRecovery = resolve)),
     new Promise<void>((resolve) => (releaseUncheck = resolve)),
   ]
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
   await waitFor(() => expect(pickerReads()).toBe(3))
 
   // Jump back to the Customer step and reveal off while recovery waits.
@@ -769,7 +769,7 @@ test('an older stale-mapping refresh does not restore an unchecked hidden Custom
   // The older full-list answer must not reseed the Customer just cleared.
   releaseRecovery()
   await new Promise((resolve) => setTimeout(resolve))
-  expect(screen.queryByRole('button', { name: /^Book(?! an Absence)/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: BOOK })).toBeNull()
   expect(screen.getByRole('textbox', { name: 'Search customer' })).toBeTruthy()
   // Nothing was quietly re-selected either: no hidden-Customer notice.
   expect(screen.queryByText(/remembered Customer Acme is hidden/)).toBeNull()
@@ -801,7 +801,7 @@ test('an unavailable Service default is explained even when a singleton can be s
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
 
-  expect(await screen.findByRole('button', { name: /^Book(?! an Absence)/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: BOOK })).toBeTruthy()
   expect(screen.getByText(/Saved Service Archived is unavailable/)).toBeTruthy()
   expect(screen.getByText('Meetings')).toBeTruthy()
 })
@@ -863,9 +863,9 @@ test('a seeded Customer does not apply its Service default after choosing a repl
 
   expect(await screen.findByRole('button', { name: 'Meetings' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Development' })).toBeTruthy()
-  expect(screen.queryByRole('button', { name: /^Book(?! an Absence)/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: BOOK })).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: 'Meetings' }))
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const args = calls.find(([cmd]) => cmd === 'book_tracking')?.[1] as {
@@ -958,7 +958,7 @@ test('Book sends a multiline Description with its lines kept and its edges trimm
   await fireEvent.input(description, {
     target: { value: '\n  First line\nSecond line  \n' },
   })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -973,7 +973,7 @@ test('a Description of only whitespace books as no text (#510)', async () => {
   await fireEvent.keyDown(window, { key: 'b' })
   const description = await screen.findByRole('textbox', { name: 'Description' })
   await fireEvent.input(description, { target: { value: ' \n\t ' } })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -1363,7 +1363,7 @@ test('a confirmed Time entry appears before the range reload finishes', async ()
 
   try {
     await fireEvent.keyDown(window, { key: 'b' })
-    await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+    await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
     await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
     expect(await screen.findByRole('button', { name: /Planning, Acme, Meetings/ })).toBeTruthy()
   } finally {
@@ -1390,7 +1390,7 @@ test('a booking in flight is drawn at once, marked, and replaced by Clockodo’s
   await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   try {
     await fireEvent.keyDown(window, { key: 'b' })
-    await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+    await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
     await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
 
     // Drawn before Clockodo answers, as the requested span, and marked as
@@ -1447,7 +1447,7 @@ test('a range that already lists the booking draws it once, not beside its proje
   await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   try {
     await fireEvent.keyDown(window, { key: 'b' })
-    await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+    await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
     await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
 
     const reads = calls.filter(([cmd]) => cmd === 'get_time_tracking_range').length
@@ -1503,7 +1503,7 @@ test('a pre-existing overlapping entry does not swallow the in-flight projection
 
   await screen.findByRole('button', { name: /Earlier work/ })
   await fireEvent.keyDown(window, { key: 'b' })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
 
   // A refresh whose range holds the earlier entry: it was there before the
@@ -1552,12 +1552,12 @@ test("another operation's landing is not this booking's confirmation (#241 revie
   await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   // Booking A, left in flight with its dialog closed.
   await fireEvent.keyDown(window, { key: 'b' })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
   await waitFor(() => expect(calls.filter(([cmd]) => cmd === 'book_tracking')).toHaveLength(1))
   await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
   // Booking B over the same span, in flight before A lands.
   await fireEvent.keyDown(window, { key: 'b' })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
   await waitFor(() => expect(calls.filter(([cmd]) => cmd === 'book_tracking')).toHaveLength(2))
   const inFlight = await screen.findAllByRole('button', { name: /^Acme, Meetings, 10:30/ })
   expect(inFlight).toHaveLength(2)
@@ -1590,7 +1590,7 @@ test('a failed booking stops claiming the Time entry and says why (#221)', async
 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   expect((await screen.findByRole('alert')).textContent).toContain('Clockodo refused the booking')
   expect(screen.queryByRole('button', { name: /Acme, Meetings/ })).toBeNull()
@@ -1612,7 +1612,7 @@ test('a booking moved outside the shown week to a sick day refuses with the Abse
   // Another week than the one shown: the dialog's own guard cannot know
   // its Absences, so the core's refusal is what the user sees.
   await fireEvent.input(screen.getByLabelText('Day'), { target: { value: '2026-12-21' } })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   expect((await screen.findByRole('alert')).textContent).toContain('Sick day')
   expect(screen.queryByRole('button', { name: /Acme, Meetings/ })).toBeNull()
@@ -1635,7 +1635,7 @@ test('an uncertain booking reconciles from Clockodo and is never retried (#221)'
 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   expect((await screen.findByRole('alert')).textContent).toContain('Clockodo did not answer')
   // The lane asks Clockodo again, and shows what it actually has.
@@ -1667,7 +1667,7 @@ test('a plain click in the empty lane opens a one-hour Time entry from the click
   }
   await fireEvent.pointerDown(grid, { ...at, button: 0, pointerId: 1 })
   await fireEvent.pointerUp(grid, { ...at, pointerId: 1 })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -1698,7 +1698,7 @@ test('dragging in the empty lane opens a Time entry spanning the drag (#126)', a
   expect(preview.textContent).toContain('12:00 – 14:00')
   await fireEvent.pointerUp(grid, { clientX: x, clientY: 14 * HOUR, pointerId: 1 })
   await waitFor(() => expect(screen.queryByTestId('lane-preview')).toBeNull())
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -1715,12 +1715,10 @@ test('Esc cancels a manual booking and books nothing (#126)', async () => {
 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
-  await screen.findByRole('button', { name: /^Book(?! an Absence)/ })
+  await screen.findByRole('button', { name: BOOK })
   await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
 
-  await waitFor(() =>
-    expect(screen.queryByRole('button', { name: /^Book(?! an Absence)/ })).toBeNull(),
-  )
+  await waitFor(() => expect(screen.queryByRole('button', { name: BOOK })).toBeNull())
   expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
 })
 
@@ -1746,7 +1744,7 @@ test('the overlap warning shows for a manual entry but never blocks it (#126)', 
   await fireEvent.pointerDown(grid, { ...at, button: 0, pointerId: 1 })
   await fireEvent.pointerUp(grid, { ...at, pointerId: 1 })
   expect(await screen.findByText(/Overlaps 1h of tracked time/)).toBeTruthy()
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
 })
@@ -1930,7 +1928,7 @@ test('an entry being deleted still counts as overlapping until Clockodo confirms
   releaseDelete()
   await screen.findByText('Deleted the Time entry')
   await fireEvent.keyDown(window, { key: 'c' })
-  expect(await screen.findByRole('button', { name: /^Book(?! an Absence)/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: BOOK })).toBeTruthy()
   expect(screen.queryByText(/^Overlaps/)).toBeNull()
 })
 
@@ -2133,7 +2131,7 @@ test('Ctrl+Shift+drop lets you edit a copied Time entry description before booki
   expect(description).toHaveProperty('value', 'Mockups')
   expect(document.activeElement).toBe(description)
   await fireEvent.input(description, { target: { value: 'Reviewed mockups' } })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -2303,7 +2301,7 @@ test('booking picks times from the quarter-hour menus (#207)', async () => {
       name: '45',
     }),
   )
-  await fireEvent.click(screen.getByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(screen.getByRole('button', { name: BOOK }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
   expect(args.booking).toMatchObject({
@@ -2394,7 +2392,7 @@ test('a manual booking’s end picked before its start moves past it (#207)', as
     }),
   )
   expect(end.textContent).toContain('10:45')
-  await fireEvent.click(screen.getByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(screen.getByRole('button', { name: BOOK }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
   expect(args.booking).toMatchObject({
@@ -2416,12 +2414,9 @@ test('a cleared Day field disables booking instead of breaking the dialog', asyn
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
   // The only service is preselected (#127): already at confirm.
-  await screen.findByRole('button', { name: /^Book(?! an Absence)/ })
+  await screen.findByRole('button', { name: BOOK })
   await fireEvent.input(await screen.findByLabelText('Day'), { target: { value: '' } })
-  expect(screen.getByRole('button', { name: /^Book(?! an Absence)/ })).toHaveProperty(
-    'disabled',
-    true,
-  )
+  expect(screen.getByRole('button', { name: BOOK })).toHaveProperty('disabled', true)
 })
 
 test('a cleared Day still moves an edited entry whole onto the next pick (#207)', async () => {
@@ -2542,12 +2537,9 @@ test('a cleared End date disables booking instead of booking garbage (#207)', as
   await fireEvent.keyDown(window, { key: 'c' })
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
-  await screen.findByRole('button', { name: /^Book(?! an Absence)/ })
+  await screen.findByRole('button', { name: BOOK })
   await fireEvent.input(screen.getByLabelText('End date'), { target: { value: '' } })
-  expect(screen.getByRole('button', { name: /^Book(?! an Absence)/ })).toHaveProperty(
-    'disabled',
-    true,
-  )
+  expect(screen.getByRole('button', { name: BOOK })).toHaveProperty('disabled', true)
   expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
 })
 
@@ -2563,7 +2555,7 @@ test('editing a 23:30 manual span times stays on the same day (#126 review)', as
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
   await setTime('Start', '09:00')
   await setTime('End', '10:00')
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -2594,7 +2586,7 @@ test('b uses the selected All-day Event\u2019s date (#126 review)', async () => 
   await fireEvent.click(bar)
   await fireEvent.keyDown(await screen.findByLabelText('Title'), { key: 'Escape' })
   await fireEvent.keyDown(window, { key: 'b' })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -2608,7 +2600,7 @@ test('b in the repeated hour preserves the current instant (#126 review)', async
 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -2632,7 +2624,7 @@ test('dragging in the lane to midnight books to the day boundary (#126 review)',
   await fireEvent.pointerDown(grid, { clientX: x, clientY: 23 * HOUR, button: 0, pointerId: 1 })
   await fireEvent.pointerMove(grid, { clientX: x, clientY: 24 * HOUR, pointerId: 1 })
   await fireEvent.pointerUp(grid, { clientX: x, clientY: 24 * HOUR, pointerId: 1 })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -2649,7 +2641,7 @@ test('an unchanged 23:30–00:30 manual seed does not book (#126 review)', async
 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
-  const book = await screen.findByRole('button', { name: /^Book(?! an Absence)/ })
+  const book = await screen.findByRole('button', { name: BOOK })
   expect((book as HTMLButtonElement).disabled).toBe(true)
   expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
 })
@@ -2667,7 +2659,7 @@ test('b with a today Event selected preserves the repeated-hour instant (#126 re
   await screen.findByRole('article', { name: /Standup/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'b' })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -2695,7 +2687,7 @@ test('a multi-day Event keeps its seeded end day when booked (#126 review)', asy
   await screen.findAllByRole('article', { name: /Retreat/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -2821,9 +2813,9 @@ test('with several services available the picker still lists them all (#127)', a
   // No preselection and no collapse: both services are offered to pick from.
   expect(await screen.findByRole('button', { name: 'Meetings' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Support' })).toBeTruthy()
-  expect(screen.queryByRole('button', { name: /^Book(?! an Absence)/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: BOOK })).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: 'Support' }))
-  await screen.findByRole('button', { name: /^Book(?! an Absence)/ })
+  await screen.findByRole('button', { name: BOOK })
 })
 
 test('a deselected remembered service is replaced by the singleton, keeping the remembered billable', async () => {
@@ -2853,7 +2845,7 @@ test('a deselected remembered service is replaced by the singleton, keeping the 
   // remembered choice was not billable — that survives the replacement.
   expect(await screen.findByText('Only available service')).toBeTruthy()
   expect(screen.getByText('Meetings')).toBeTruthy()
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const args = calls.find(([cmd]) => cmd === 'book_tracking')?.[1] as {
@@ -2885,10 +2877,7 @@ test('a fully tracked Event looks like any other and still books, with the overl
   await fireEvent.keyDown(window, { key: 'c' })
   const dialog = await screen.findByRole('dialog', { name: 'Track in Clockodo' })
   expect(await within(dialog).findByText(/^Overlaps 1h of tracked time/)).toBeTruthy()
-  expect(within(dialog).getByRole('button', { name: /^Book(?! an Absence)/ })).toHaveProperty(
-    'disabled',
-    false,
-  )
+  expect(within(dialog).getByRole('button', { name: BOOK })).toHaveProperty('disabled', false)
 })
 
 const planned = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
@@ -3000,7 +2989,7 @@ test('a refused remembered booking can be moved off the locked day in place', as
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
   const dialog = await screen.findByRole('dialog', { name: 'Track in Clockodo' })
-  const book = await within(dialog).findByRole('button', { name: /^Book(?! an Absence)/ })
+  const book = await within(dialog).findByRole('button', { name: BOOK })
   expect(book).toHaveProperty('disabled', true)
   const day = within(dialog).getByLabelText('Day')
   day.focus()
@@ -3070,7 +3059,7 @@ test('booking from an Event sends its span, its Leading Category and an empty te
   await screen.findByRole('article', { name: /Planning/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const sent = (name: string) => calls.find(([cmd]) => cmd === name)![1]
@@ -3193,14 +3182,11 @@ test('an unconfirmed booking keeps the confirm line and can’t be booked again 
   await screen.findByRole('article', { name: /Planning/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   expect((await screen.findByRole('alert')).textContent).toContain('Clockodo did not answer')
   expect(screen.getByText(/Mapping from Category Work/)).toBeTruthy()
-  expect(screen.getByRole('button', { name: /^Book(?! an Absence)/ })).toHaveProperty(
-    'disabled',
-    true,
-  )
+  expect(screen.getByRole('button', { name: BOOK })).toHaveProperty('disabled', true)
 })
 
 test('c in the popover tracks from the read-only details, and is only a letter in the edit form', async () => {
@@ -3280,10 +3266,7 @@ test('a manual Time entry is editable before the picker answers (#243)', async (
 
   release()
   await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Acme'))
-  expect(screen.getByRole('button', { name: /^Book(?! an Absence)/ })).toHaveProperty(
-    'disabled',
-    false,
-  )
+  expect(screen.getByRole('button', { name: BOOK })).toHaveProperty('disabled', false)
 })
 
 test('editing a Time entry shows its fields and choice before Clockodo answers (#243)', async () => {
@@ -3338,7 +3321,7 @@ test('copying a Time entry shows its fields and choice before Clockodo answers (
   const description = await screen.findByRole('textbox', { name: 'Description' })
   expect(description).toHaveProperty('value', 'Mockups')
   release()
-  expect(await screen.findByRole('button', { name: /^Book(?! an Absence)/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: BOOK })).toBeTruthy()
 })
 
 test('a second open reuses the picker and preference answers (#243)', async () => {
@@ -3347,12 +3330,12 @@ test('a second open reuses the picker and preference answers (#243)', async () =
 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
-  await screen.findByRole('button', { name: /^Book(?! an Absence)/ })
+  await screen.findByRole('button', { name: BOOK })
   await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
   await fireEvent.keyDown(window, { key: 'b' })
-  await screen.findByRole('button', { name: /^Book(?! an Absence)/ })
+  await screen.findByRole('button', { name: BOOK })
   // The cached answer is shown at once, not just reused silently.
   expect(screen.getByRole('dialog').textContent).toContain('Acme')
 
@@ -3366,12 +3349,12 @@ test('a successful booking drops the cached choices (#243)', async () => {
 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
   await fireEvent.keyDown(window, { key: 'b' })
-  await screen.findByRole('button', { name: /^Book(?! an Absence)/ })
+  await screen.findByRole('button', { name: BOOK })
   expect(calls.filter(([cmd]) => cmd.includes('pickers'))).toHaveLength(2)
   expect(calls.filter(([cmd]) => cmd === 'get_customer_booking_preferences')).toHaveLength(2)
 })
@@ -3382,13 +3365,13 @@ test('clockodoChanged drops the cached choices (#243)', async () => {
 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
-  await screen.findByRole('button', { name: /^Book(?! an Absence)/ })
+  await screen.findByRole('button', { name: BOOK })
   await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
   await core!.emit('clockodoChanged', null)
   await fireEvent.keyDown(window, { key: 'b' })
-  await screen.findByRole('button', { name: /^Book(?! an Absence)/ })
+  await screen.findByRole('button', { name: BOOK })
   expect(calls.filter(([cmd]) => cmd.includes('pickers'))).toHaveLength(2)
 })
 
@@ -3432,7 +3415,7 @@ test('a stale mapping re-reads the lists and falls back to the Service step (#24
 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
-  await screen.findByRole('button', { name: /^Book(?! an Absence)/ })
+  await screen.findByRole('button', { name: BOOK })
   // The fresh lists no longer offer the remembered Service, nor a
   // singleton to replace it: the stepper goes back to the Service step.
   served.pickers = {
@@ -3444,7 +3427,7 @@ test('a stale mapping re-reads the lists and falls back to the Service step (#24
       { id: 7, name: 'Support' },
     ],
   }
-  await fireEvent.click(screen.getByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(screen.getByRole('button', { name: BOOK }))
 
   expect((await screen.findByRole('alert')).textContent).toContain('no longer offers')
   expect(await screen.findByRole('textbox', { name: 'Search service' })).toBeTruthy()
@@ -3494,7 +3477,7 @@ test('a late picker answer does not undo an Alt-B billable change (#243)', async
   // lastUsed is billable; the user turns it off before the lists arrive.
   await fireEvent.keyDown(document.querySelector('.track')!, { key: 'b', altKey: true })
   release()
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const args = calls.find(([cmd]) => cmd === 'book_tracking')?.[1] as {
@@ -3552,7 +3535,7 @@ test('a late singleton preselection does not undo an Alt-B billable change (#243
   release()
   // The remembered service vanished; the one remaining service is preselected.
   await screen.findByText('Only available service')
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book(?! an Absence)/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const args = calls.find(([cmd]) => cmd === 'book_tracking')?.[1] as {
@@ -3652,7 +3635,7 @@ test('saved Customer defaults apply when preferences arrive after the pick (#243
   release()
 
   expect(await screen.findByText('Development')).toBeTruthy()
-  expect(await screen.findByRole('button', { name: /^Book(?! an Absence)/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: BOOK })).toBeTruthy()
 })
 
 test('a lane drop drops the cached choices (#243)', async () => {
