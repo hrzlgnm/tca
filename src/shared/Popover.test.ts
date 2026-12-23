@@ -8,7 +8,9 @@ import Popover from './Popover.svelte'
 
 afterEach(() => cleanup())
 
-test('a scroll inside the popover does not move it, a scroll of the grid does', async () => {
+const children = createRawSnippet(() => ({ render: () => '<input aria-label="Field" />' }))
+
+function mockAnchor() {
   const anchor = document.createElement('button')
   document.body.append(anchor)
   const box = vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue({
@@ -22,7 +24,45 @@ test('a scroll inside the popover does not move it, a scroll of the grid does', 
     y: 100,
     toJSON: () => ({}),
   })
-  const children = createRawSnippet(() => ({ render: () => '<input aria-label="Field" />' }))
+  return { anchor, box }
+}
+
+test('a half-window width wears half the window and follows a resize', async () => {
+  const { anchor } = mockAnchor()
+  const { container } = render(Popover, {
+    props: { anchor, label: 'Test', width: '50%', onclose: () => {}, children },
+  })
+  const popover = container.querySelector('[role="dialog"]') as HTMLElement
+  expect(popover.style.width).toBe('512px')
+
+  const innerWidth = vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(800)
+  window.dispatchEvent(new Event('resize'))
+  await tick()
+  expect(popover.style.width).toBe('400px')
+  innerWidth.mockRestore()
+})
+
+test('a pixel width wears exactly that, and an over-wide share is capped by the window', () => {
+  const { anchor } = mockAnchor()
+
+  const pixel = render(Popover, {
+    props: { anchor, label: 'Test', width: 320, onclose: () => {}, children },
+  })
+  expect((pixel.container.querySelector('[role="dialog"]') as HTMLElement).style.width).toBe(
+    '320px',
+  )
+  cleanup()
+
+  const share = render(Popover, {
+    props: { anchor, label: 'Test', width: '150%', onclose: () => {}, children },
+  })
+  expect((share.container.querySelector('[role="dialog"]') as HTMLElement).style.width).toBe(
+    '1000px',
+  )
+})
+
+test('a scroll inside the popover does not move it, a scroll of the grid does', async () => {
+  const { anchor, box } = mockAnchor()
   const { container } = render(Popover, {
     props: { anchor, label: 'Test', onclose: () => {}, children },
   })
