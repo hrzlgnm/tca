@@ -1718,7 +1718,7 @@
                     {#if schedules}
                       <button
                         type="button"
-                        class="pill"
+                        class={['pill', { chosen: attendee.role === 'optional' }]}
                         aria-pressed={attendee.role === 'optional'}
                         aria-label="{attendee.address}: {attendee.role}"
                         onclick={() => toggleAttendeeRole(attendee.address)}

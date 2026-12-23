@@ -4725,9 +4725,11 @@ test('an added attendee is required until marked optional', async () => {
   await fireEvent.keyDown(input, { key: 'Enter' })
   const required = within(popover).getByRole('button', { name: 'cy@example.com: required' })
   expect(required.getAttribute('aria-pressed')).toBe('false')
+  expect(required.classList.contains('chosen')).toBe(false)
   await fireEvent.click(required)
   const optional = within(popover).getByRole('button', { name: 'cy@example.com: optional' })
   expect(optional.getAttribute('aria-pressed')).toBe('true')
+  expect(optional.classList.contains('chosen')).toBe(true)
   await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
   await waitFor(() => expect(sent).toHaveLength(1))
   expect(sent[0][1].fields).toMatchObject({
