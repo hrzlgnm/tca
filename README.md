@@ -7,6 +7,10 @@ A beautiful, local-first desktop calendar for CalDAV, built with Tauri 2 and Sve
 
 ## Clockodo
 
+> **If you use the Clockodo Clock, tca is not for you.**
+>
+> Booking a Time entry in tca can stop your running clock in Clockodo. tca can't start it again, and deleting the entry doesn't bring it back: you have to restart it in Clockodo yourself.
+
 tca can connect to a [Clockodo](https://www.clockodo.com/) account with your login email and personal API key, which you find in Clockodo under Personal data. The key is kept in your system's keyring. With it you can:
 
 - see your Time entries, Absences and Nonbusiness days beside your Events, and your Target hours for the week
