@@ -47,7 +47,7 @@ jobs:
     runs-on: ubuntu-26.04
     container:
       # Reused from mdns-browser: Arch with the build tools both packages need.
-      image: ghcr.io/hrzlgnm/mdns-browser-arch-aur-builder:v1@sha256:d2b620141b2211b2c6b634bcf57a2a4dcf1896ccf2b74a32798a0a7472c5708f
+      image: ghcr.io/hrzlgnm/mdns-browser-arch-aur-builder:v1@sha256:d2335e19d9ed1547a91ee4a056079968b6ba8aecc9d9a499262a5c056d0583df
     strategy:
       fail-fast: false
       matrix:

@@ -94,7 +94,7 @@ jobs:
           - os: ubuntu-26.04
             target: x86_64-unknown-linux-gnu
             # The image tca's CI builds in: Ubuntu 26.04, the oldest release supported.
-            container_image: ghcr.io/hrzlgnm/mdns-browser-ubuntu-builder:v1@sha256:68c494ab49956c670ce4f5f3d66ece2e3c29f43acc7d82b7e4821cc11d197b8f
+            container_image: ghcr.io/hrzlgnm/mdns-browser-ubuntu-builder:v1@sha256:2caa70a665f783feb5f025f7c6dfdee23673891fde86abc76b60662b3d66365b
 
     runs-on: ${{ matrix.os }}
     container: ${{ contains(matrix.os, 'ubuntu') && matrix.container_image || null }}
