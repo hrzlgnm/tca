@@ -1794,7 +1794,7 @@ test('booking over a smaller entry offers to delete it, and does (#616)', async 
   expect(dialog.textContent).toContain('15m')
   expect(dialog.textContent).toContain('10:30–10:45')
   expect(dialog.textContent).toContain('Website · Design')
-  await fireEvent.click(within(dialog).getByRole('button', { name: /^Book/ }))
+  await fireEvent.click(within(dialog).getByRole('button', { name: BOOK }))
 
   await waitFor(() =>
     expect(calls).toContainEqual(['delete_time_entry', { entryId: 7, zone: 'UTC' }]),
@@ -1827,7 +1827,7 @@ test('turning the covered choice off keeps every covered entry (#616)', async ()
     'checked',
     false,
   )
-  await fireEvent.click(within(confirm).getByRole('button', { name: /^Book/ }))
+  await fireEvent.click(within(confirm).getByRole('button', { name: BOOK }))
 
   const toast = await screen.findByText(/Booked 1h/)
   expect(toast.textContent).not.toContain('Deleted')
@@ -1849,7 +1849,7 @@ test('a failed booking deletes no covered entry (#616)', async () => {
 
   const dialog = await openCoveringBooking()
   expect(within(dialog).getByRole('checkbox', { name: /Delete 1 covered/ })).toBeTruthy()
-  await fireEvent.click(within(dialog).getByRole('button', { name: /^Book/ }))
+  await fireEvent.click(within(dialog).getByRole('button', { name: BOOK }))
 
   expect((await screen.findByRole('alert')).textContent).toContain('Clockodo refused the booking')
   expect(calls.map(([cmd]) => cmd)).not.toContain('delete_time_entry')
@@ -1869,7 +1869,7 @@ test('a failed covered deletion keeps the booking and reports what remains (#616
   render(WeekView, { zone: 'UTC' })
 
   const dialog = await openCoveringBooking()
-  await fireEvent.click(within(dialog).getByRole('button', { name: /^Book/ }))
+  await fireEvent.click(within(dialog).getByRole('button', { name: BOOK }))
 
   await waitFor(() =>
     expect(calls).toContainEqual(['delete_time_entry', { entryId: 7, zone: 'UTC' }]),
@@ -1894,7 +1894,7 @@ test('an uncertain booking deletes no covered entry (#616)', async () => {
   render(WeekView, { zone: 'UTC' })
 
   const dialog = await openCoveringBooking()
-  await fireEvent.click(within(dialog).getByRole('button', { name: /^Book/ }))
+  await fireEvent.click(within(dialog).getByRole('button', { name: BOOK }))
 
   expect((await screen.findByRole('alert')).textContent).toContain('Clockodo did not answer')
   expect(calls.map(([cmd]) => cmd)).not.toContain('delete_time_entry')
@@ -1930,7 +1930,7 @@ test('a stopped covered run deletes in order, then says what remains (#616)', as
   expect(
     within(dialog).getByRole('checkbox', { name: /Delete 2 covered Time entries/ }),
   ).toBeTruthy()
-  await fireEvent.click(within(dialog).getByRole('button', { name: /^Book/ }))
+  await fireEvent.click(within(dialog).getByRole('button', { name: BOOK }))
 
   await waitFor(() =>
     expect(calls.filter(([cmd]) => cmd === 'delete_time_entry').map(([, args]) => args)).toEqual([
@@ -1960,7 +1960,7 @@ test('a read-only covered entry is never offered for deletion (#616)', async () 
   const dialog = await openCoveringBooking()
   expect(await within(dialog).findByText(/^Overlaps/)).toBeTruthy()
   expect(within(dialog).queryByRole('checkbox', { name: /covered/ })).toBeNull()
-  expect(within(dialog).getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', false)
+  expect(within(dialog).getByRole('button', { name: BOOK })).toHaveProperty('disabled', false)
 })
 
 test('an entry already being deleted is not offered as covered (#616)', async () => {
@@ -2041,7 +2041,7 @@ test('copying an entry over a smaller one offers the same deletion (#616)', asyn
   expect(
     await within(dialog).findByRole('checkbox', { name: /Delete 1 covered Time entry/ }),
   ).toBeTruthy()
-  await fireEvent.click(within(dialog).getByRole('button', { name: /^Book/ }))
+  await fireEvent.click(within(dialog).getByRole('button', { name: BOOK }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   await waitFor(() =>
