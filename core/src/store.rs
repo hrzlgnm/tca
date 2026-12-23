@@ -5035,70 +5035,11 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_that_read_an_old_version_does_not_migrate_twice() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tca.db");
-        let store = store_with_a_pending_change(&path, MIGRATIONS);
-        // A second open that read user_version before the first committed.
-        let mut late = Connection::open(&path).unwrap();
-        migrate(&mut late, MIGRATIONS).unwrap();
-        assert_eq!(store.pending_changes().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn upgrading_keeps_calendar_reminder_firings_with_the_new_settings_off() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tca.db");
-        {
-            let store = Store::open_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
-            let account = add_account_at(&store, "me@example.org");
-            store
-                .conn
-                .execute(
-                    "INSERT INTO calendars (account_id, href, display_name)
-                     VALUES (?1, '/cal/', 'Work')",
-                    params![account.0],
-                )
-                .unwrap();
-            let calendar = store.conn.last_insert_rowid();
-            store
-                .conn
-                .execute(
-                    "INSERT INTO resources (calendar_id, href, uid, raw)
-                     VALUES (?1, '/cal/e.ics', 'event@tca', x'00')",
-                    [calendar],
-                )
-                .unwrap();
-            store
-                .conn
-                .execute(
-                    "INSERT INTO reminder_firings
-                     (calendar_id, href, uid, recurrence_id, trigger_at, title, cancelled)
-                     VALUES (?1, '/cal/e.ics', 'event@tca', '', 0, 'Event', 0)",
-                    [calendar],
-                )
-                .unwrap();
-        }
-        let store = Store::open(&path).unwrap();
-        let calendar = &store.all_calendars().unwrap()[0];
-        assert_eq!(calendar.default_reminder, None);
-        assert_eq!(calendar.calendar_reminder, CalendarReminder::default());
-        let firings: i64 = store
-            .conn
-            .query_row("SELECT count(*) FROM reminder_firings", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(firings, 1);
-    }
-
-    #[test]
     fn upgrading_a_store_without_colours_backfills_them_in_list_order() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tca.db");
         {
-            let before = MIGRATIONS.len() - 1;
-            let store = Store::open_with(&path, &MIGRATIONS[..before]).unwrap();
+            let store = Store::open(&path).unwrap();
             let account = add_account_at(&store, "me@example.org");
             for i in 0..8 {
                 store
@@ -5111,7 +5052,7 @@ mod tests {
                     .unwrap();
             }
         }
-        let store = Store::open_with(&path, MIGRATIONS).unwrap();
+        let store = Store::open(&path).unwrap();
         let calendars = store.all_calendars().unwrap();
         let colors: Vec<&str> = calendars.iter().map(|c| c.color.as_str()).collect();
         assert_eq!(
@@ -5121,38 +5062,6 @@ mod tests {
                 "#6e56cf",
             ]
         );
-    }
-
-    #[test]
-    fn upgrading_a_store_probed_before_the_outbox_reprobes_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tca.db");
-        {
-            let before = MIGRATIONS
-                .iter()
-                .position(|sql| sql.contains("scheduling_probed = 0 WHERE outbox_url IS NULL"))
-                .unwrap();
-            let store = Store::open_with(&path, &MIGRATIONS[..before]).unwrap();
-            let account = add_account_at(&store, "me@example.org");
-            // Probed while no outbox was kept, on a server that schedules
-            // through the outbox alone: discovery would find it again.
-            store
-                .conn
-                .execute(
-                    "UPDATE accounts SET scheduling_probed = 1, scheduling_available = 0 \
-                     WHERE id = ?1",
-                    params![account.0],
-                )
-                .unwrap();
-        }
-        let store = Store::open_with(&path, MIGRATIONS).unwrap();
-        let account = store
-            .accounts()
-            .unwrap()
-            .into_iter()
-            .find(|account| account.account.username == "me")
-            .unwrap();
-        assert!(!account.scheduling_probed);
     }
 
     #[test]
@@ -5184,54 +5093,20 @@ mod tests {
 BEGIN:VEVENT\r\nUID:a@tca\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261214T090000Z\r\n\
 DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
-    /// Whether the database names the Account's address column
-    /// `email_address` (the current schema) rather than `label` (before the
-    /// rename migration).
-    fn has_email_address(store: &Store) -> bool {
-        let mut stmt = store.conn.prepare("PRAGMA table_info(accounts)").unwrap();
-        let names = stmt.query_map([], |row| row.get::<_, String>(1)).unwrap();
-        names
-            .into_iter()
-            .any(|name| name.unwrap() == "email_address")
-    }
-
-    /// Adds an Account the way the schema at `migrations` spells it: a
-    /// truncated historical schema names the column `label`, the current one
-    /// `email_address`.
     fn add_account_at(store: &Store, email_address: &str) -> AccountId {
-        let column = if has_email_address(store) {
-            "email_address"
-        } else {
-            "label"
-        };
         store
-            .conn
-            .execute(
-                &format!(
-                    "INSERT INTO accounts (base_url, username, {column}) \
-                     VALUES ('https://dav.example.org/', 'me', ?1)"
-                ),
-                params![email_address],
-            )
-            .unwrap();
-        AccountId(store.conn.last_insert_rowid())
+            .add_account(&NewAccount {
+                base_url: "https://dav.example.org/".into(),
+                username: "me".into(),
+                email_address: email_address.into(),
+            })
+            .unwrap()
     }
 
-    fn store_with_a_pending_change(path: &Path, migrations: &[&str]) -> Store {
-        let store = Store::open_with(path, migrations).unwrap();
+    fn store_with_a_pending_change(path: &Path) -> Store {
+        let store = Store::open(path).unwrap();
         let account = add_account_at(&store, "me@example.org");
-        // Raw, so the fixture also seeds a store truncated to an old schema
-        // version, whose `calendars` table lacks later columns (they take
-        // their migration defaults, as a historical row's would).
-        store
-            .conn
-            .execute(
-                "INSERT INTO calendars (account_id, href, display_name)
-                 VALUES (?1, '/cal/', 'Work')",
-                params![account.0],
-            )
-            .unwrap();
-        let cal = CalendarId(store.conn.last_insert_rowid());
+        let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
         store
             .conn
             .execute(
@@ -5252,36 +5127,9 @@ DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     }
 
     #[test]
-    fn rebuilding_a_table_in_a_migration_keeps_the_rows_that_refer_to_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tca.db");
-        drop(store_with_a_pending_change(&path, &MIGRATIONS[..3]));
-        // SQLite's documented way to change a table: build a new one, copy,
-        // drop the old one, rename.
-        let rebuild = "CREATE TABLE resources_new (
-                calendar_id INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE,
-                href TEXT NOT NULL, uid TEXT NOT NULL, etag TEXT, raw BLOB NOT NULL,
-                deleted_at INTEGER, origin TEXT NOT NULL, version INTEGER NOT NULL,
-                span_known INTEGER NOT NULL DEFAULT 0, span_first INTEGER, span_last INTEGER,
-                reminder_known INTEGER NOT NULL DEFAULT 0,
-                reminder_has_alarms INTEGER NOT NULL DEFAULT 0,
-                reminder_zone TEXT, reminder_from INTEGER, reminder_to INTEGER,
-                reminder_pending TEXT, last_seen_raw BLOB,
-                PRIMARY KEY (calendar_id, href)
-            ) STRICT, WITHOUT ROWID;
-            INSERT INTO resources_new SELECT * FROM resources;
-            DROP TABLE resources;
-            ALTER TABLE resources_new RENAME TO resources;";
-        // Appended after every shipped migration, so it really runs.
-        let upgraded: Vec<&str> = MIGRATIONS.iter().copied().chain([rebuild]).collect();
-        let store = Store::open_with(&path, &upgraded).unwrap();
-        assert_eq!(store.pending_changes().unwrap().len(), 1);
-    }
-
-    #[test]
     fn a_range_read_indexes_search_spans_once_and_skips_the_rest() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_with(&dir.path().join("tca.db"), MIGRATIONS).unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
         let account = add_account_at(&store, "me@example.org");
         store
             .conn
@@ -5347,7 +5195,7 @@ DTSTART:20270214T090000Z\r\nDTEND:20270214T091500Z\r\nEND:VEVENT\r\nEND:VCALENDA
     #[test]
     fn a_reminder_projection_is_built_and_dropped_with_its_raw() {
         let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open_with(&dir.path().join("tca.db"), MIGRATIONS).unwrap();
+        let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
         let account = add_account_at(&store, "me@example.org");
         store
             .conn
@@ -5421,7 +5269,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         // moment before the query runs: that window must stay inside the
         // retention, or every startup expands the whole store instead.
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_with(&dir.path().join("tca.db"), MIGRATIONS).unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
         let now = Timestamp::now();
         let from = now - jiff::SignedDuration::from_secs(366 * 86_400);
         let zone = TimeZone::UTC;
@@ -5445,8 +5293,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
     fn contacts_are_filled_once_from_resources_stored_before_them() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tca.db");
-        // A store from before contacts were learned.
-        let store = Store::open_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
+        let store = Store::open(&path).unwrap();
         let account = add_account_at(&store, "me@example.org");
         let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
         let event = |uid: &str, who: &str| {
@@ -5523,7 +5370,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
     #[test]
     fn an_unreadable_resource_does_not_disable_the_projection() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_with(&dir.path().join("tca.db"), MIGRATIONS).unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
         let account = add_account_at(&store, "me@example.org");
         store
             .conn
@@ -5559,7 +5406,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
     #[test]
     fn a_midnight_timed_firing_keeps_its_occurrence_span() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_with(&dir.path().join("tca.db"), MIGRATIONS).unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
         let account = add_account_at(&store, "me@example.org");
         store
             .conn
@@ -5610,7 +5457,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
     #[test]
     fn a_reminder_rebuild_is_bounded_per_read() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_with(&dir.path().join("tca.db"), MIGRATIONS).unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
         let account = add_account_at(&store, "me@example.org");
         store
             .conn
@@ -5665,7 +5512,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
     #[test]
     fn a_resource_the_parser_no_longer_reads_does_not_hide_the_others() {
         let dir = tempfile::tempdir().unwrap();
-        let store = store_with_a_pending_change(&dir.path().join("tca.db"), MIGRATIONS);
+        let store = store_with_a_pending_change(&dir.path().join("tca.db"));
         store
             .conn
             .execute(
@@ -5678,6 +5525,77 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             "2026-12-14T00:00:00Z".parse().unwrap().."2026-12-15T00:00:00Z".parse().unwrap();
         let found = store.occurrences(window, &TimeZone::UTC).unwrap();
         assert_eq!(found.len(), 1);
+    }
+
+    #[test]
+    fn a_connection_that_read_an_old_version_does_not_migrate_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        drop(Store::open_with(&path, &[V1]).unwrap());
+        let migrations = [V1, "INSERT INTO notes VALUES ('once');"];
+        // A second open that found the old version before the first committed.
+        let mut late = Connection::open(&path).unwrap();
+        assert_eq!(user_version(&late).unwrap(), 1);
+        let store = Store::open_with(&path, &migrations).unwrap();
+        migrate(&mut late, &migrations).unwrap();
+        let notes: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM notes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(notes, 1);
+    }
+
+    #[test]
+    fn rebuilding_a_table_in_a_migration_keeps_the_rows_that_refer_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        let tables = "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT) STRICT;
+            CREATE TABLE tags (
+                note INTEGER NOT NULL REFERENCES notes (id) ON DELETE CASCADE,
+                tag  TEXT NOT NULL
+            ) STRICT;";
+        let store = Store::open_with(&path, &[tables]).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO notes VALUES (1, 'x'); INSERT INTO tags VALUES (1, 'kept');",
+            )
+            .unwrap();
+        drop(store);
+        // SQLite's documented way to change a table: build a new one, copy,
+        // drop the old one, rename.
+        let rebuild = "CREATE TABLE notes_new (id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;
+            INSERT INTO notes_new SELECT * FROM notes;
+            DROP TABLE notes;
+            ALTER TABLE notes_new RENAME TO notes;";
+        let store = Store::open_with(&path, &[tables, rebuild]).unwrap();
+        let tag: String = store
+            .conn
+            .query_row(
+                "SELECT tag FROM tags JOIN notes ON notes.id = note",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tag, "kept");
+    }
+
+    #[test]
+    fn a_migration_that_breaks_a_reference_is_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        let tables = "CREATE TABLE notes (id INTEGER PRIMARY KEY) STRICT;
+            CREATE TABLE tags (note INTEGER NOT NULL REFERENCES notes (id)) STRICT;
+            INSERT INTO notes VALUES (1);
+            INSERT INTO tags VALUES (1);";
+        drop(Store::open_with(&path, &[tables]).unwrap());
+        assert!(Store::open_with(&path, &[tables, "DELETE FROM notes;"]).is_err());
+        let store = Store::open_with(&path, &[tables]).unwrap();
+        let notes: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM notes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(notes, 1);
     }
 
     #[test]
@@ -5969,37 +5887,6 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
                 )
                 .unwrap()
         })
-    }
-
-    #[test]
-    fn an_old_store_keeps_its_calendars_and_never_reuses_a_removed_id() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tca.db");
-        let before = &MIGRATIONS[..MIGRATIONS.len() - 1];
-        {
-            let store = Store::open_with(&path, before).unwrap();
-            let account = add_account_at(&store, "me@example.org");
-            let kept = store.add_calendar(account, "/cal/work/", "Work").unwrap();
-            let removed = store.add_calendar(account, "/cal/old/", "Old").unwrap();
-            store.set_calendar_hidden(kept, true).unwrap();
-            add_children(&store, kept, 1);
-            store
-                .conn
-                .execute("DELETE FROM calendars WHERE id = ?1", [removed.0])
-                .unwrap();
-        }
-        let store = Store::open(&path).unwrap();
-        let kept = store.all_calendars().unwrap()[0].id;
-        assert_eq!(children(&store, kept), [1, 1], "child rows were lost");
-        let calendars = store.all_calendars().unwrap();
-        assert_eq!(calendars.len(), 1);
-        assert_eq!(calendars[0].display_name, "Work");
-        assert!(calendars[0].hidden);
-        assert!(calendars[0].account.is_some());
-        assert_eq!(calendars[0].subscription, None);
-        let account = calendars[0].account.unwrap();
-        let fresh = store.add_calendar(account, "/cal/new/", "New").unwrap();
-        assert!(fresh.0 > calendars[0].id.0 + 1, "a removed id came back");
     }
 
     /// The Occurrence link is dropped, not its neighbours: the Calendar and

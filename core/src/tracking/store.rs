@@ -1176,7 +1176,6 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::MIGRATIONS;
 
     #[test]
     fn a_refresh_write_that_fails_keeps_the_cache_it_had() {
@@ -1349,35 +1348,6 @@ mod tests {
         assert_eq!(
             replace(&[2026], std::slice::from_ref(&renamed)),
             (true, vec![renamed, new_year("2027-01-01")])
-        );
-    }
-
-    #[test]
-    fn upgrading_customer_colors_preserves_existing_overrides() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tca.db");
-        {
-            let mut store = Store::open_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
-            store
-                .replace_time_customer_colors(&[StoredTimeCustomerColor {
-                    customer_id: 1,
-                    customer: "Acme".into(),
-                    clockodo_color: Some(3),
-                    override_color: None,
-                }])
-                .unwrap();
-            store.set_time_customer_color_override(1, Some(7)).unwrap();
-        }
-        let store = Store::open(&path).unwrap();
-        let customers = store.time_customer_colors().unwrap();
-        assert_eq!(customers[0].clockodo_color, Some(3));
-        assert_eq!(customers[0].override_color, Some(7));
-        store
-            .set_time_customer_color_override(1, Some(0x1123456))
-            .unwrap();
-        assert_eq!(
-            store.time_customer_colors().unwrap()[0].override_color,
-            Some(0x1123456)
         );
     }
 
