@@ -5014,10 +5014,16 @@ test('Escape in the finder closes only the finder, not the popover', async () =>
   await fireEvent.keyDown(finder, { key: 'Escape' })
   expect(within(popover).queryByRole('region', { name: 'Find a time' })).toBeNull()
   expect(screen.getByRole('dialog', { name: 'Standup' })).toBeTruthy()
+  // Reopened from the button, the keyboard stays there: Escape still leaves
+  // only the finder.
+  const button = within(popover).getByRole('button', { name: 'Find a time…' })
+  await fireEvent.click(button)
+  expect(within(popover).getByRole('region', { name: 'Find a time' })).toBeTruthy()
+  await fireEvent.keyDown(button, { key: 'Escape' })
+  expect(within(popover).queryByRole('region', { name: 'Find a time' })).toBeNull()
+  expect(screen.getByRole('dialog', { name: 'Standup' })).toBeTruthy()
   // A second Escape now reaches the form and closes it.
-  await fireEvent.keyDown(within(popover).getByRole('button', { name: 'Find a time…' }), {
-    key: 'Escape',
-  })
+  await fireEvent.keyDown(button, { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull())
 })
 

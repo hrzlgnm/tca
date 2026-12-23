@@ -686,9 +686,10 @@ fn calendar_answers(text: &str) -> Vec<Component> {
         let name = head.split(';').next().unwrap_or(head).trim();
         if name.eq_ignore_ascii_case("BEGIN") && value.trim().eq_ignore_ascii_case("VFREEBUSY") {
             // A nested component is no VFREEBUSY either: close the open one
-            // first, so its busy periods are never dropped.
+            // first, so its busy periods are never dropped. It never ended,
+            // so what was read is kept but never read as complete.
             if in_freebusy {
-                found.push(component(&attendees, &mut periods, unreadable));
+                push_truncated(&mut found, &attendees, &mut periods);
             }
             in_freebusy = true;
             attendees.clear();
@@ -710,11 +711,17 @@ fn calendar_answers(text: &str) -> Vec<Component> {
     if in_freebusy {
         // The body ended inside a component: its remaining busy time is
         // missing, so the part that was read is not a complete answer.
-        let mut open = component(&attendees, &mut periods, true);
-        open.answer.unknown = Some("the server sent a truncated busy time".to_owned());
-        found.push(open);
+        push_truncated(&mut found, &attendees, &mut periods);
     }
     found
+}
+
+/// Closes the open accumulators as a component whose rest is missing: what
+/// was read is kept, but it is never taken for a complete free answer.
+fn push_truncated(found: &mut Vec<Component>, attendees: &[String], periods: &mut Vec<(i64, i64)>) {
+    let mut open = component(attendees, periods, true);
+    open.answer.unknown = Some("the server sent a truncated busy time".to_owned());
+    found.push(open);
 }
 
 /// The component the open accumulators hold: the deduplicated attendees and
@@ -1439,6 +1446,23 @@ mod tests {
                     ATTENDEE:mailto:one@example.org\r\n\
                     FREEBUSY:20261214T100000Z/20261214T110000Z\r\n";
         let answers = read_answer(body, &asked(&["one@example.org"]));
+        assert_eq!(answers[0].busy.len(), 1);
+        assert_eq!(
+            answers[0].unknown.as_deref(),
+            Some("the server sent a truncated busy time")
+        );
+    }
+
+    #[test]
+    fn a_nested_freebusy_keeps_the_open_one_unknown() {
+        let body = "BEGIN:VCALENDAR\r\nBEGIN:VFREEBUSY\r\n\
+                    ATTENDEE:mailto:one@example.org\r\n\
+                    FREEBUSY:20261214T100000Z/20261214T110000Z\r\n\
+                    BEGIN:VFREEBUSY\r\n\
+                    FREEBUSY:20261214T120000Z/20261214T130000Z\r\n\
+                    END:VFREEBUSY\r\nEND:VCALENDAR\r\n";
+        let answers = read_answer(body, &asked(&["one@example.org"]));
+        // The first component never ended: its attendee is not shown as free.
         assert_eq!(answers[0].busy.len(), 1);
         assert_eq!(
             answers[0].unknown.as_deref(),

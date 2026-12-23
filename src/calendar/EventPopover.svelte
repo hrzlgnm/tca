@@ -1140,7 +1140,12 @@
   function onkeydown(event: KeyboardEvent) {
     // Keys typed here are the form's, never the week view's.
     event.stopPropagation()
-    if (event.key === 'Escape') onclose()
+    if (event.key === 'Escape') {
+      // The finder can be open with the keyboard still on its button: then
+      // Escape leaves the finder, not the whole form with its unsaved edits.
+      if (finderShown) closeFinder()
+      else onclose()
+    }
     // In the read-only details, nothing is typed: c tracks, as in the week,
     // and a/m/x answer an Invitation.
     else if (event.key === 'c' && readOnly && ontrack) ontrack()
