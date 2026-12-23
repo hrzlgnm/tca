@@ -22,25 +22,55 @@ mod tray;
 use std::sync::{Arc, Mutex};
 
 use tauri::Manager;
-use tca_core::{account::AccountSetup, store::Store, tracking::clockodo::TimeTracker};
+use tca_core::{
+    account::AccountSetup,
+    logging::{Category, Field, Level, Operation, Record, millis},
+    store::Store,
+    tracking::clockodo::TimeTracker,
+};
 
 fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
+    let started = std::time::Instant::now();
     // The effective identifier, not the configured one: dev and manually
     // built binaries must never open the release Store (issue #168).
-    let data_dir = app
-        .path()
-        .data_dir()
-        .map_err(|err| format!("tca has no folder for its data: {err}"))?;
+    let data_dir = app.path().data_dir().map_err(|err| {
+        Record::new(Level::Error, Category::Store, Operation::STORE_OPEN)
+            .field(Field::Kind("no_data_dir"))
+            .field(Field::Millis("duration", millis(started)))
+            .emit();
+        format!("tca has no folder for its data: {err}")
+    })?;
     let dir = identity::data_dir_for(&data_dir, identity::effective_identifier());
-    std::fs::create_dir_all(&dir)
-        .map_err(|err| format!("the folder {} can't be created: {err}", dir.display()))?;
+    if let Err(err) = std::fs::create_dir_all(&dir) {
+        Record::new(Level::Error, Category::Store, Operation::STORE_OPEN)
+            .with_error(&err)
+            .field(Field::Millis("duration", millis(started)))
+            .emit();
+        return Err(format!(
+            "the folder {} can't be created: {err}",
+            dir.display()
+        ));
+    }
     let path = dir.join("tca.db");
-    Store::open(&path).map(Mutex::new).map_err(|err| {
-        format!(
-            "the calendar store {} can't be opened: {err}",
-            path.display()
-        )
-    })
+    match Store::open(&path) {
+        Ok(store) => {
+            Record::new(Level::Info, Category::Store, Operation::STORE_OPEN)
+                .field(Field::Millis("duration", millis(started)))
+                .field(Field::Flag("opened", true))
+                .emit();
+            Ok(Mutex::new(store))
+        }
+        Err(err) => {
+            Record::new(Level::Error, Category::Store, Operation::STORE_OPEN)
+                .with_error(&err)
+                .field(Field::Millis("duration", millis(started)))
+                .emit();
+            Err(format!(
+                "the calendar store {} can't be opened: {err}",
+                path.display()
+            ))
+        }
+    }
 }
 
 fn main() {
@@ -79,6 +109,9 @@ fn main() {
             // The one sink, before the store, workers or UI: everything after
             // this emits into it. A log that cannot open never stops tca.
             let _ = logging::init(app);
+            Record::new(Level::Info, Category::Startup, Operation::STARTUP)
+                .field(Field::Flag("debug_build", cfg!(debug_assertions)))
+                .emit();
             // Before anything can emit: typed events resolve their names here.
             bindings.mount_events(app)?;
             // A store that can't be opened (no data folder, corrupt, or from
@@ -86,8 +119,10 @@ fn main() {
             let store = open_store(app);
             // Installs the platform keyring as the default store; when it
             // can't, Account setup stops with a clear message (decision #13).
-            if let Err(err) = keyring::Entry::store_status() {
-                eprintln!("tca: no keyring available: {err}");
+            if keyring::Entry::store_status().is_err() {
+                Record::new(Level::Warn, Category::Account, Operation::STARTUP)
+                    .field(Field::Kind("no_keyring"))
+                    .emit();
             }
             let accounts = Arc::new(accounts::Accounts {
                 setup: AccountSetup::with_default_keyring(identity::effective_identifier()),
@@ -112,8 +147,10 @@ fn main() {
             let background = sync::BackgroundSync::new(app.handle().clone(), accounts);
             app.manage(Arc::clone(&background));
             // The tray comes before the first sync, whose activity it shows.
-            if let Err(err) = tray::start(app) {
-                eprintln!("tca: the tray icon could not be created: {err}");
+            if tray::start(app).is_err() {
+                Record::new(Level::Warn, Category::Startup, Operation::STARTUP)
+                    .field(Field::Kind("tray"))
+                    .emit();
             }
             // Once everything the page's commands need is in place, and
             // before the first sync, whose outcome nobody hears without it.
