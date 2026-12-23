@@ -2080,7 +2080,7 @@ impl Sanitized for TrackerError {
 
     fn status(&self) -> Option<u16> {
         match self {
-            Self::WrongLogin | Self::NeedsLogin => Some(401),
+            Self::WrongLogin => Some(401),
             Self::RateLimited => Some(429),
             Self::NotFound(_) => Some(404),
             _ => None,
@@ -2120,6 +2120,8 @@ mod tests {
         assert!(store.contains("kind=store"));
         assert!(!store.contains(canary));
         assert!(line(&TrackerError::RateLimited).contains("status=429"));
+        // Also raised locally, before any request.
+        assert!(!line(&TrackerError::NeedsLogin).contains("status="));
     }
 
     #[test]

@@ -61,7 +61,7 @@ impl fmt::Display for Level {
 }
 
 /// What part of tca a record is about. A closed set, so the filter can name
-/// each one and the frontend forwarder can validate against it.
+/// each one and outside input can be validated against it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Category {
     Startup,
@@ -204,8 +204,8 @@ impl fmt::Display for Field {
     }
 }
 
-/// The longest text a record may ever carry. Operation names are short
-/// static words; the frontend forwarder caps what it accepts with this.
+/// The longest free text a record may carry, cut with [`truncate`]. Kinds
+/// and operation names are static words and are not cut.
 pub const MAX_TEXT: usize = 64;
 
 /// Cuts text to [`MAX_TEXT`] characters, on a character boundary.
@@ -558,7 +558,7 @@ impl Sanitized for crate::sync::SyncError {
     fn status(&self) -> Option<u16> {
         match self {
             Self::Unauthorized => Some(401),
-            Self::PreconditionFailed | Self::AlreadyExists => Some(412),
+            Self::PreconditionFailed => Some(412),
             Self::Forbidden => Some(403),
             Self::NotFound => Some(404),
             Self::Rejected(status) => Some(*status),
@@ -588,8 +588,7 @@ impl Sanitized for crate::dav::DavError {
         match self {
             Self::Unauthorized => Some(401),
             Self::StaleSyncToken | Self::Forbidden => Some(403),
-            Self::PreconditionFailed | Self::AlreadyExists => Some(412),
-            Self::SyncUnsupported => Some(405),
+            Self::PreconditionFailed => Some(412),
             Self::NotFound => Some(404),
             Self::Rejected(status) => Some(*status),
             Self::Http(error) => error.status().map(|status| status.as_u16()),
@@ -818,6 +817,15 @@ mod tests {
                 assert!(!line.contains("s3cret"), "{line}");
             }
         }
+    }
+
+    /// Each of these can come from more than one response, or from none.
+    #[test]
+    fn an_error_that_lost_its_status_reports_none() {
+        assert_eq!(crate::sync::SyncError::AlreadyExists.status(), None);
+        assert_eq!(crate::dav::DavError::AlreadyExists.status(), None);
+        assert_eq!(crate::dav::DavError::SyncUnsupported.status(), None);
+        assert_eq!(crate::dav::DavError::PreconditionFailed.status(), Some(412));
     }
 
     #[test]
