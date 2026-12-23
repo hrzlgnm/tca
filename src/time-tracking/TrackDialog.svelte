@@ -302,6 +302,9 @@
    * runs, so hiding entries in the lane cannot unmount the choice — or the
    * focus on it — mid-flight. */
   let coveredAtBook = $state<TimeEntryView[] | null>(null)
+  /** The covered choice's checkbox, to give focus back after `busy` disabled
+   * it (the show-hidden box's pattern). */
+  let coveredCheckbox = $state<HTMLInputElement>()
   /** The entries this span eats up (#616), offered for deletion: fully
    * covered, strictly smaller, never this dialog's own entry, and never one
    * the lane's read-only rule (or a deletion already in flight) refuses. */
@@ -959,6 +962,7 @@
     // Never book a choice the fresh lists have not validated yet (#243).
     if (!pickers || !choice || !times || !bookable) return
     if (entryTarget?.reason && entryTarget.apply === 'update') return
+    const coveredHadFocus = document.activeElement === coveredCheckbox
     busy = true
     error = null
     // The covered set this save applies to, taken before the write: only a
@@ -1087,6 +1091,14 @@
     } finally {
       busy = false
       coveredAtBook = null
+      // Disabling the focused covered box dropped focus to the page: give it
+      // back once the save settles, unless the user moved focus deliberately
+      // or the dialog closed (the show-hidden box's pattern).
+      if (coveredHadFocus)
+        void tick().then(() => {
+          if (document.activeElement === document.body && coveredCheckbox?.isConnected)
+            coveredCheckbox.focus()
+        })
     }
   }
 
@@ -1281,7 +1293,12 @@
   {#if shownCovered.length}
     <div class="covered">
       <label>
-        <input type="checkbox" bind:checked={deleteCovered} disabled={busy} />
+        <input
+          type="checkbox"
+          bind:this={coveredCheckbox}
+          bind:checked={deleteCovered}
+          disabled={busy}
+        />
         Delete {shownCovered.length} covered Time {coveredEntryWord(shownCovered.length)}
       </label>
       <ul aria-label="Covered Time entries">

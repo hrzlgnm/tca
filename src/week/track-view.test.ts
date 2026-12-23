@@ -1946,6 +1946,34 @@ test('a stopped covered run deletes in order, then says what remains (#616)', as
   expect(await screen.findByRole('button', { name: /Review/ })).toBeTruthy()
 })
 
+test('a failed save gives focus back to the covered choice it disabled (#616)', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T12:00:00Z')
+  serve({
+    tracker: ada,
+    occurrences: [planning],
+    entries: [smallEntry],
+    booked,
+    suggestion: coveringSuggestion,
+    bookError: { kind: 'internal', message: 'Clockodo refused the booking' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dialog = await openCoveringBooking()
+  const box = within(dialog).getByRole('checkbox', { name: /Delete 1 covered/ })
+  box.focus()
+  await fireEvent.keyDown(box, { key: 'Enter' })
+  // A browser drops focus off a checkbox the moment it is disabled; jsdom
+  // keeps it, so the drop is played here to observe the restore.
+  ;(box as HTMLInputElement).blur()
+
+  await screen.findByRole('alert')
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole('checkbox', { name: /Delete 1 covered/ }),
+    ),
+  )
+})
+
 test('a read-only covered entry is never offered for deletion (#616)', async () => {
   const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T12:00:00Z')
   serve({
