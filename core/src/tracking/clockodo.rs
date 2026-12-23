@@ -28,6 +28,7 @@ use url::Url;
 
 use crate::{
     logging::Sanitized,
+    logging::{Category, Level, Operation, Record},
     mutex::lock,
     store::{Store, StoreError},
     tracking::store::{StoredAbsence, StoredTimeCustomerColor, StoredTimeEntry, StoredTimeTracker},
@@ -1386,7 +1387,13 @@ impl TimeTracker {
         let customers = match self.api.customer_colors(login) {
             Ok(customers) => Some(customers),
             Err(err) => {
-                eprintln!("tca: Clockodo customer colors unavailable; keeping cache: {err}");
+                Record::new(
+                    Level::Debug,
+                    Category::Tracking,
+                    Operation::new("customer_colors"),
+                )
+                .with_error(&err)
+                .emit();
                 None
             }
         };
@@ -1406,7 +1413,9 @@ impl TimeTracker {
                 None
             }
             Err(err) => {
-                eprintln!("tca: Clockodo Absences unavailable; keeping cache: {err}");
+                Record::new(Level::Debug, Category::Tracking, Operation::new("absences"))
+                    .with_error(&err)
+                    .emit();
                 None
             }
         };

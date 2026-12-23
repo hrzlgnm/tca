@@ -8,6 +8,8 @@
 
 export * from './bindings'
 
+import { commands } from './bindings'
+
 import type {
   ApiError,
   ErrorField,
@@ -31,6 +33,34 @@ export const SUBSCRIPTION_KIND_LABELS: Record<SubscriptionKind, string> = {
   caldav: 'Public CalDAV calendar',
 }
 
+/** The closed structural payload the shell accepts from the webview: never
+ * UI state, command arguments or result payloads. */
+export type FrontendLog = {
+  level: 'error' | 'warn' | 'info' | 'debug'
+  category: 'frontend'
+  operation: 'command' | 'unhandled'
+  errorKind?: string
+  diagnosticId?: string
+}
+
+/** The one frontend logging path: forwards structure to the Rust sink, never
+ * a payload. Best-effort, so no Tauri (tests, a plain browser) is fine. */
+export function forwardLog(entry: FrontendLog) {
+  try {
+    void commands
+      .forwardFrontendLog(
+        entry.level,
+        entry.category,
+        entry.operation,
+        entry.errorKind ?? null,
+        entry.diagnosticId ?? null,
+      )
+      .catch(() => {})
+  } catch {
+    // Logging never breaks what it describes.
+  }
+}
+
 /** The form field a validation refusal is about, as the core marks it.
  * Complete by construction: a new Rust variant fails the type check. */
 const ERROR_FIELDS: Record<ErrorField, true> = {
@@ -51,8 +81,17 @@ export function apiError(err: unknown): ApiError {
     if (typeof field === 'string' && Object.hasOwn(ERROR_FIELDS, field))
       error.field = field as ErrorField
     if (Array.isArray(tried)) error.tried = tried.map(String)
+    // At the wrapper, every rejection leaves the same structural record:
+    // the kind only, at debug unless the user cannot act on it.
+    forwardLog({
+      level: kind === 'internal' ? 'error' : 'debug',
+      category: 'frontend',
+      operation: 'command',
+      errorKind: typeof kind === 'string' ? kind : undefined,
+    })
     return error
   }
+  forwardLog({ level: 'error', category: 'frontend', operation: 'command', errorKind: 'internal' })
   return { kind: 'internal', message: String(err) } as ApiError
 }
 

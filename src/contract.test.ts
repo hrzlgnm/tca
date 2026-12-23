@@ -1,6 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { afterEach, expect, test } from 'vitest'
 import { apiError, commands, displayZone, type AbsenceBooking, type OccurrenceId } from './contract'
 import { fakeCore, type FakeCore } from './testing/fake-core'
@@ -97,6 +98,26 @@ test('an Absence result round-trips through the typed client', async () => {
     expectedLogin: null,
   }
   expect(await commands.bookAbsence(booking)).toEqual(absence)
+})
+
+test('a rejection forwards only structure, never its message', async () => {
+  const sent: unknown[] = []
+  mockIPC((cmd, args) => {
+    if (cmd === 'forward_frontend_log') sent.push(args)
+    return null
+  })
+  apiError({ kind: 'internal', message: 'CANARY secret title' })
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(sent).toHaveLength(1)
+  expect(JSON.stringify(sent[0])).not.toContain('CANARY')
+  expect(sent[0]).toMatchObject({
+    level: 'error',
+    category: 'frontend',
+    operation: 'command',
+    errorKind: 'internal',
+  })
+  clearMocks()
 })
 
 test('a rejected command reads as its kind and message', () => {

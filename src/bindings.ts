@@ -207,6 +207,7 @@ export const commands = {
 	importIcs: (calendarId: number, content: number[], displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<ImportReport>("import_ics", { calendarId, content, displayZone }, options),
 	/** Drains the files opened since the frontend last asked. */
 	takeOpenedIcs: (options?: InvokeOptions) => __TAURI_INVOKE<OpenedIcs[]>("take_opened_ics", undefined, options),
+	forwardFrontendLog: (level: string, category: string, operation: string, errorKind: string | null, diagnosticId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("forward_frontend_log", { level, category, operation, errorKind, diagnosticId }, options),
 };
 
 /** Events */

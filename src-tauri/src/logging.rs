@@ -87,6 +87,26 @@ fn with_effective_identifier(path: &Path) -> PathBuf {
     out
 }
 
+/// Forwards one frontend record into the same sink. The payload is
+/// untrusted: every field is validated against a closed set in the core.
+#[tauri::command]
+#[specta::specta]
+pub fn forward_frontend_log(
+    level: String,
+    category: String,
+    operation: String,
+    error_kind: Option<String>,
+    diagnostic_id: Option<String>,
+) {
+    tca_core::logging::forward(
+        &level,
+        &category,
+        &operation,
+        error_kind.as_deref(),
+        diagnostic_id.as_deref(),
+    );
+}
+
 /// The installed sink: filters, formats and hands the line to the writer.
 struct FileSink {
     filter: Filter,

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     api::{ApiError, ErrorKind},
+    logging::{self, Category, Field, Level, Operation},
     mutex::lock,
     store::Store,
 };
@@ -156,7 +157,19 @@ impl From<TrackerError> for ApiError {
 /// The picker lists for display and preselection: from the tracker's
 /// cache when it holds lists for the connected user (#127).
 pub fn pickers(tracker: &TimeTracker, store: &Mutex<Store>) -> Result<Pickers, ApiError> {
-    Ok(tracker.pickers(store)?)
+    logging::outcome(
+        Category::Tracking,
+        Operation::new("pickers"),
+        Level::Debug,
+        || Ok(tracker.pickers(store)?),
+        |pickers| {
+            vec![
+                Field::Count("customers", pickers.customers.len() as u64),
+                Field::Count("projects", pickers.projects.len() as u64),
+                Field::Count("services", pickers.services.len() as u64),
+            ]
+        },
+    )
 }
 
 /// The picker lists available to new bookings, excluding Customers hidden
@@ -460,8 +473,16 @@ pub fn book(
     store: &Mutex<Store>,
     booking: &Booking,
 ) -> Result<Booked, ApiError> {
-    let connection = require_connection(tracker, store)?;
-    connection.exclusively(|| book_locked(tracker, store, booking, &connection))
+    logging::outcome(
+        Category::Tracking,
+        Operation::new("book"),
+        Level::Info,
+        || {
+            let connection = require_connection(tracker, store)?;
+            connection.exclusively(|| book_locked(tracker, store, booking, &connection))
+        },
+        |booked| vec![Field::Id("entry", booked.entry.id)],
+    )
 }
 
 /// [`book`], holding the tracker's exclusive lock.
@@ -881,8 +902,16 @@ pub fn update_time_entry(
     store: &Mutex<Store>,
     edit: &EntryEdit,
 ) -> Result<Booked, ApiError> {
-    let connection = require_connection(tracker, store)?;
-    connection.exclusively(|| update_time_entry_locked(tracker, store, edit, &connection))
+    logging::outcome(
+        Category::Tracking,
+        Operation::new("update_entry"),
+        Level::Info,
+        || {
+            let connection = require_connection(tracker, store)?;
+            connection.exclusively(|| update_time_entry_locked(tracker, store, edit, &connection))
+        },
+        |booked| vec![Field::Id("entry", booked.entry.id)],
+    )
 }
 
 /// [`update_time_entry`], holding the tracker's exclusive lock.
@@ -1043,8 +1072,18 @@ pub fn delete_time_entry(
     entry_id: i64,
     zone: &str,
 ) -> Result<(), ApiError> {
-    let connection = require_connection(tracker, store)?;
-    connection.exclusively(|| delete_time_entry_locked(tracker, store, entry_id, zone, &connection))
+    logging::outcome(
+        Category::Tracking,
+        Operation::new("delete_entry"),
+        Level::Info,
+        || {
+            let connection = require_connection(tracker, store)?;
+            connection.exclusively(|| {
+                delete_time_entry_locked(tracker, store, entry_id, zone, &connection)
+            })
+        },
+        |()| vec![Field::Id("entry", entry_id)],
+    )
 }
 
 /// [`delete_time_entry`], holding the tracker's exclusive lock.
@@ -1241,10 +1280,19 @@ pub fn book_absence(
     store: &Mutex<Store>,
     booking: &AbsenceBooking,
 ) -> Result<AbsenceView, ApiError> {
-    // Validation comes first: it neither needs a login nor the lock.
-    let valid = validated_absences(booking)?;
-    let connection = require_connection(tracker, store)?;
-    connection.exclusively(|| book_absence_locked(tracker, store, booking, valid, &connection))
+    logging::outcome(
+        Category::Tracking,
+        Operation::new("book_absence"),
+        Level::Info,
+        || {
+            // Validation comes first: it neither needs a login nor the lock.
+            let valid = validated_absences(booking)?;
+            let connection = require_connection(tracker, store)?;
+            connection
+                .exclusively(|| book_absence_locked(tracker, store, booking, valid, &connection))
+        },
+        |absence| vec![Field::Id("absence", absence.id)],
+    )
 }
 
 /// [`book_absence`], holding the tracker's exclusive lock.
