@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use tauri::Manager;
 use tca_core::{
     account::AccountSetup,
-    logging::{self, Category, Field, Level, Operation, Record},
+    logging::{Category, Field, Level, Operation, Record, millis},
     store::Store,
     tracking::clockodo::TimeTracker,
 };
@@ -41,7 +41,7 @@ fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
     if let Err(err) = std::fs::create_dir_all(&dir) {
         Record::new(Level::Error, Category::Store, Operation::STORE_OPEN)
             .with_error(&err)
-            .field(Field::Millis("duration", logging::millis(started)))
+            .field(Field::Millis("duration", millis(started)))
             .emit();
         return Err(format!(
             "the folder {} can't be created: {err}",
@@ -52,7 +52,7 @@ fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
     match Store::open(&path) {
         Ok(store) => {
             Record::new(Level::Info, Category::Store, Operation::STORE_OPEN)
-                .field(Field::Millis("duration", logging::millis(started)))
+                .field(Field::Millis("duration", millis(started)))
                 .field(Field::Flag("opened", true))
                 .emit();
             Ok(Mutex::new(store))
@@ -60,7 +60,7 @@ fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
         Err(err) => {
             Record::new(Level::Error, Category::Store, Operation::STORE_OPEN)
                 .with_error(&err)
-                .field(Field::Millis("duration", logging::millis(started)))
+                .field(Field::Millis("duration", millis(started)))
                 .emit();
             Err(format!(
                 "the calendar store {} can't be opened: {err}",
