@@ -82,7 +82,8 @@
 }
 .pill:disabled {
   cursor: not-allowed;
-  opacity: 0.55;
+  /* As disabled inputs: still readable (ADR 0014). */
+  opacity: 0.75;
 }
 .pill.chosen {
   border-color: var(--accent);

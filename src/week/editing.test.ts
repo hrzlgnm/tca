@@ -4862,6 +4862,10 @@ test('the finder shows each attendee’s busy time and never shows unknown as fr
     to: '2026-12-23T00:00',
     unavailable: null,
   })
+  // The button says the finder is open, and what it controls.
+  const toggle = within(popover).getByRole('button', { name: 'Find a time…' })
+  expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  expect(toggle.getAttribute('aria-controls')).toBe('find-a-time')
   const mine = await within(popover).findByRole('group', { name: /^You/ })
   expect(mine.getAttribute('aria-label')).toContain('busy 08:00–09:00')
   const ann = within(popover).getByRole('group', { name: /^Ann/ })

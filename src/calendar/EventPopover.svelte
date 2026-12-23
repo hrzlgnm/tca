@@ -1799,6 +1799,8 @@
             <button
               type="button"
               class="pill"
+              aria-expanded={finding}
+              aria-controls="find-a-time"
               onclick={() => {
                 // An address still in the field is one of the attendees.
                 if (commitAttendee()) finding = true

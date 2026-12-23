@@ -262,8 +262,9 @@
   }
 
   const resize = (by: number) => {
-    duration = Math.max(15, Math.min(duration + by, wallEnd - slot))
-    if (duration === wallEnd - slot) slot = Math.min(slot, wallEnd - duration)
+    // Shrinking never clamps to the week's end: only growing is bounded.
+    duration =
+      by < 0 ? Math.max(15, duration + by) : Math.max(15, Math.min(duration + by, wallEnd - slot))
   }
 
   const unknown = $derived(rows.filter((row) => row.unknown))
@@ -289,7 +290,7 @@
   })
 </script>
 
-<section class="finder" aria-label="Find a time" bind:this={section} tabindex="-1">
+<section id="find-a-time" class="finder" aria-label="Find a time" bind:this={section} tabindex="-1">
   <div class="head">
     <h2>Find a time</h2>
     <button type="button" class="pill" aria-label="Close find a time" onclick={onclose}>×</button>
@@ -429,7 +430,9 @@
   }
   .track {
     background: var(--surface);
-    border: 1px solid var(--line);
+    /* The control's own border, not a divider: the track's extent must be
+     * perceivable on the same-coloured surface (ADR 0014). */
+    border: 1px solid var(--muted);
     border-radius: 3px;
     flex: 1;
     height: 0.9rem;

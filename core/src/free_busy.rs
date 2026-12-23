@@ -628,28 +628,19 @@ fn calendar_answers(text: &str) -> Vec<Component> {
         };
         let name = head.split(';').next().unwrap_or(head).trim();
         if name.eq_ignore_ascii_case("BEGIN") && value.trim().eq_ignore_ascii_case("VFREEBUSY") {
+            // A nested component is no VFREEBUSY either: close the open one
+            // first, so its busy periods are never dropped.
+            if in_freebusy {
+                found.push(component(&attendees, &mut periods, unreadable));
+            }
             in_freebusy = true;
             attendees.clear();
-            periods.clear();
             unreadable = false;
         } else if name.eq_ignore_ascii_case("END")
             && value.trim().eq_ignore_ascii_case("VFREEBUSY")
             && in_freebusy
         {
-            let mut who: Vec<String> = vec![];
-            for attendee in &attendees {
-                if !who.iter().any(|seen| same_address(seen, attendee)) {
-                    who.push(attendee.clone());
-                }
-            }
-            found.push(Component {
-                who,
-                answer: Answer {
-                    busy: std::mem::take(&mut periods),
-                    unknown: unreadable
-                        .then(|| "the server sent busy times tca can't read".to_owned()),
-                },
-            });
+            found.push(component(&attendees, &mut periods, unreadable));
             in_freebusy = false;
         } else if in_freebusy && name.eq_ignore_ascii_case("ATTENDEE") {
             attendees.push(value.trim().to_owned());
@@ -660,6 +651,24 @@ fn calendar_answers(text: &str) -> Vec<Component> {
         }
     }
     found
+}
+
+/// The component the open accumulators hold: the deduplicated attendees and
+/// one shared answer.
+fn component(attendees: &[String], periods: &mut Vec<(i64, i64)>, unreadable: bool) -> Component {
+    let mut who: Vec<String> = vec![];
+    for attendee in attendees {
+        if !who.iter().any(|seen| same_address(seen, attendee)) {
+            who.push(attendee.clone());
+        }
+    }
+    Component {
+        who,
+        answer: Answer {
+            busy: std::mem::take(periods),
+            unknown: unreadable.then(|| "the server sent busy times tca can't read".to_owned()),
+        },
+    }
 }
 
 /// One FREEBUSY line's periods, FBTYPE aside: FREE is no busy time, and an
@@ -1379,6 +1388,22 @@ mod tests {
         assert_eq!(
             answers[0].unknown.as_deref(),
             Some("the server gave no answer for this attendee")
+        );
+    }
+
+    #[test]
+    fn a_nested_freebusy_component_does_not_discard_the_open_one() {
+        let body = "BEGIN:VCALENDAR\r\nBEGIN:VFREEBUSY\r\n\
+                    ATTENDEE:mailto:one@example.org\r\n\
+                    FREEBUSY:20261214T100000Z/20261214T110000Z\r\n\
+                    BEGIN:VFREEBUSY\r\nEND:VFREEBUSY\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n";
+        let answers = read_answer(body, &asked(&["one@example.org"]));
+        assert_eq!(
+            answers[0].busy,
+            vec![(
+                ical_utc("20261214T100000Z").unwrap(),
+                ical_utc("20261214T110000Z").unwrap()
+            )]
         );
     }
 
