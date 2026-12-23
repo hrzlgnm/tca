@@ -33,10 +33,13 @@ fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
     let started = std::time::Instant::now();
     // The effective identifier, not the configured one: dev and manually
     // built binaries must never open the release Store (issue #168).
-    let data_dir = app
-        .path()
-        .data_dir()
-        .map_err(|err| format!("tca has no folder for its data: {err}"))?;
+    let data_dir = app.path().data_dir().map_err(|err| {
+        Record::new(Level::Error, Category::Store, Operation::STORE_OPEN)
+            .field(Field::Kind("no_data_dir"))
+            .field(Field::Millis("duration", millis(started)))
+            .emit();
+        format!("tca has no folder for its data: {err}")
+    })?;
     let dir = identity::data_dir_for(&data_dir, identity::effective_identifier());
     if let Err(err) = std::fs::create_dir_all(&dir) {
         Record::new(Level::Error, Category::Store, Operation::STORE_OPEN)
