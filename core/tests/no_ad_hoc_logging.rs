@@ -18,11 +18,10 @@ fn root() -> PathBuf {
 }
 
 fn collect(dir: &Path, keep: &dyn Fn(&Path) -> bool, found: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    // An unreadable tree fails the gate instead of passing it unscanned.
+    let entries = fs::read_dir(dir).unwrap_or_else(|err| panic!("{}: {err}", dir.display()));
+    for entry in entries {
+        let path = entry.expect("a readable directory entry").path();
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -40,7 +39,8 @@ fn collect(dir: &Path, keep: &dyn Fn(&Path) -> bool, found: &mut Vec<PathBuf>) {
 fn offending(paths: Vec<PathBuf>, needles: &[&str]) -> Vec<String> {
     let mut found = Vec::new();
     for path in paths {
-        let text = fs::read_to_string(&path).unwrap_or_default();
+        let text =
+            fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
         for (number, line) in text.lines().enumerate() {
             if needles.iter().any(|needle| line.contains(needle)) {
                 found.push(format!(
@@ -53,6 +53,12 @@ fn offending(paths: Vec<PathBuf>, needles: &[&str]) -> Vec<String> {
         }
     }
     found
+}
+
+#[test]
+#[should_panic(expected = "no-such-dir")]
+fn a_missing_directory_fails_the_gate() {
+    collect(&root().join("no-such-dir"), &|_| true, &mut Vec::new());
 }
 
 #[test]

@@ -83,6 +83,9 @@ const ERROR_FIELDS: Record<ErrorField, true> = {
   until: true,
 }
 
+/** A diagnostic reference as the core writes it and the log accepts it. */
+const DIAGNOSTIC_ID = /^[0-9a-f]{1,16}$/
+
 /** A rejected command's ApiError, or one made from whatever else was
  * thrown. The kind is passed through as the core sent it (it owns the
  * vocabulary); a field outside the enum is dropped, and the optional
@@ -90,14 +93,17 @@ const ERROR_FIELDS: Record<ErrorField, true> = {
 export function apiError(err: unknown): ApiError {
   if (err && typeof err === 'object' && 'kind' in err && 'message' in err) {
     const { kind, message, field, tried, diagnosticId } = err as Record<string, unknown>
-    const reference = typeof diagnosticId === 'string' ? diagnosticId : undefined
+    // Only internal failures have a reference.
+    const reference =
+      kind === 'internal' && typeof diagnosticId === 'string' && DIAGNOSTIC_ID.test(diagnosticId)
+        ? diagnosticId
+        : undefined
     // The core's internal failures always carry a reference and are never
     // shown raw: the generic message plus the reference that finds the
     // record in the log. Without one, the frontend wrote the message itself.
-    const shown =
-      kind === 'internal' && reference
-        ? `Something went wrong inside tca (ref ${reference}).`
-        : String(message)
+    const shown = reference
+      ? `Something went wrong inside tca (ref ${reference}).`
+      : String(message)
     const error: ApiError = { kind, message: shown } as ApiError
     if (typeof field === 'string' && Object.hasOwn(ERROR_FIELDS, field))
       error.field = field as ErrorField
