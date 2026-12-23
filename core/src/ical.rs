@@ -383,6 +383,41 @@ impl EventClass {
     }
 }
 
+/// Whether an Event blocks the user's time, as the iCalendar `TRANSP`
+/// property states it. An absent property is [`Busy`](Self::Busy); a value
+/// tca does not know is Busy too, the standard's default (RFC 5545
+/// §3.8.2.7).
+#[derive(specta::Type, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EventTransparency {
+    #[default]
+    Busy,
+    Free,
+}
+
+impl EventTransparency {
+    /// Reads a written `TRANSP` value, case aside. Only `TRANSPARENT` is
+    /// free; anything else, absent included, is busy.
+    pub fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some(value) if value.trim().eq_ignore_ascii_case("TRANSPARENT") => Self::Free,
+            _ => Self::Busy,
+        }
+    }
+
+    /// The iCalendar value written for it.
+    pub fn as_ical(self) -> &'static str {
+        match self {
+            Self::Busy => "OPAQUE",
+            Self::Free => "TRANSPARENT",
+        }
+    }
+
+    pub fn is_free(self) -> bool {
+        self == Self::Free
+    }
+}
+
 /// A simple repeat rule, as the popover edits it. The core writes it as an
 /// `RRULE`; the UI never spells one itself.
 #[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -562,6 +597,10 @@ pub struct Changes {
     /// The Event's CLASS, written explicitly (a `Public` clears a
     /// non-public value by writing `CLASS:PUBLIC`).
     pub class: Option<EventClass>,
+    /// Whether the Event blocks the user's time (`TRANSP`). `Free` writes
+    /// `TRANSP:TRANSPARENT`; `Busy` writes `TRANSP:OPAQUE` explicitly, so
+    /// an Override does not fall back to a free Series.
+    pub transparency: Option<EventTransparency>,
     /// Start and end as instants (Unix seconds), written back on each
     /// line's own clock.
     pub times: Option<(i64, i64)>,
@@ -602,6 +641,9 @@ impl Changes {
             categories: self.categories.clone(),
             reminders: self.reminders.clone(),
             all_day: self.all_day,
+            // The user's own mark, like Reminders and Categories: on its
+            // own it raises no SEQUENCE.
+            transparency: self.transparency,
             event_uid: self.event_uid.clone(),
             attendees: if self.attendees.iter().all(resends) {
                 self.attendees.clone()
@@ -704,6 +746,9 @@ struct BeforeEdit {
     /// The Primary's CLASS exactly as written, case and all: propagation
     /// compares written values, not the parsed display fallback.
     class: Option<String>,
+    /// The Primary's TRANSP exactly as written, or none when it writes
+    /// none (busy): propagation compares written values.
+    transparency: Option<String>,
     times: Option<(i64, i64)>,
 }
 
@@ -2719,6 +2764,10 @@ impl EventResource {
                 .primary()
                 .and_then(|primary| prop_line(primary, "CLASS"))
                 .map(|line| line.raw_value_str().into_owned()),
+            transparency: self
+                .primary()
+                .and_then(|primary| prop_line(primary, "TRANSP"))
+                .map(|line| line.raw_value_str().into_owned()),
             times: if was_series { self.times() } else { None },
         };
         let times = match changes.times {
@@ -2763,6 +2812,9 @@ impl EventResource {
         }
         if let Some(class) = changes.class {
             set_class(primary, class);
+        }
+        if let Some(transparency) = changes.transparency {
+            set_transparency(primary, transparency);
         }
         if let Some(reminders) = changes.reminders.as_deref() {
             set_reminders(primary, reminders);
@@ -2968,6 +3020,16 @@ impl EventResource {
                 })
             {
                 set_class(component, class);
+            }
+            // Same rule for TRANSP: an Override that writes its own choice
+            // keeps it, one that mirrors the Series' written value follows.
+            if let Some(transparency) = changes.transparency
+                && let Some(old) = &was.transparency
+                && prop_line(component, "TRANSP").is_some_and(|line| {
+                    line.raw_value_str().trim().eq_ignore_ascii_case(old.trim())
+                })
+            {
+                set_transparency(component, transparency);
             }
             let (Some((_, delta_dur)), Some(clock)) = (shift, &clock) else {
                 continue;
@@ -3316,6 +3378,9 @@ impl EventResource {
         }
         if let Some(class) = changes.class {
             set_class(component, class);
+        }
+        if let Some(transparency) = changes.transparency {
+            set_transparency(component, transparency);
         }
         if let Some(reminders) = changes.reminders.as_deref() {
             set_reminders(component, reminders);
@@ -3803,6 +3868,18 @@ impl EventResource {
                 .or_else(|| self.primary().and_then(class_in))
                 .unwrap_or_default(),
             None => self.edited().and_then(class_in).unwrap_or_default(),
+        }
+    }
+
+    /// The effective TRANSP of the Occurrence `recurrence_id` names: its
+    /// Override's own value when that writes one, else the Primary's, else
+    /// Busy. A value tca does not know reads as Busy.
+    pub fn transparency(&self, recurrence_id: &str) -> EventTransparency {
+        match self.occurrence(recurrence_id) {
+            Some(component) => transparency_in(component)
+                .or_else(|| self.primary().and_then(transparency_in))
+                .unwrap_or_default(),
+            None => self.edited().and_then(transparency_in).unwrap_or_default(),
         }
     }
 
@@ -5491,6 +5568,21 @@ fn class_in(component: &IcalCst<'_>) -> Option<EventClass> {
     prop_line(component, "CLASS").map(|line| EventClass::parse(&line.raw_value_str()))
 }
 
+/// A component's TRANSP, when it writes one: the first TRANSP line's value.
+fn transparency_in(component: &IcalCst<'_>) -> Option<EventTransparency> {
+    prop_line(component, "TRANSP").map(|line| EventTransparency::parse(Some(&line.raw_value_str())))
+}
+
+/// Sets a component's TRANSP, adding the line when it has none. Busy is
+/// written explicitly (`OPAQUE`) rather than removed, so an Override keeps
+/// its own choice instead of inheriting a free Series.
+fn set_transparency(component: &mut IcalCst<'_>, transparency: EventTransparency) {
+    if prop_line(component, "TRANSP").is_none() {
+        component.push_line(IcalLine::text("TRANSP", transparency.as_ical()));
+    }
+    set_prop(component, "TRANSP", transparency.as_ical());
+}
+
 /// Sets a component's CLASS, adding the line when it has none.
 fn set_class(component: &mut IcalCst<'_>, class: EventClass) {
     if prop_line(component, "CLASS").is_none() {
@@ -5858,6 +5950,9 @@ fn people_in(component: &IcalCst<'_>) -> People {
 fn shared_text(component: &IcalCst<'static>) -> String {
     let mut shared = component.clone();
     remove_prop(&mut shared, "CATEGORIES");
+    // The user's own Busy/Free mark is no revision of the meeting, even
+    // beside a field that was sent unchanged.
+    remove_prop(&mut shared, "TRANSP");
     shared.items.retain(|item| {
         !matches!(item, IcalItem::Component(child) if child
             .begin

@@ -16,6 +16,7 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     description: null,
     categories: [],
     class: 'public',
+    transparency: 'busy',
     allDay: false,
     start: at(startUtc),
     end: at(endUtc),

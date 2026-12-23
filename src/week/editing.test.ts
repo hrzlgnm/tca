@@ -4,7 +4,7 @@
 // Creating, viewing and editing Events in the week view (decision #12),
 // driven through the DOM against a mocked core.
 
-import { mdiLock, mdiShieldLock } from '@mdi/js'
+import { mdiClockOutline, mdiLock, mdiShieldLock } from '@mdi/js'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { EventFields, MutationResult, OccurrenceDetail, OccurrenceView } from '../contract'
@@ -636,7 +636,8 @@ test('a Series nudge stages on the card and asks its scope once, this one first'
     id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
     isSeries: true,
   })
-  const sent = serve([weekly])
+  let current = weekly
+  const sent = serve([], { get_calendar_range: () => ({ occurrences: [current] }) })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Weekly/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
@@ -647,6 +648,13 @@ test('a Series nudge stages on the card and asks its scope once, this one first'
   await fireEvent.keyDown(window, { key: 'Enter' })
   const scope = await screen.findByRole('listbox', { name: /Move: which/ })
   expect(within(scope).getByRole('option', { selected: true }).textContent).toContain('This one')
+  // A reload while the question is open makes the Event free: the preview
+  // keeps its dragged times but takes the live Busy/Free mark too.
+  current = { ...weekly, transparency: 'free' }
+  await core!.emit('calendarChanged', { calendarIds: [1] })
+  await waitFor(() =>
+    expect(screen.getByRole('article', { name: /Weekly, 09:30–10:30, Free/ })).toBeTruthy(),
+  )
   expect(
     within(scope)
       .getAllByRole('option')
@@ -3800,6 +3808,73 @@ test('a read-only Invitation shows its class but offers no Class control', async
   expect(mark?.querySelector('path')?.getAttribute('d')).toBe(mdiShieldLock)
   expect(within(popover).getByText('Confidential')).toBeTruthy()
   expect(within(popover).queryByRole('combobox', { name: 'Class' })).toBeNull()
+})
+
+test('a free Event is marked on the card, and a busy one is not', async () => {
+  serve([
+    standup({ transparency: 'free' }),
+    timed('Lunch', '2026-12-16T12:00:00Z', '2026-12-16T13:00:00Z'),
+    timed('Offsite', '2026-12-17T00:00:00Z', '2026-12-18T00:00:00Z', {
+      allDay: true,
+      start: '2026-12-17',
+      end: '2026-12-18',
+      transparency: 'free',
+    }),
+  ])
+  render(WeekView, { zone: 'UTC' })
+  const free = await screen.findByRole('article', { name: /Standup/ })
+  const busy = screen.getByRole('article', { name: /Lunch/ })
+  const allDay = screen.getByRole('article', { name: /Offsite/ })
+
+  // The mark is decorative; the accessible name says free in words.
+  expect(free.getAttribute('aria-label')).toContain('Free')
+  expect(busy.getAttribute('aria-label')).not.toContain('Free')
+  const mark = free.querySelector('.lock')
+  expect(mark?.getAttribute('title')).toBe('Free')
+  expect(mark?.getAttribute('aria-hidden')).toBe('true')
+  expect(mark?.querySelector('path')?.getAttribute('d')).toBe(mdiClockOutline)
+  // The all-day bar carries the same mark as a timed card.
+  expect(allDay.querySelector('.lock path')?.getAttribute('d')).toBe(mdiClockOutline)
+  expect(busy.querySelector('.lock')).toBeNull()
+})
+
+test('the popover shows busy or free and saves only a changed one', async () => {
+  const sent = serve([standup({ transparency: 'free' })])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const picker = within(popover).getByRole('combobox', { name: 'Show as' })
+  expect(picker.textContent).toContain('Free')
+  // Saving the choice it already has is no edit at all.
+  await fireEvent.click(within(popover).getByRole('button', { name: /Save/ }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(sent).toEqual([])
+})
+
+test('choosing Busy or Free saves it like any other field', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Show as' }))
+  await fireEvent.click(
+    within(within(popover).getByRole('listbox', { name: 'Show as' })).getByRole('option', {
+      name: 'Free',
+    }),
+  )
+  await fireEvent.click(within(popover).getByRole('button', { name: /Save/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][0]).toBe('update_event')
+  expect((sent[0][1].fields as EventFields).transparency).toBe('free')
+})
+
+test('a read-only Invitation shows that it is free but offers no Show as control', async () => {
+  serve([standup({ transparency: 'free', readOnly: true, isInvitation: true })])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  expect(within(popover).getByText(/Free/)).toBeTruthy()
+  expect(within(popover).queryByRole('combobox', { name: 'Show as' })).toBeNull()
 })
 
 test('the popover adds and removes Category chips, and Enter adds instead of saving', async () => {

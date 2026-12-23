@@ -138,11 +138,11 @@ impl Intent {
     /// never apply, so it becomes the user's to discard.
     pub fn from_stored(kind: &str, intent: &Value) -> Option<Self> {
         let version = intent.get("v").and_then(Value::as_i64);
-        // v2 to v7 only ever mark Changes (see `with_changes`).
+        // v2 to v8 only ever mark Changes (see `with_changes`).
         if version != Some(1)
             && !(matches!(
                 version,
-                Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7)
+                Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7) | Some(8)
             ) && matches!(kind, "edit" | "override" | "move" | "split"))
         {
             return None;
@@ -477,6 +477,12 @@ fn changes_in(intent: &Value) -> Option<Changes> {
             .get("class")
             .and_then(Value::as_str)
             .map(EventClass::parse),
+        // Stored with its serde spelling ("busy"/"free"), not the iCalendar
+        // OPAQUE/TRANSPARENT.
+        transparency: intent
+            .get("transparency")
+            .and_then(Value::as_str)
+            .and_then(|value| serde_json::from_value(json!(value)).ok()),
         times: instant("start").zip(instant("end")),
         reminders: intent
             .get("reminders")
@@ -517,8 +523,8 @@ fn changes_in(intent: &Value) -> Option<Changes> {
 /// v2 reader accepts but silently drops. Version 4 adds Categories, which
 /// a v3 reader would silently drop too. Version 5 adds the Event class,
 /// which a v4 reader would drop the same way. Version 6 adds the repeat
-/// rule, which a v5 reader would drop too, and version 7 the organizer and
-/// attendee edits.
+/// rule, which a v5 reader would drop too, version 7 the organizer and
+/// attendee edits, and version 8 whether the Event blocks the user's time.
 fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
     let mut version = 1;
     if let Some(changes) = changes {
@@ -539,6 +545,10 @@ fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
         if let Some(class) = changes.class {
             payload["class"] = json!(class);
             version = 5;
+        }
+        if let Some(transparency) = changes.transparency {
+            payload["transparency"] = json!(transparency);
+            version = 8;
         }
         if let Some((start, end)) = changes.times {
             payload["start"] = json!(start);
@@ -564,11 +574,11 @@ fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
         }
         if let Some(organizer) = &changes.organizer {
             payload["organizer"] = json!(organizer);
-            version = 7;
+            version = version.max(7);
         }
         if !changes.attendees.is_empty() {
             payload["attendees"] = json!(changes.attendees);
-            version = 7;
+            version = version.max(7);
         }
         if let Some(uid) = &changes.event_uid {
             payload["event_uid"] = json!(uid);

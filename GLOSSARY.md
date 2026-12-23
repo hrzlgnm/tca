@@ -52,6 +52,10 @@ _Avoid_: Appointment, entry, item
 An Event's iCalendar `CLASS`: public, private or confidential. A Private Event's card shows a lock and a Confidential one a shield with a lock, while a Public Event carries no mark; a non-public Event's read-only details show the same mark and name the class, and its editable form sets it like any other field. An absent `CLASS` is public, and a value tca does not know reads as confidential. An indication only for display: tca never hides a private Event's title or details. For tracking it is a gate: a non-public Event is never Trackable.
 _Avoid_: Visibility, privacy flag, ACL
 
+**Busy/Free**:
+Whether an Event blocks the user's time, as the iCalendar `TRANSP` property states it: `TRANSPARENT` is free, while `OPAQUE`, an absent value and a value tca does not know are busy. A free Event's card carries a clock mark and its accessible name says Free, and its details say it does not block time; the form offers the choice as "Show as". It is the user's own mark, like Reminders and Categories, so alone it never raises a meeting's SEQUENCE, and a Series edit reaches Overrides by the same rule as the Event class.
+_Avoid_: Availability, status, out-of-office
+
 **Description**:
 An Event's free text: its iCalendar DESCRIPTION property, shown on its card and in its popover and edited beside title and location. Not a Time entry's text, which is a separate field of the Time tracker.
 _Avoid_: Notes, details, body

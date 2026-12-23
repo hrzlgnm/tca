@@ -11,6 +11,7 @@
     CalendarView,
     EventClass,
     EventFields,
+    EventTransparency,
     InvitationChange,
     OccurrenceDetail,
     OccurrenceView,
@@ -34,6 +35,8 @@
     categories: string[]
     /** The Event's class as it now is. */
     class: EventClass
+    /** Whether it blocks the user's time, as it now is. */
+    transparency: EventTransparency
     reminders?: number[]
     calendarId: number
     /** How long it really lasts, in minutes: across a fall-back the
@@ -74,6 +77,7 @@
   import TimeField from '../shared/TimeField.svelte'
   import Icon from '../Icon.svelte'
   import { CLASS_LABEL, CLASS_ICON, EVENT_CLASSES } from './event-class'
+  import { TRANSPARENCY_LABEL, EVENT_TRANSPARENCIES } from './event-transparency'
   import { spellcheck } from '../spell/spellcheck'
   import type { ApiError, AttendeeInput, ErrorField } from '../contract'
   import { attendeeSummary, inputsOf, parseAttendee, sameAddress, sameAttendees } from './attendees'
@@ -241,6 +245,7 @@
     }
   }
   let eventClass = $state<EventClass>('public')
+  let eventTransparency = $state<EventTransparency>('busy')
   let day = $state('')
   let endDay = $state('')
   let toDay = $state('')
@@ -516,6 +521,9 @@
         categories = next.categories
       }
       if (!filled || eventClass === filled.class) eventClass = next.class
+      if (!filled || eventTransparency === filled.transparency) {
+        eventTransparency = next.transparency
+      }
       day = keep(day, filled ? splitWall(filled.start).day : undefined, splitWall(next.start).day)
       alignedDay = keep(
         alignedDay,
@@ -611,6 +619,10 @@
   const readOnly = $derived(occurrence?.readOnly ?? false)
   /** The class as it now is, for the read-only details. */
   const shownClass = $derived(detail?.occurrence.class ?? occurrence?.class ?? 'public')
+  /** Whether it blocks time, as it now is, for the read-only details. */
+  const shownTransparency = $derived(
+    detail?.occurrence.transparency ?? occurrence?.transparency ?? 'busy',
+  )
   const choices = $derived(
     calendars.filter((calendar) => !calendar.gone && !calendar.readOnly && !calendar.disabled),
   )
@@ -949,6 +961,9 @@
       changed.attendees = { before: attendeesBefore, after: attendees }
     }
     if (isNew ? eventClass !== 'public' : eventClass !== draft.class) changed.class = eventClass
+    if (isNew ? eventTransparency !== 'busy' : eventTransparency !== draft.transparency) {
+      changed.transparency = eventTransparency
+    }
     if (!allDay && (isNew || timesTouched || switchingKind)) {
       changed.start = endpoint(
         start,
@@ -1267,6 +1282,9 @@
           </span>
           {CLASS_LABEL[shownClass]}
         </p>
+      {/if}
+      {#if shownTransparency === 'free'}
+        <p class="repeat-note">Free: does not block your time</p>
       {/if}
       <p class="muted">{calendarName}</p>
       {#if detail && !calendarWritable}
@@ -1738,6 +1756,17 @@
           label="Class"
           choices={EVENT_CLASSES.map((value) => ({ value, label: CLASS_LABEL[value] }))}
           bind:value={eventClass}
+        />
+      </div>
+      <div class="class-field">
+        <span>Show as</span>
+        <ListPicker
+          label="Show as"
+          choices={EVENT_TRANSPARENCIES.map((value) => ({
+            value,
+            label: TRANSPARENCY_LABEL[value],
+          }))}
+          bind:value={eventTransparency}
         />
       </div>
       {#if detail?.meetingUrl}

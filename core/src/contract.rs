@@ -23,7 +23,8 @@ use crate::{
     editing,
     ical::{
         AttendeeChange, AttendeeRole, CalendarReminder, Changes, Edit, EventClass, EventResource,
-        Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceProblem, RecurrenceView, When,
+        EventTransparency, Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceProblem,
+        RecurrenceView, When,
     },
     import,
     intent::Intent,
@@ -161,6 +162,9 @@ pub struct OccurrenceView {
     pub categories: Vec<String>,
     /// Its effective CLASS: its own, else the Series', else Public.
     pub class: EventClass,
+    /// Whether it blocks the user's time: its own TRANSP, else the
+    /// Series', else Busy.
+    pub transparency: EventTransparency,
     pub all_day: bool,
     pub start: Moment,
     pub end: Moment,
@@ -1743,6 +1747,8 @@ pub struct EventFields {
     pub categories: Option<Vec<String>>,
     /// The Event's CLASS; `null` leaves it as it is.
     pub class: Option<EventClass>,
+    /// Whether the Event blocks the user's time; `null` leaves it as it is.
+    pub transparency: Option<EventTransparency>,
     pub start: Option<TimeEdit>,
     pub end: Option<TimeEdit>,
     #[serde(default)]
@@ -1775,6 +1781,10 @@ pub struct NewEvent {
     /// The Event's CLASS; absent writes none (it reads as Public).
     #[serde(default)]
     pub class: Option<EventClass>,
+    /// Whether the Event blocks the user's time; absent is busy, and
+    /// written without a TRANSP line.
+    #[serde(default)]
+    pub transparency: Option<EventTransparency>,
     #[serde(default)]
     pub all_day: bool,
     /// Wall clock `YYYY-MM-DDTHH:MM`, or DATE `YYYY-MM-DD` when all_day.
@@ -1842,6 +1852,9 @@ pub fn create_event(
                 .map(|description| description.trim().to_owned()),
             categories: categories_of(new.categories.as_deref())?,
             class: new.class,
+            // A new Event is busy unless told otherwise, and busy is
+            // written without a TRANSP line.
+            transparency: new.transparency.filter(|it| it.is_free()),
             times: None,
             reminders: new.reminders.clone(),
             recurrence: new
@@ -1859,6 +1872,7 @@ pub fn create_event(
                 description: new.description.clone(),
                 categories: new.categories.clone(),
                 class: new.class,
+                transparency: new.transparency.filter(|it| it.is_free()),
                 start: Some(new.start.clone()),
                 end: Some(new.end.clone()),
                 reminders: new.reminders.clone(),
@@ -2112,6 +2126,7 @@ pub(crate) fn changes_of(
             .map(|description| description.trim().to_owned()),
         categories: categories_of(fields.categories.as_deref())?,
         class: fields.class,
+        transparency: fields.transparency,
         times,
         reminders: fields.reminders.clone(),
         all_day: all_day && times.is_some(),
