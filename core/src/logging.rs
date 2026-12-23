@@ -204,6 +204,37 @@ impl fmt::Display for Field {
     }
 }
 
+/// The longest text a record may ever carry. Operation names are short
+/// static words; the frontend forwarder caps what it accepts with this.
+pub const MAX_TEXT: usize = 64;
+
+/// Cuts text to [`MAX_TEXT`] characters, on a character boundary.
+pub fn truncate(text: &str) -> &str {
+    match text.char_indices().nth(MAX_TEXT) {
+        Some((end, _)) => &text[..end],
+        None => text,
+    }
+}
+
+/// What an error may say about itself in a record: a closed kind and, when
+/// it has one, an HTTP status. Never its `Display` text, which routinely
+/// embeds URLs, hrefs and user values.
+pub trait Sanitized {
+    fn kind(&self) -> &'static str;
+    fn status(&self) -> Option<u16> {
+        None
+    }
+}
+
+/// The allowlisted fields for an error: its kind, and its status if any.
+pub fn error_fields(error: &(impl Sanitized + ?Sized)) -> Vec<Field> {
+    let mut fields = vec![Field::Kind(error.kind())];
+    if let Some(status) = error.status() {
+        fields.push(Field::Status(status));
+    }
+    fields
+}
+
 /// One structured log record: safe by construction, never user content.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -238,6 +269,12 @@ impl Record {
     /// of an operation running elsewhere.
     pub fn operation_id(mut self, id: u64) -> Self {
         self.operation_id = id;
+        self
+    }
+
+    /// Adds an error's sanitised fields: its kind and status, never its text.
+    pub fn with_error(mut self, error: &(impl Sanitized + ?Sized)) -> Self {
+        self.fields.extend(error_fields(error));
         self
     }
 
@@ -459,6 +496,184 @@ impl Filter {
     }
 }
 
+// The error types of the core, each answering with a closed kind and, where
+// it knows one, the HTTP status: the only way an error reaches a record.
+
+impl Sanitized for crate::api::ApiError {
+    fn kind(&self) -> &'static str {
+        use crate::api::ErrorKind;
+        match self.kind {
+            ErrorKind::Validation => "validation",
+            ErrorKind::NotFound => "not_found",
+            ErrorKind::ReadOnly => "read_only",
+            ErrorKind::NeedsLogin => "needs_login",
+            ErrorKind::Network => "network",
+            ErrorKind::DoubleBooking => "double_booking",
+            ErrorKind::StaleMapping => "stale_mapping",
+            ErrorKind::AlreadySynced => "already_synced",
+            ErrorKind::BookingUncertain => "booking_uncertain",
+            ErrorKind::Internal => "internal",
+        }
+    }
+}
+
+impl Sanitized for crate::store::StoreError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Sqlite(_) => "store_sqlite",
+            Self::Intent(_) => "store_intent",
+            Self::Parse(_) => "store_parse",
+            Self::NotALocalRow(_) => "store_row",
+        }
+    }
+}
+
+impl Sanitized for crate::store::OpenError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Io(_) => "store_io",
+            Self::Sqlite(_) => "store_sqlite",
+            Self::Corrupt(_) => "store_corrupt",
+            Self::NewerSchema { .. } => "store_newer_schema",
+        }
+    }
+}
+
+impl Sanitized for crate::sync::SyncError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Unauthorized => "unauthorized",
+            Self::PreconditionFailed => "precondition_failed",
+            Self::AlreadyExists => "already_exists",
+            Self::Forbidden => "forbidden",
+            Self::NotFound => "not_found",
+            Self::Rejected(_) => "rejected",
+            Self::Setup(_) => "setup",
+            Self::Server(_) => "server",
+            Self::Store(_) => "store",
+            Self::Dormant => "dormant",
+        }
+    }
+
+    fn status(&self) -> Option<u16> {
+        match self {
+            Self::Unauthorized => Some(401),
+            Self::PreconditionFailed | Self::AlreadyExists => Some(412),
+            Self::Forbidden => Some(403),
+            Self::NotFound => Some(404),
+            Self::Rejected(status) => Some(*status),
+            _ => None,
+        }
+    }
+}
+
+impl Sanitized for crate::dav::DavError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Unauthorized => "unauthorized",
+            Self::StaleSyncToken => "stale_sync_token",
+            Self::PreconditionFailed => "precondition_failed",
+            Self::SyncUnsupported => "sync_unsupported",
+            Self::Forbidden => "forbidden",
+            Self::AlreadyExists => "already_exists",
+            Self::NotFound => "not_found",
+            Self::Rejected(_) => "rejected",
+            Self::BadRedirect(_) => "bad_redirect",
+            Self::Http(_) => "http",
+            Self::Unexpected(_) => "unexpected",
+        }
+    }
+
+    fn status(&self) -> Option<u16> {
+        match self {
+            Self::Unauthorized => Some(401),
+            Self::StaleSyncToken | Self::Forbidden => Some(403),
+            Self::PreconditionFailed | Self::AlreadyExists => Some(412),
+            Self::SyncUnsupported => Some(405),
+            Self::NotFound => Some(404),
+            Self::Rejected(status) => Some(*status),
+            Self::Http(error) => error.status().map(|status| status.as_u16()),
+            _ => None,
+        }
+    }
+}
+
+impl Sanitized for crate::account::SetupError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::InvalidAddress(_) => "invalid_address",
+            Self::Insecure(_) => "insecure",
+            Self::CredentialsInUrl => "credentials_in_url",
+            Self::NoKeyring => "no_keyring",
+            Self::NeedsServerUrl { .. } => "needs_server_url",
+            Self::WrongLogin => "wrong_login",
+            Self::NoCalendars(_) => "no_calendars",
+            Self::NoEmailAddress => "no_email_address",
+            Self::AccountExists => "account_exists",
+            Self::UnknownAccount => "unknown_account",
+            Self::Server(_) => "server",
+            Self::Keyring(_) => "keyring",
+            Self::Store(_) => "store",
+        }
+    }
+
+    fn status(&self) -> Option<u16> {
+        matches!(self, Self::WrongLogin).then_some(401)
+    }
+}
+
+impl Sanitized for crate::tracking::clockodo::TrackerError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::NoKeyring => "no_keyring",
+            Self::InvalidEmail => "invalid_email",
+            Self::WrongLogin => "wrong_login",
+            Self::RateLimited => "rate_limited",
+            Self::NeedsLogin => "needs_login",
+            Self::Refused(_) => "refused",
+            Self::AbsenceRefused { .. } => "absence_refused",
+            Self::NotFound(_) => "not_found",
+            Self::Stale(_) => "stale",
+            Self::Unreachable(_) => "unreachable",
+            Self::Uncertain(_) => "uncertain",
+            Self::Server(_) => "server",
+            Self::Keyring(_) => "keyring",
+            Self::Store(_) => "store",
+        }
+    }
+
+    fn status(&self) -> Option<u16> {
+        match self {
+            Self::WrongLogin | Self::NeedsLogin => Some(401),
+            Self::RateLimited => Some(429),
+            Self::NotFound(_) => Some(404),
+            _ => None,
+        }
+    }
+}
+
+impl Sanitized for crate::pending::PendingError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Store(_) => "store",
+            Self::Parse(_) => "parse",
+            Self::Split(_) => "split",
+            Self::WrongState(_) => "wrong_state",
+            Self::InFlight => "in_flight",
+        }
+    }
+}
+
+impl Sanitized for reqwest::Error {
+    fn kind(&self) -> &'static str {
+        "http"
+    }
+
+    fn status(&self) -> Option<u16> {
+        self.status().map(|status| status.as_u16())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -562,5 +777,98 @@ mod tests {
         assert!(Level::Warn < Level::Info);
         assert!(Level::Info < Level::Debug);
         assert!(Level::Debug < Level::Trace);
+    }
+
+    #[test]
+    fn text_is_capped_on_a_char_boundary() {
+        let long = "é".repeat(MAX_TEXT + 10);
+        assert_eq!(truncate(&long).chars().count(), MAX_TEXT);
+        assert_eq!(truncate("short"), "short");
+    }
+
+    /// Every user-related value the redaction list names, as a canary that
+    /// would stand out if it ever reached a record.
+    const CANARIES: [&str; 12] = [
+        "CANARY-event-title",
+        "CANARY@example.com",
+        "https://alice:s3cret@cal.example.com/dav/",
+        "/home/alice/.local/share/tca",
+        "/calendars/alice/work/event.ics",
+        "CANARY-UID-42",
+        "\"CANARY-ETAG\"",
+        "CANARY-sync-token",
+        "CANARY Clockodo Customer",
+        "CANARY time entry note",
+        "CANARY-password",
+        "CANARY-api-key",
+    ];
+
+    fn error_lines(canary: &str) -> Vec<String> {
+        let errors: Vec<Box<dyn Sanitized>> = vec![
+            Box::new(crate::api::ApiError::new(
+                crate::api::ErrorKind::Internal,
+                canary,
+            )),
+            Box::new(crate::store::StoreError::NotALocalRow(canary.to_string())),
+            Box::new(crate::store::OpenError::Corrupt(canary.to_string())),
+            Box::new(crate::sync::SyncError::Server(canary.to_string())),
+            Box::new(crate::sync::SyncError::Store(
+                crate::store::StoreError::NotALocalRow(canary.to_string()),
+            )),
+            Box::new(crate::account::SetupError::Server(canary.to_string())),
+            Box::new(crate::account::SetupError::InvalidAddress(
+                canary.to_string(),
+            )),
+            Box::new(crate::tracking::clockodo::TrackerError::Refused(
+                canary.to_string(),
+            )),
+            Box::new(crate::tracking::clockodo::TrackerError::Store(
+                crate::store::StoreError::NotALocalRow(canary.to_string()),
+            )),
+            Box::new(crate::pending::PendingError::WrongState(canary.to_string())),
+            Box::new(crate::dav::DavError::Unexpected(canary.to_string())),
+            Box::new(crate::dav::DavError::BadRedirect(canary.to_string())),
+        ];
+        errors
+            .iter()
+            .map(|error| {
+                Record::new(Level::Trace, Category::Sync, Operation::SYNC_RUN)
+                    .with_error(&**error)
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_whole_redaction_list_stays_out_of_records_at_maximum_verbosity() {
+        // Max verbosity keeps every category at every level ...
+        let filter = Filter::parse("trace", Level::Error);
+        for category in Category::ALL {
+            assert!(filter.enabled(category, Level::Trace));
+        }
+        // ... and the records it would keep still carry none of the list.
+        for canary in CANARIES {
+            for line in error_lines(canary) {
+                assert!(!line.contains("CANARY"), "{line}");
+                assert!(!line.contains("alice"), "{line}");
+                assert!(!line.contains("s3cret"), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_error_logs_its_kind_and_status_but_never_its_text() {
+        let record = Record::new(Level::Error, Category::Sync, Operation::SYNC_PUSH)
+            .with_error(&crate::sync::SyncError::Rejected(409));
+        assert_eq!(
+            record.fields,
+            vec![Field::Kind("rejected"), Field::Status(409)]
+        );
+        let record = Record::new(Level::Error, Category::Account, Operation::ACCOUNT_LOGIN)
+            .with_error(&crate::account::SetupError::WrongLogin);
+        assert_eq!(
+            record.fields,
+            vec![Field::Kind("wrong_login"), Field::Status(401)]
+        );
     }
 }
