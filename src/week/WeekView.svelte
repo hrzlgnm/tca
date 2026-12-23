@@ -5323,24 +5323,22 @@
     user-select: none;
     -webkit-user-select: none;
     /* The ruler the gestures snap to (#549): the hour line, then the half
-     * hour, then the quarter hour, each fainter and drawn from the step the
-     * pointer and keyboard share. Each tier starts where the stronger one is
-     * not, so a shared boundary shows one line at the hour line's weight
-     * instead of three stacked. */
-    background:
-      repeating-linear-gradient(to bottom, var(--line2) 0 1px, transparent 1px var(--hour)),
-      repeating-linear-gradient(
-        to bottom,
-        transparent 0 calc(var(--step) * 2),
-        var(--line) calc(var(--step) * 2) calc(var(--step) * 2 + 1px),
-        transparent calc(var(--step) * 2 + 1px) var(--hour)
-      ),
-      repeating-linear-gradient(
-        to bottom,
-        transparent 0 var(--step),
-        color-mix(in srgb, var(--line) 55%, transparent) var(--step) calc(var(--step) + 1px),
-        transparent calc(var(--step) + 1px) calc(var(--step) * 2)
-      );
+     * hour, then both quarter hours, each fainter and placed by the step the
+     * pointer and keyboard share. Every line has a tile of its own, an hour
+     * high, and opens it: WebKitGTK loses, doubles or smears a 1px stop
+     * further down a repeating gradient. */
+    --quarter: color-mix(in srgb, var(--line) 55%, transparent);
+    background-image:
+      linear-gradient(to bottom, var(--line2) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--line) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--quarter) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--quarter) 1px, transparent 1px);
+    background-size: 100% var(--hour);
+    background-position:
+      0 0,
+      0 calc(var(--step) * 2),
+      0 var(--step),
+      0 calc(var(--step) * 3);
   }
   .col {
     position: absolute;
