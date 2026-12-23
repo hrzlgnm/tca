@@ -91,8 +91,9 @@ export function apiError(err: unknown): ApiError {
   if (err && typeof err === 'object' && 'kind' in err && 'message' in err) {
     const { kind, message, field, tried, diagnosticId } = err as Record<string, unknown>
     const reference = typeof diagnosticId === 'string' ? diagnosticId : undefined
-    // An internal failure is never shown raw: the generic message plus the
-    // short reference that finds its record in the log.
+    // The core's internal failures always carry a reference and are never
+    // shown raw: the generic message plus the reference that finds the
+    // record in the log. Without one, the frontend wrote the message itself.
     const shown =
       kind === 'internal' && reference
         ? `Something went wrong inside tca (ref ${reference}).`
