@@ -171,7 +171,7 @@ impl fmt::Display for Operation {
 }
 
 /// One allowlisted field of a record. Every variant is a kind, a code, a
-/// number, a size, a duration or a flag; none can hold free text.
+/// number, a size, a duration, a flag or a fixed text; none may hold free text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Field {
     /// A closed label: an error kind named by the type that owns it, or a
@@ -192,8 +192,9 @@ pub enum Field {
     /// A named numeric reference in lowercase hex, matching what the UI
     /// shows (a diagnostic reference).
     Hex(&'static str, u64),
-    /// A named compile-time constant (app version, OS, panic location). The
-    /// `&'static str` lifetime means no runtime value can ever be one.
+    /// A named fixed text (app version, OS, thread kind): a literal or a
+    /// constant. `&'static str` keeps ordinary runtime strings out; never
+    /// leak one to get around it.
     Text(&'static str, &'static str),
 }
 
@@ -497,9 +498,7 @@ pub fn forward(
     if let Some(id) = reference {
         // The same operation id as the Rust record it references: the
         // frontend and core halves of one failure line up.
-        record = record
-            .field(Field::Hex("diagnostic", id as u64))
-            .operation_id(id as u64);
+        record = record.field(Field::Hex("diagnostic", id)).operation_id(id);
     }
     record.emit();
 }
@@ -539,7 +538,7 @@ fn known_error_kind(text: &str) -> Option<&'static str> {
 
 /// A diagnostic reference as a record id: short lowercase hex only, so the
 /// reference stays a number and never carries text.
-fn parse_diagnostic_id(text: &str) -> Option<i64> {
+fn parse_diagnostic_id(text: &str) -> Option<u64> {
     // Lowercase only, exactly as the shell writes it, and never a prefix of
     // a longer reference: a truncated id would name a different record.
     if text.is_empty()
@@ -550,7 +549,7 @@ fn parse_diagnostic_id(text: &str) -> Option<i64> {
     {
         return None;
     }
-    i64::from_str_radix(text, 16).ok()
+    u64::from_str_radix(text, 16).ok()
 }
 
 /// The level filter: a default level plus per-category directives, parsed
@@ -874,6 +873,10 @@ mod tests {
         }
         let (_, records) = capture(|| forward("error", "frontend", "command", None, Some("4f2a")));
         assert_eq!(records[0].fields, vec![Field::Hex("diagnostic", 0x4f2a)]);
+        // Every id the core can mint fits, up to the largest.
+        let max = format!("{:x}", u64::MAX);
+        let (_, records) = capture(|| forward("error", "frontend", "command", None, Some(&max)));
+        assert_eq!(records[0].fields, vec![Field::Hex("diagnostic", u64::MAX)]);
     }
 
     #[test]

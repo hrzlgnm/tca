@@ -140,18 +140,23 @@ test('a rejected command reads as its kind and message', () => {
     message: 'Something went wrong inside tca (ref 4f2a).',
     diagnosticId: '4f2a',
   })
-  // An unknown field is dropped; the kind passes through as the core sent it.
-  // A reference the log cannot hold is dropped: it would name no record.
+  // A reference the log cannot hold is dropped, and the message stays hidden.
   for (const diagnosticId of ['4F2A', 'not hex', '', '0123456789abcdef0'])
-    expect(apiError({ kind: 'internal', message: 'no', diagnosticId })).toEqual({
+    expect(apiError({ kind: 'internal', message: 'disk secret', diagnosticId })).toEqual({
       kind: 'internal',
-      message: 'no',
+      message: 'Something went wrong inside tca.',
     })
+  // Without one, the frontend wrote the message itself.
+  expect(apiError({ kind: 'internal', message: 'The file could not be read.' })).toEqual({
+    kind: 'internal',
+    message: 'The file could not be read.',
+  })
   // Only internal failures have one.
   expect(apiError({ kind: 'readOnly', message: 'no', diagnosticId: '4f2a' })).toEqual({
     kind: 'readOnly',
     message: 'no',
   })
+  // An unknown field is dropped; the kind passes through as the core sent it.
   expect(apiError({ kind: 'readOnly', message: 'no', field: 'nope' })).toEqual({
     kind: 'readOnly',
     message: 'no',

@@ -100,10 +100,11 @@ export function apiError(err: unknown): ApiError {
         : undefined
     // The core's internal failures always carry a reference and are never
     // shown raw: the generic message plus the reference that finds the
-    // record in the log. Without one, the frontend wrote the message itself.
-    const shown = reference
-      ? `Something went wrong inside tca (ref ${reference}).`
-      : String(message)
+    // record in the log, if the log can hold it. Without any, the frontend
+    // wrote the message itself.
+    let shown = String(message)
+    if (reference) shown = `Something went wrong inside tca (ref ${reference}).`
+    else if (kind === 'internal' && diagnosticId != null) shown = 'Something went wrong inside tca.'
     const error: ApiError = { kind, message: shown } as ApiError
     if (typeof field === 'string' && Object.hasOwn(ERROR_FIELDS, field))
       error.field = field as ErrorField
