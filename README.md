@@ -5,6 +5,21 @@ A beautiful, local-first desktop calendar for CalDAV, built with Tauri 2 and Sve
 > [!WARNING]
 > **This project is under development and not finished.** Anything may change at any time without backward compatibility.
 
+## clocko:do
+
+> **If you use the clocko:do Clock, tca is not for you.**
+>
+> Booking a Time entry in tca can stop your running clock in clocko:do. tca can't start it again, and deleting the entry doesn't bring it back: you have to restart it in clocko:do yourself.
+
+tca can connect to a [clocko:do](https://www.clockodo.com/) account with your login email and personal API key, which you find in clocko:do under Personal data. The key is kept in your system's keyring. With it you can:
+
+- see your Time entries, Absences and Nonbusiness days beside your Events, and your Target hours for the week
+- book Time entries, from an Event or without one, and edit, move or delete them
+- book Absences
+- set a color, a default Project and a default Service per Customer
+
+tca is not an official clocko:do app and is not affiliated with clocko:do.
+
 ## Building
 
 ```sh
