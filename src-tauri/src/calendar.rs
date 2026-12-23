@@ -10,11 +10,13 @@ use std::sync::Arc;
 use tauri::{AppHandle, State, async_runtime::spawn_blocking};
 use tauri_specta::Event;
 use tca_core::{
+    attendees::AttendeeInput,
     contract::{
         self, ApiError, CalendarChanged, CalendarRangeQuery, CalendarRangeView, CalendarView,
-        CategoryColorView, ErrorKind, EventFields, MutationResult, NewEvent, OccurrenceDetail,
-        OccurrenceId, PendingChangeView, PersonSuggestion, Scope, SyncStatus,
+        CategoryColorView, ErrorKind, EventFields, FreeBusyView, MutationResult, NewEvent,
+        OccurrenceDetail, OccurrenceId, PendingChangeView, PersonSuggestion, Scope, SyncStatus,
     },
+    free_busy,
     invitation_changes::{self, InvitationChange},
     mutex::lock,
     store::{CalendarId, Store},
@@ -416,6 +418,64 @@ async fn move_destination(accounts: &Shared<'_>, change_id: i64) -> Option<i64> 
     .await
     .ok()
     .flatten()
+}
+
+/// Asks when the attendees are free, with the user's own busy time:
+/// `from`/`to` are wall clock in the Display zone. A server that can't be
+/// asked leaves the dialog usable and says why in `unavailable`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn get_free_busy(
+    accounts: Shared<'_>,
+    calendar_id: i64,
+    attendees: Vec<AttendeeInput>,
+    from: String,
+    to: String,
+    display_zone: String,
+    exclude: Option<OccurrenceId>,
+) -> Result<FreeBusyView, ApiError> {
+    let accounts = Arc::clone(&accounts);
+    spawn_blocking(move || {
+        let store = accounts
+            .store
+            .as_ref()
+            .map_err(|message| ApiError::new(ErrorKind::Internal, message.clone()))?;
+        // The keyring is read outside the store lock, and only for the
+        // Account that owns the Calendar.
+        let account = {
+            let store = lock(store);
+            let calendar = store
+                .calendar(CalendarId::from_raw(calendar_id))?
+                .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
+            match calendar.account {
+                Some(id) => store.account(id)?,
+                None => None,
+            }
+        };
+        let login = account.and_then(|account| {
+            accounts
+                .setup
+                .password(&account)
+                .ok()
+                .flatten()
+                .map(|password| free_busy::Login {
+                    username: account.username.clone(),
+                    password,
+                })
+        });
+        free_busy::query(
+            store,
+            login.as_ref(),
+            CalendarId::from_raw(calendar_id),
+            &attendees,
+            &from,
+            &to,
+            &display_zone,
+            exclude.as_ref(),
+        )
+    })
+    .await
+    .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?
 }
 
 #[tauri::command]

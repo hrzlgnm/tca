@@ -326,6 +326,7 @@ pub(crate) fn view(
             .filter(|description| !description.is_empty()),
         categories: local.event.categories(&written),
         class: local.event.class(&written),
+        transparency: local.event.transparency(&written),
         all_day,
         start,
         end,

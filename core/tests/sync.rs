@@ -1719,6 +1719,8 @@ fn refresh_stores_the_principals_addresses_in_order() {
       <d:href>mailto:primary@example.org</d:href>
       <d:href>mailto:alias@example.org</d:href>
     </c:calendar-user-address-set>
+    <c:schedule-inbox-URL><d:href>/p/inbox/</d:href></c:schedule-inbox-URL>
+    <c:schedule-outbox-URL><d:href>/p/outbox/</d:href></c:schedule-outbox-URL>
   </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
 </d:multistatus>"#;
     const CALENDARS: &str = r#"<?xml version="1.0"?>
@@ -1747,6 +1749,14 @@ fn refresh_stores_the_principals_addresses_in_order() {
         lock(&store).account_user_addresses(creds.account).unwrap(),
         ["mailto:primary@example.org", "mailto:alias@example.org"],
         "in the server's order: the first is primary"
+    );
+    // A refresh stores the scheduling capability with the outbox: a server
+    // that gained it shows the Finder without a re-login.
+    let account = lock(&store).accounts().unwrap().remove(0);
+    assert!(account.scheduling_available);
+    assert_eq!(
+        account.outbox_url.as_deref(),
+        Some(format!("{base}p/outbox/").as_str())
     );
 }
 

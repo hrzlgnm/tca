@@ -23,7 +23,8 @@ use crate::{
     editing,
     ical::{
         AttendeeChange, AttendeeRole, CalendarReminder, Changes, Edit, EventClass, EventResource,
-        Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceProblem, RecurrenceView, When,
+        EventTransparency, Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceProblem,
+        RecurrenceView, When,
     },
     import,
     intent::Intent,
@@ -161,6 +162,9 @@ pub struct OccurrenceView {
     pub categories: Vec<String>,
     /// Its effective CLASS: its own, else the Series', else Public.
     pub class: EventClass,
+    /// Whether it blocks the user's time: its own TRANSP, else the
+    /// Series', else Busy.
+    pub transparency: EventTransparency,
     pub all_day: bool,
     pub start: Moment,
     pub end: Moment,
@@ -194,6 +198,50 @@ pub struct OccurrenceView {
     pub changed: bool,
     pub pending: bool,
     pub conflict: bool,
+}
+
+/// One block of time an attendee is busy, as wall clock in the Display
+/// zone (`YYYY-MM-DDTHH:MM`).
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BusyPeriod {
+    /// Wall clock in the Display zone, `YYYY-MM-DDTHH:MM`.
+    pub start: String,
+    pub end: String,
+    /// The same endpoints as RFC 3339 UTC instants: across a DST change the
+    /// wall clock may read backwards, the instants never do.
+    pub start_utc: String,
+    pub end_utc: String,
+}
+
+/// One attendee's availability for a meeting being planned.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttendeeAvailability {
+    pub address: String,
+    pub name: Option<String>,
+    /// Busy blocks inside the asked range, merged and in order.
+    pub busy: Vec<BusyPeriod>,
+    /// Why the answer is not complete, when it isn't (a failed query, or a
+    /// busy list cut at the cap): never read as free.
+    pub unknown: Option<String>,
+    /// Required attendees decide a common free time; optional ones don't.
+    pub required: bool,
+}
+
+/// What the find-a-time dialog shows: the attendees' busy time, the user's
+/// own, and why the server couldn't be asked when it couldn't.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FreeBusyView {
+    pub attendees: Vec<AttendeeAvailability>,
+    pub own: Vec<BusyPeriod>,
+    /// The asked range, wall clock in the Display zone.
+    pub from: String,
+    pub to: String,
+    /// Why nobody could be asked, when nobody could: the own row still
+    /// stands.
+    pub unavailable: Option<String>,
 }
 
 /// Whether a Reminder firing at its trigger is held back by what was
@@ -533,7 +581,8 @@ pub struct SubscriptionView {
     pub last_error: Option<String>,
 }
 
-/// Someone to suggest as an attendee: met in a past Event of the Calendar.
+/// Someone to suggest as an attendee: met in a past Event of the Calendar, or
+/// invited in it by the user.
 #[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonSuggestion {
@@ -1752,6 +1801,8 @@ pub struct EventFields {
     pub categories: Option<Vec<String>>,
     /// The Event's CLASS; `null` leaves it as it is.
     pub class: Option<EventClass>,
+    /// Whether the Event blocks the user's time; `null` leaves it as it is.
+    pub transparency: Option<EventTransparency>,
     pub start: Option<TimeEdit>,
     pub end: Option<TimeEdit>,
     #[serde(default)]
@@ -1784,6 +1835,10 @@ pub struct NewEvent {
     /// The Event's CLASS; absent writes none (it reads as Public).
     #[serde(default)]
     pub class: Option<EventClass>,
+    /// Whether the Event blocks the user's time; absent is busy, and
+    /// written without a TRANSP line.
+    #[serde(default)]
+    pub transparency: Option<EventTransparency>,
     #[serde(default)]
     pub all_day: bool,
     /// Wall clock `YYYY-MM-DDTHH:MM`, or DATE `YYYY-MM-DD` when all_day.
@@ -1851,6 +1906,9 @@ pub fn create_event(
                 .map(|description| description.trim().to_owned()),
             categories: categories_of(new.categories.as_deref())?,
             class: new.class,
+            // A new Event is busy unless told otherwise, and busy is
+            // written without a TRANSP line.
+            transparency: new.transparency.filter(|it| it.is_free()),
             times: None,
             reminders: new.reminders.clone(),
             recurrence: new
@@ -1868,6 +1926,7 @@ pub fn create_event(
                 description: new.description.clone(),
                 categories: new.categories.clone(),
                 class: new.class,
+                transparency: new.transparency.filter(|it| it.is_free()),
                 start: Some(new.start.clone()),
                 end: Some(new.end.clone()),
                 reminders: new.reminders.clone(),
@@ -2122,6 +2181,7 @@ pub(crate) fn changes_of(
             .map(|description| description.trim().to_owned()),
         categories: categories_of(fields.categories.as_deref())?,
         class: fields.class,
+        transparency: fields.transparency,
         times,
         reminders: fields.reminders.clone(),
         all_day: all_day && times.is_some(),

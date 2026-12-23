@@ -48,6 +48,7 @@
     type Choice,
     type EntryEdit,
     type EventClass,
+    type EventTransparency,
   } from '../contract'
   import { timeTrackingRange } from '../time-tracking/range'
   import {
@@ -109,6 +110,11 @@
   import { parseQuick } from '../calendar/quick'
   import { startingReminders } from '../calendar/default-reminder'
   import { CLASS_LABEL, CLASS_ICON, classMark } from '../calendar/event-class'
+  import {
+    TRANSPARENCY_LABEL,
+    TRANSPARENCY_ICON,
+    transparencyMark,
+  } from '../calendar/event-transparency'
   import { calendarEntry, leadingCategory } from '../calendar/trackable'
   import {
     mdiAccountMultiple,
@@ -774,6 +780,7 @@
       } else if (
         now &&
         (now.class !== open.class ||
+          now.transparency !== open.transparency ||
           now.categories.join('\u0000') !== open.categories.join('\u0000') ||
           now.isInvitation !== open.isInvitation ||
           now.readOnly !== open.readOnly ||
@@ -786,6 +793,7 @@
           occurrence: {
             ...open,
             class: now.class,
+            transparency: now.transparency,
             categories: now.categories,
             isInvitation: now.isInvitation,
             readOnly: now.readOnly,
@@ -798,9 +806,13 @@
           // and the draft; the popover keeps a class the user has picked.
           detail: current.detail && {
             ...current.detail,
-            occurrence: { ...current.detail.occurrence, class: now.class },
+            occurrence: {
+              ...current.detail.occurrence,
+              class: now.class,
+              transparency: now.transparency,
+            },
           },
-          draft: { ...current.draft, class: now.class },
+          draft: { ...current.draft, class: now.class, transparency: now.transparency },
         }
       }
     }
@@ -1004,9 +1016,16 @@
       .filter((occurrence) => !deletingOccurrences.has(key(occurrence)))
       .map((occurrence) => {
         const preview = moved.get(key(occurrence))?.card
-        // A preview keeps its dragged times but never a stale class: a
-        // refresh can make the Event private while the move is pending.
-        return preview ? { ...preview, class: occurrence.class } : occurrence
+        // A preview keeps its dragged times but never a stale class or
+        // Busy/Free mark: a refresh can change either while the move is
+        // pending.
+        return preview
+          ? {
+              ...preview,
+              class: occurrence.class,
+              transparency: occurrence.transparency,
+            }
+          : occurrence
       }),
   )
 
@@ -1074,6 +1093,7 @@
       description: null,
       categories: [],
       class: 'public',
+      transparency: 'busy',
       allDay: false,
       start: at(start),
       end: at(end),
@@ -1725,7 +1745,7 @@
     occurrence: OccurrenceView | null
     detail: OccurrenceDetail | null
     draft: Draft
-    focusOn?: 'title' | 'attendees'
+    focusOn?: 'title' | 'attendees' | 'find-time'
   } | null>(null)
   let anchorOf = $state<Element | null>(null)
   // A core refusal of the last save, shown in the popover it kept open.
@@ -1773,6 +1793,7 @@
                 description: detail.description ?? '',
                 categories: detail.occurrence.categories,
                 class: detail.occurrence.class,
+                transparency: detail.occurrence.transparency,
                 reminders: detail.reminders,
               },
             }
@@ -1780,7 +1801,10 @@
     }
   })
 
-  function openPopover(occurrence: OccurrenceView, focusOn: 'title' | 'attendees' = 'title') {
+  function openPopover(
+    occurrence: OccurrenceView,
+    focusOn: 'title' | 'attendees' | 'find-time' = 'title',
+  ) {
     select(occurrence)
     const times = span(occurrence) ?? {
       start: `${occurrence.start}T00:00`,
@@ -1792,6 +1816,7 @@
       description: occurrence.description ?? '',
       categories: occurrence.categories,
       class: occurrence.class,
+      transparency: occurrence.transparency,
       calendarId: occurrence.id.calendarId,
       ...times,
     }
@@ -1832,6 +1857,7 @@
         description: '',
         categories: [],
         class: 'public',
+        transparency: 'busy',
         start,
         end,
         reminders: startingReminders(calendars, target),
@@ -1869,6 +1895,7 @@
         description,
         categories,
         class: eventClass,
+        transparency,
         start: savedStart,
         end: savedEnd,
         reminders,
@@ -1891,6 +1918,7 @@
         ...(categories?.length ? { categories } : {}),
         ...(attendees?.after.length ? { attendees: attendees.after } : {}),
         ...(eventClass && eventClass !== 'public' ? { class: eventClass } : {}),
+        ...(transparency && transparency !== 'busy' ? { transparency } : {}),
       }
       // The card is there the moment Create is pressed: a preview of its
       // own, held until the core answers, then the real Occurrence replaces
@@ -3188,6 +3216,16 @@
                   icon: mdiAccountMultiple,
                   run: () => selected && openPopover(selected, 'attendees'),
                 },
+                ...(selected.allDay ||
+                !calendars.some((one) => one.id === selected.id.calendarId && one.schedules)
+                  ? []
+                  : [
+                      {
+                        label: `Find a time for “${selected.title}”…`,
+                        icon: mdiClockOutline,
+                        run: () => selected && openPopover(selected, 'find-time'),
+                      },
+                    ]),
                 ...(selected.allDay
                   ? []
                   : [
@@ -3871,6 +3909,16 @@
     </span>{/if}
 {/snippet}
 
+{#snippet freeBadge(transparency: EventTransparency)}
+  {#if TRANSPARENCY_ICON[transparency]}<span
+      class="lock"
+      aria-hidden="true"
+      title={TRANSPARENCY_LABEL[transparency]}
+    >
+      <Icon path={TRANSPARENCY_ICON[transparency]} size={12} />
+    </span>{/if}
+{/snippet}
+
 {#snippet categoryDots(categories: string[])}
   {#if categories.length}
     <span class="catdots" aria-hidden="true">
@@ -4126,6 +4174,7 @@
         {const last = $derived(cols[bar.first + bar.span - 1])}
         {const ghostBar = $derived(isGhost(bar.occurrence))}
         {const classOf = $derived(classMark(bar.occurrence.class))}
+        {const freeOf = $derived(transparencyMark(bar.occurrence.transparency))}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
         <article
           class={[
@@ -4148,10 +4197,10 @@
             ? ' ›'
             : ''}, all day{bar.occurrence.categories.length
             ? `, ${bar.occurrence.categories.join(', ')}`
-            : ''}{classOf ? `, ${classOf}` : ''}{bar.occurrence.declined ? ', declined' : ''}{bar
-            .occurrence.cancelled
-            ? ', cancelled'
-            : ''}{unsettledLabel(bar.occurrence)}"
+            : ''}{classOf ? `, ${classOf}` : ''}{freeOf ? `, ${freeOf}` : ''}{bar.occurrence
+            .declined
+            ? ', declined'
+            : ''}{bar.occurrence.cancelled ? ', cancelled' : ''}{unsettledLabel(bar.occurrence)}"
           aria-current={key(bar.occurrence) === selectedKey || undefined}
           onclick={() => ghostBar || openPopover(bar.occurrence)}
           style="left:calc({first.left}% + 3px); width:calc({last.left +
@@ -4161,8 +4210,9 @@
             : colorOf.get(bar.occurrence.id.calendarId)}"
         >
           {@render categoryDots(bar.occurrence.categories)}
-          {@render classBadge(bar.occurrence.class)}{bar.continuesBefore ? '‹' : ''}{bar.occurrence
-            .title}{bar.continuesAfter ? ' ›' : ''}
+          {@render classBadge(bar.occurrence.class)}{@render freeBadge(
+            bar.occurrence.transparency,
+          )}{bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter ? ' ›' : ''}
         </article>
       {/each}
     </div>
@@ -4222,6 +4272,7 @@
                 {const to = $derived(clockText(card.endLabel))}
                 {const ghostly = $derived(isGhost(card.occurrence))}
                 {const classOf = $derived(classMark(card.occurrence.class))}
+                {const freeOf = $derived(transparencyMark(card.occurrence.transparency))}
                 {const times = $derived(span(card.occurrence))}
                 {const day = $derived(visibleDays[card.day])}
                 <!-- Only the piece holding an end may resize it: a
@@ -4256,7 +4307,8 @@
                   aria-current={key(card.occurrence) === selectedKey || undefined}
                   aria-label="{card.occurrence.title}, {from}–{to}{card.occurrence.categories.length
                     ? `, ${card.occurrence.categories.join(', ')}`
-                    : ''}{classOf ? `, ${classOf}` : ''}{card.occurrence.declined
+                    : ''}{classOf ? `, ${classOf}` : ''}{freeOf ? `, ${freeOf}` : ''}{card
+                    .occurrence.declined
                     ? ', declined'
                     : ''}{card.occurrence.cancelled ? ', cancelled' : ''}{unsettledLabel(
                     card.occurrence,
@@ -4283,6 +4335,7 @@
                   <div class="t">
                     {@render categoryDots(card.occurrence.categories)}
                     {@render classBadge(card.occurrence.class)}
+                    {@render freeBadge(card.occurrence.transparency)}
                     {card.occurrence.title}
                   </div>
                   {#if card.end - card.start >= 0.75}

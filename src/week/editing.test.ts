@@ -4,10 +4,18 @@
 // Creating, viewing and editing Events in the week view (decision #12),
 // driven through the DOM against a mocked core.
 
-import { mdiLock, mdiShieldLock } from '@mdi/js'
+import { mdiClockOutline, mdiLock, mdiShieldLock } from '@mdi/js'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { EventFields, MutationResult, OccurrenceDetail, OccurrenceView } from '../contract'
+import type {
+  AttendeeAvailability,
+  BusyPeriod,
+  EventFields,
+  FreeBusyView,
+  MutationResult,
+  OccurrenceDetail,
+  OccurrenceView,
+} from '../contract'
 import {
   aCalendar,
   aDetail,
@@ -637,7 +645,8 @@ test('a Series nudge stages on the card and asks its scope once, this one first'
     id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
     isSeries: true,
   })
-  const sent = serve([weekly])
+  let current = weekly
+  const sent = serve([], { get_calendar_range: () => ({ occurrences: [current] }) })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Weekly/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
@@ -648,6 +657,13 @@ test('a Series nudge stages on the card and asks its scope once, this one first'
   await fireEvent.keyDown(window, { key: 'Enter' })
   const scope = await screen.findByRole('listbox', { name: /Move: which/ })
   expect(within(scope).getByRole('option', { selected: true }).textContent).toContain('This one')
+  // A reload while the question is open makes the Event free: the preview
+  // keeps its dragged times but takes the live Busy/Free mark too.
+  current = { ...weekly, transparency: 'free' }
+  await core!.emit('calendarChanged', { calendarIds: [1] })
+  await waitFor(() =>
+    expect(screen.getByRole('article', { name: /Weekly, 09:30–10:30, Free/ })).toBeTruthy(),
+  )
   expect(
     within(scope)
       .getAllByRole('option')
@@ -3803,6 +3819,73 @@ test('a read-only Invitation shows its class but offers no Class control', async
   expect(within(popover).queryByRole('combobox', { name: 'Class' })).toBeNull()
 })
 
+test('a free Event is marked on the card, and a busy one is not', async () => {
+  serve([
+    standup({ transparency: 'free' }),
+    timed('Lunch', '2026-12-16T12:00:00Z', '2026-12-16T13:00:00Z'),
+    timed('Offsite', '2026-12-17T00:00:00Z', '2026-12-18T00:00:00Z', {
+      allDay: true,
+      start: '2026-12-17',
+      end: '2026-12-18',
+      transparency: 'free',
+    }),
+  ])
+  render(WeekView, { zone: 'UTC' })
+  const free = await screen.findByRole('article', { name: /Standup/ })
+  const busy = screen.getByRole('article', { name: /Lunch/ })
+  const allDay = screen.getByRole('article', { name: /Offsite/ })
+
+  // The mark is decorative; the accessible name says free in words.
+  expect(free.getAttribute('aria-label')).toContain('Free')
+  expect(busy.getAttribute('aria-label')).not.toContain('Free')
+  const mark = free.querySelector('.lock')
+  expect(mark?.getAttribute('title')).toBe('Free')
+  expect(mark?.getAttribute('aria-hidden')).toBe('true')
+  expect(mark?.querySelector('path')?.getAttribute('d')).toBe(mdiClockOutline)
+  // The all-day bar carries the same mark as a timed card.
+  expect(allDay.querySelector('.lock path')?.getAttribute('d')).toBe(mdiClockOutline)
+  expect(busy.querySelector('.lock')).toBeNull()
+})
+
+test('the popover shows busy or free and saves only a changed one', async () => {
+  const sent = serve([standup({ transparency: 'free' })])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const picker = within(popover).getByRole('combobox', { name: 'Show as' })
+  expect(picker.textContent).toContain('Free')
+  // Saving the choice it already has is no edit at all.
+  await fireEvent.click(within(popover).getByRole('button', { name: /Save/ }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(sent).toEqual([])
+})
+
+test('choosing Busy or Free saves it like any other field', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Show as' }))
+  await fireEvent.click(
+    within(within(popover).getByRole('listbox', { name: 'Show as' })).getByRole('option', {
+      name: 'Free',
+    }),
+  )
+  await fireEvent.click(within(popover).getByRole('button', { name: /Save/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][0]).toBe('update_event')
+  expect((sent[0][1].fields as EventFields).transparency).toBe('free')
+})
+
+test('a read-only Invitation shows that it is free but offers no Show as control', async () => {
+  serve([standup({ transparency: 'free', readOnly: true, isInvitation: true })])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  expect(within(popover).getByText(/Free/)).toBeTruthy()
+  expect(within(popover).queryByRole('combobox', { name: 'Show as' })).toBeNull()
+})
+
 test('the popover adds and removes Category chips, and Enter adds instead of saving', async () => {
   const sent = serve([standup({ categories: ['Work'] })])
   render(WeekView, { zone: 'UTC' })
@@ -4595,7 +4678,10 @@ test('the organizer sees every answer and delivery, and can retry a failed one',
     'listitem',
   )
   expect(ann.textContent).toContain('Ann <ann@example.com>')
-  expect(ann.textContent).toContain('optional, accepted, delivered')
+  // The role is shown once, by the control that edits it, not also in the
+  // server summary.
+  expect(ann.textContent).toContain('accepted, delivered')
+  expect(ann.textContent?.match(/optional/g)).toHaveLength(1)
   expect(within(ann).queryByRole('button', { name: /Retry the Invitation/ })).toBeNull()
   expect(bob.textContent).toContain('no answer yet, not delivered')
   await fireEvent.click(
@@ -4641,6 +4727,73 @@ test('the organizer adds and removes attendees by keyboard, keeping the others',
   })
 })
 
+test('an added attendee is required until marked optional', async () => {
+  const { sent, popover } = await openHosted()
+  const input = within(popover).getByRole('combobox', { name: 'Add attendee' })
+  await fireEvent.input(input, { target: { value: 'cy@example.com' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  const required = within(popover).getByRole('button', { name: 'cy@example.com: required' })
+  expect(required.getAttribute('aria-pressed')).toBe('false')
+  expect(required.classList.contains('chosen')).toBe(false)
+  await fireEvent.click(required)
+  const optional = within(popover).getByRole('button', { name: 'cy@example.com: optional' })
+  expect(optional.getAttribute('aria-pressed')).toBe('true')
+  expect(optional.classList.contains('chosen')).toBe(true)
+  // The keyboard stays where it was: the toggle is not replaced by the field.
+  optional.focus()
+  await fireEvent.click(optional)
+  const again = within(popover).getByRole('button', { name: 'cy@example.com: required' })
+  expect(document.activeElement).toBe(again)
+  await fireEvent.click(again)
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toMatchObject({
+    attendees: {
+      after: [
+        { address: 'ann@example.com', role: 'optional' },
+        { address: 'bob@example.com', role: 'required' },
+        { address: 'cy@example.com', role: 'optional' },
+      ],
+    },
+  })
+})
+
+test('switching an attendee back before saving leaves nothing to save', async () => {
+  const { sent, popover } = await openHosted()
+  await fireEvent.click(within(popover).getByRole('button', { name: 'bob@example.com: required' }))
+  await fireEvent.click(within(popover).getByRole('button', { name: 'bob@example.com: optional' }))
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(sent).toEqual([])
+})
+
+test('a chair or informed attendee shows its role but cannot be switched', async () => {
+  const hosted = standup()
+  const detail = aDetail(hosted, {
+    organizer: { email: 'me@example.com', name: 'Me', isMe: true },
+    attendees: [
+      {
+        email: 'chair@example.com',
+        name: null,
+        role: 'chair',
+        partstat: 'accepted',
+        delivery: 'delivered',
+        isMe: false,
+      },
+    ],
+  })
+  serve([hosted], { get_occurrence: () => detail })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const list = await within(popover).findByRole('list', { name: 'Attendees' })
+  // The role itself, not just the address that happens to contain it.
+  expect(within(list).getByText('chair')).toBeTruthy()
+  expect(
+    within(list).queryByRole('button', { name: /chair@example.com: (required|optional)/ }),
+  ).toBeNull()
+})
+
 test('an attendee added again with another name or role is a change', async () => {
   const { sent, popover } = await openHosted()
   const input = within(popover).getByRole('combobox', { name: 'Add attendee' })
@@ -4651,6 +4804,228 @@ test('an attendee added again with another name or role is a change', async () =
   expect(sent[0][1].fields).toMatchObject({
     attendees: { after: [{ name: 'Ann' }, { address: 'bob@example.com', name: 'Bob Ray' }] },
   })
+})
+
+const period = (start: string, end: string): BusyPeriod => ({
+  start,
+  end,
+  startUtc: `${start}:00Z`,
+  endUtc: `${end}:00Z`,
+})
+
+const availability = (
+  address: string,
+  busy: [string, string][],
+  more: Partial<AttendeeAvailability> = {},
+): AttendeeAvailability => ({
+  address,
+  name: null,
+  busy: busy.map(([start, end]) => ({
+    start,
+    end,
+    startUtc: `${start}:00Z`,
+    endUtc: `${end}:00Z`,
+  })),
+  unknown: null,
+  required: true,
+  ...more,
+})
+
+async function openFinder(view: FreeBusyView) {
+  const hosted = standup({ end: zoned('2026-12-16T10:00:00Z') })
+  const sent = serve([hosted], {
+    get_occurrence: () => hostedDetail(hosted),
+    get_free_busy: () => view,
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  await within(popover).findByRole('list', { name: 'Attendees' })
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Find a time…' }))
+  return { sent, popover }
+}
+
+test('the finder button toggles the finder and never steals the keyboard', async () => {
+  const { popover } = await openFinder({
+    own: [],
+    attendees: [availability('bob@example.com', [], { name: 'Bob' })],
+    from: '2026-12-16T00:00',
+    to: '2026-12-23T00:00',
+    unavailable: null,
+  })
+  const finder = within(popover).getByRole('region', { name: 'Find a time' })
+  // Opened from the attendee editor: the section does not take focus.
+  expect(document.activeElement).not.toBe(finder)
+  const button = within(popover).getByRole('button', { name: 'Find a time…' })
+  expect(button.getAttribute('aria-expanded')).toBe('true')
+  expect(button.getAttribute('aria-controls')).toBe('find-a-time')
+  await fireEvent.click(button)
+  expect(within(popover).queryByRole('region', { name: 'Find a time' })).toBeNull()
+  expect(button.getAttribute('aria-expanded')).toBe('false')
+  expect(button.getAttribute('aria-controls')).toBeNull()
+})
+
+test('the palette finder takes the keyboard into it', async () => {
+  const hosted = standup({ end: zoned('2026-12-16T10:00:00Z') })
+  serve([hosted], {
+    get_occurrence: () => hostedDetail(hosted),
+    get_free_busy: () => ({
+      own: [],
+      attendees: [],
+      from: '2026-12-16T00:00',
+      to: '2026-12-23T00:00',
+      unavailable: null,
+    }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.click(await screen.findByRole('option', { name: /Find a time for “Standup”/ }))
+  const finder = await screen.findByRole('region', { name: 'Find a time' })
+  await waitFor(() => expect(document.activeElement).toBe(finder))
+})
+
+test('the finder shows each attendee’s busy time and never shows unknown as free', async () => {
+  const { sent, popover } = await openFinder({
+    own: [period('2026-12-16T08:00', '2026-12-16T09:00')],
+    attendees: [
+      availability('ann@example.com', [['2026-12-16T09:00', '2026-12-16T10:00']], {
+        name: 'Ann',
+        required: false,
+      }),
+      availability('bob@example.com', [], {
+        unknown: 'the server gave no answer for this attendee',
+      }),
+    ],
+    from: '2026-12-16T00:00',
+    to: '2026-12-23T00:00',
+    unavailable: null,
+  })
+  // The button says the finder is open, and what it controls.
+  const toggle = within(popover).getByRole('button', { name: 'Find a time…' })
+  expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  expect(toggle.getAttribute('aria-controls')).toBe('find-a-time')
+  const mine = await within(popover).findByRole('group', { name: /^You/ })
+  expect(mine.getAttribute('aria-label')).toContain('busy 08:00–09:00')
+  const ann = within(popover).getByRole('group', { name: /^Ann/ })
+  expect(ann.getAttribute('aria-label')).toContain('(ann@example.com)')
+  expect(ann.getAttribute('aria-label')).toContain('busy 09:00–10:00')
+  const bob = within(popover).getByRole('group', { name: /^bob@example.com/ })
+  expect(bob.getAttribute('aria-label')).toContain('availability unknown')
+  expect(bob.getAttribute('aria-label')).not.toContain('free')
+  expect(bob.textContent).toContain('?')
+  // Only the user's own server is asked, about the attendees in the form.
+  const call = sent.find(([command]) => command === 'get_free_busy')
+  expect(call?.[1]).toMatchObject({
+    calendarId: 1,
+    displayZone: 'UTC',
+    from: '2026-12-16T00:00',
+    to: '2026-12-23T00:00',
+  })
+  expect((call?.[1].attendees as { address: string }[]).map((one) => one.address)).toEqual([
+    'ann@example.com',
+    'bob@example.com',
+  ])
+})
+
+test('next free time respects required attendees and the user’s own Events', async () => {
+  const { popover } = await openFinder({
+    own: [period('2026-12-16T09:00', '2026-12-16T11:00')],
+    attendees: [
+      availability('ann@example.com', [['2026-12-16T11:00', '2026-12-16T12:00']], {
+        name: 'Ann',
+        required: false,
+      }),
+      availability('bob@example.com', [['2026-12-16T09:00', '2026-12-16T11:00']], {
+        name: 'Bob',
+      }),
+    ],
+    from: '2026-12-16T00:00',
+    to: '2026-12-23T00:00',
+    unavailable: null,
+  })
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Next free' }))
+  // 11:00 is free for Bob and the user; Ann is optional, so she doesn't block.
+  expect(within(popover).getByRole('button', { name: 'Use 11:00–12:00' })).toBeTruthy()
+})
+
+test('taking a time over fills the form and sends nothing until Save', async () => {
+  const { sent, popover } = await openFinder({
+    own: [period('2026-12-16T09:00', '2026-12-16T11:00')],
+    attendees: [availability('bob@example.com', [], { name: 'Bob' })],
+    from: '2026-12-16T00:00',
+    to: '2026-12-23T00:00',
+    unavailable: null,
+  })
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Next free' }))
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Use / }))
+  expect(within(popover).getByRole('button', { name: /^Start/ }).textContent).toContain('11:00')
+  expect(within(popover).getByRole('button', { name: /^End/ }).textContent).toContain('12:00')
+  expect(sent.filter(([command]) => command === 'update_event')).toEqual([])
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
+  await waitFor(() =>
+    expect(sent).toContainEqual([
+      'update_event',
+      expect.objectContaining({
+        fields: expect.objectContaining({ start: '2026-12-16T11:00', end: '2026-12-16T12:00' }),
+      }),
+    ]),
+  )
+})
+
+test('an unavailable server leaves the finder usable and says what is missing', async () => {
+  const { popover } = await openFinder({
+    own: [],
+    attendees: [
+      availability('ann@example.com', [], { unknown: 'offline' }),
+      availability('bob@example.com', [], { unknown: 'offline' }),
+    ],
+    from: '2026-12-16T00:00',
+    to: '2026-12-23T00:00',
+    unavailable: 'the server didn’t answer (offline or timed out)',
+  })
+  expect(popover.textContent).toContain('the server didn’t answer')
+  // Every row is unknown, and each still says so in words.
+  for (const address of ['ann@example.com', 'bob@example.com']) {
+    const row = within(popover).getByRole('group', { name: new RegExp(`^${address}`) })
+    expect(row.getAttribute('aria-label')).toContain('availability unknown')
+  }
+  // Still usable: the buttons are there, and taking the planned time works.
+  expect(within(popover).getByRole('button', { name: /^Use / })).toBeTruthy()
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Next free' }))
+  // Nothing could be checked, so the found time is possible, not free.
+  const finder = within(popover).getByRole('region', { name: 'Find a time' })
+  expect(within(finder).getByRole('status').textContent).toContain(
+    'Possible time (availability unknown)',
+  )
+})
+
+test('Escape in the finder closes only the finder, not the popover', async () => {
+  const { popover } = await openFinder({
+    own: [],
+    attendees: [availability('bob@example.com', [], { name: 'Bob' })],
+    from: '2026-12-16T00:00',
+    to: '2026-12-23T00:00',
+    unavailable: null,
+  })
+  const finder = within(popover).getByRole('region', { name: 'Find a time' })
+  await fireEvent.keyDown(finder, { key: 'Escape' })
+  expect(within(popover).queryByRole('region', { name: 'Find a time' })).toBeNull()
+  expect(screen.getByRole('dialog', { name: 'Standup' })).toBeTruthy()
+  // Reopened from the button, the keyboard stays there: Escape still leaves
+  // only the finder.
+  const button = within(popover).getByRole('button', { name: 'Find a time…' })
+  await fireEvent.click(button)
+  expect(within(popover).getByRole('region', { name: 'Find a time' })).toBeTruthy()
+  await fireEvent.keyDown(button, { key: 'Escape' })
+  expect(within(popover).queryByRole('region', { name: 'Find a time' })).toBeNull()
+  expect(screen.getByRole('dialog', { name: 'Standup' })).toBeTruthy()
+  // A second Escape now reaches the form and closes it.
+  await fireEvent.keyDown(button, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull())
 })
 
 test('a comma in a name is part of it, one after an address ends it', async () => {
@@ -4767,6 +5142,16 @@ test('the palette opens an Event at its attendees', async () => {
       .getAllByRole('option')
       .map((option) => option.textContent?.trim()),
   ).toEqual(['Cy Fox <cy@example.com>'])
+})
+
+test('the palette finder says to add an attendee when there is none', async () => {
+  serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.click(await screen.findByRole('option', { name: /Find a time for “Standup”/ }))
+  expect(await screen.findByText('Add an attendee to find a time.')).toBeTruthy()
 })
 
 test('the palette falls back to the title where nobody can be invited', async () => {
@@ -4889,6 +5274,7 @@ test('a Calendar whose server cannot invite says so before anyone is added', asy
   const why = document.getElementById(input.getAttribute('aria-describedby') ?? '')
   expect(why?.textContent).toContain('nobody can be invited here')
   expect(popover.textContent).toContain("server can't send Invitations")
+  expect(within(popover).queryByRole('button', { name: /Find a time/ })).toBeNull()
 })
 
 test('a Meeting on a server without scheduling is read-only but can be deleted', async () => {

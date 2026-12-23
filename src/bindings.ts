@@ -47,6 +47,12 @@ export const commands = {
 	removeCalendar: (calendarId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_calendar", { calendarId }, options),
 	getCalendarRange: (query: CalendarRangeQuery, options?: InvokeOptions) => __TAURI_INVOKE<CalendarRangeView>("get_calendar_range", { query }, options),
 	getOccurrence: (id: OccurrenceId, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<OccurrenceDetail>("get_occurrence", { id, displayZone }, options),
+	/**
+	 * Asks when the attendees are free, with the user's own busy time:
+	 * `from`/`to` are wall clock in the Display zone. A server that can't be
+	 * asked leaves the dialog usable and says why in `unavailable`.
+	 */
+	getFreeBusy: (calendarId: number, attendees: AttendeeInput[], from: string, to: string, displayZone: string, exclude: OccurrenceId | null, options?: InvokeOptions) => __TAURI_INVOKE<FreeBusyView>("get_free_busy", { calendarId, attendees, from, to, displayZone, exclude }, options),
 	createEvent: (event: NewEvent, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("create_event", { event, displayZone }, options),
 	updateEvent: (id: OccurrenceId, fields: EventFields, scope: Scope, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("update_event", { id, fields, scope, displayZone }, options),
 	replyEvent: (id: OccurrenceId, partstat: Partstat, scope: Scope, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("reply_event", { id, partstat, scope, displayZone }, options),
@@ -360,6 +366,21 @@ export type ApiError = {
 	tried?: string[] | null,
 };
 
+/**  One attendee's availability for a meeting being planned. */
+export type AttendeeAvailability = {
+	address: string,
+	name?: string | null,
+	/**  Busy blocks inside the asked range, merged and in order. */
+	busy: BusyPeriod[],
+	/**
+	 *  Why the answer is not complete, when it isn't (a failed query, or a
+	 *  busy list cut at the cap): never read as free.
+	 */
+	unknown?: string | null,
+	/**  Required attendees decide a common free time; optional ones don't. */
+	required: boolean,
+};
+
 /**  An attendee as the user lists them. */
 export type AttendeeInput = {
 	address: string,
@@ -421,6 +442,22 @@ export type Booking = {
 	 *  and the Absence guard are the user's days, not UTC's (#126 review).
 	 */
 	zone?: string,
+};
+
+/**
+ *  One block of time an attendee is busy, as wall clock in the Display
+ *  zone (`YYYY-MM-DDTHH:MM`).
+ */
+export type BusyPeriod = {
+	/**  Wall clock in the Display zone, `YYYY-MM-DDTHH:MM`. */
+	start: string,
+	end: string,
+	/**
+	 *  The same endpoints as RFC 3339 UTC instants: across a DST change the
+	 *  wall clock may read backwards, the instants never do.
+	 */
+	startUtc: string,
+	endUtc: string,
 };
 
 export type CalendarChange = "added" | "renamed" | "removed" | "gone" | "failed";
@@ -622,6 +659,8 @@ export type EventFields = {
 	categories?: string[] | null,
 	/**  The Event's CLASS; `null` leaves it as it is. */
 	class?: EventClass | null,
+	/**  Whether the Event blocks the user's time; `null` leaves it as it is. */
+	transparency?: EventTransparency | null,
 	start?: TimeEdit | null,
 	end?: TimeEdit | null,
 	reminders?: number[] | null,
@@ -637,10 +676,35 @@ export type EventFields = {
 	attendees?: AttendeesEdit | null,
 };
 
+/**
+ *  Whether an Event blocks the user's time, as the iCalendar `TRANSP`
+ *  property states it. An absent property is [`Busy`](Self::Busy); a value
+ *  tca does not know is Busy too, the standard's default (RFC 5545
+ *  §3.8.2.7).
+ */
+export type EventTransparency = "busy" | "free";
+
 export type Form = {
 	address: string,
 	username: string,
 	advancedUrl?: string | null,
+};
+
+/**
+ *  What the find-a-time dialog shows: the attendees' busy time, the user's
+ *  own, and why the server couldn't be asked when it couldn't.
+ */
+export type FreeBusyView = {
+	attendees: AttendeeAvailability[],
+	own: BusyPeriod[],
+	/**  The asked range, wall clock in the Display zone. */
+	from: string,
+	to: string,
+	/**
+	 *  Why nobody could be asked, when nobody could: the own row still
+	 *  stands.
+	 */
+	unavailable?: string | null,
 };
 
 export type IcsOpenedEvent = null;
@@ -737,6 +801,11 @@ export type NewEvent = {
 	categories?: string[] | null,
 	/**  The Event's CLASS; absent writes none (it reads as Public). */
 	class?: EventClass | null,
+	/**
+	 *  Whether the Event blocks the user's time; absent is busy, and
+	 *  written without a TRANSP line.
+	 */
+	transparency?: EventTransparency | null,
 	allDay?: boolean,
 	/**  Wall clock `YYYY-MM-DDTHH:MM`, or DATE `YYYY-MM-DD` when all_day. */
 	start: TimeEdit,
@@ -818,6 +887,11 @@ export type OccurrenceView = {
 	categories: string[],
 	/**  Its effective CLASS: its own, else the Series', else Public. */
 	class: EventClass,
+	/**
+	 *  Whether it blocks the user's time: its own TRANSP, else the
+	 *  Series', else Busy.
+	 */
+	transparency: EventTransparency,
 	allDay: boolean,
 	start: Moment,
 	end: Moment,
@@ -895,7 +969,10 @@ export type PendingChangeView = {
 
 export type PendingChangedEvent = null;
 
-/**  Someone to suggest as an attendee: met in a past Event of the Calendar. */
+/**
+ *  Someone to suggest as an attendee: met in a past Event of the Calendar, or
+ *  invited in it by the user.
+ */
 export type PersonSuggestion = {
 	/**  The address without its `mailto:`. */
 	email: string,

@@ -412,6 +412,7 @@ fn no_field_change(fields: &EventFields) -> bool {
         && fields.description.is_none()
         && fields.categories.is_none()
         && fields.class.is_none()
+        && fields.transparency.is_none()
         && fields.start.is_none()
         && fields.end.is_none()
         && fields.all_day.is_none()

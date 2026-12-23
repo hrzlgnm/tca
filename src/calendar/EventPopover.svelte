@@ -11,6 +11,7 @@
     CalendarView,
     EventClass,
     EventFields,
+    EventTransparency,
     InvitationChange,
     OccurrenceDetail,
     OccurrenceView,
@@ -34,6 +35,8 @@
     categories: string[]
     /** The Event's class as it now is. */
     class: EventClass
+    /** Whether it blocks the user's time, as it now is. */
+    transparency: EventTransparency
     reminders?: number[]
     calendarId: number
     /** How long it really lasts, in minutes: across a fall-back the
@@ -74,13 +77,17 @@
   import TimeField from '../shared/TimeField.svelte'
   import Icon from '../Icon.svelte'
   import { CLASS_LABEL, CLASS_ICON, EVENT_CLASSES } from './event-class'
+  import { TRANSPARENCY_LABEL, EVENT_TRANSPARENCIES } from './event-transparency'
+  import FreeBusyPanel from './FreeBusyPanel.svelte'
   import { spellcheck } from '../spell/spellcheck'
   import type { ApiError, AttendeeInput, ErrorField, PersonSuggestion } from '../contract'
   import {
+    attendeeStateSummary,
     attendeeSummary,
     inputsOf,
     parseAttendee,
     personLabel,
+    ROLE_LABEL,
     sameAddress,
     sameAttendees,
   } from './attendees'
@@ -129,8 +136,8 @@
     suggestAttendees?: (calendarId: number) => Promise<PersonSuggestion[]>
     /** The core's refusal of the last save, shown in this popover. */
     saveError?: ApiError | null
-    /** The field to start in: the title, or the attendees. */
-    focusOn?: 'title' | 'attendees'
+    /** The field to start in: the title, the attendees, or the finder. */
+    focusOn?: 'title' | 'attendees' | 'find-time'
     /** Whether the Occurrence may be deleted: its owner knows the Calendar. */
     deletable: boolean
     onsave: (saved: Saved) => void
@@ -182,6 +189,12 @@
   let attendees = $state<AttendeeInput[]>([])
   let attendeesTouched = $state(false)
   let attendeeInput = $state('')
+  // The find-a-time panel, open inside the popover so a found time can fill
+  // this very form.
+  let finding = $state(untrack(() => focusOn === 'find-time'))
+  // Opened from the palette, the finder takes the keyboard; opened from the
+  // attendee editor, its button keeps it.
+  let focusFinder = $state(untrack(() => focusOn === 'find-time'))
   let attendeeInputElement = $state<HTMLInputElement | null>(null)
   $effect.pre(() => {
     const invited = detail?.attendees
@@ -275,6 +288,23 @@
     addAttendee(typed)
     return true
   }
+  /** Closes the finder and puts the keyboard back where it opened from. */
+  function closeFinder() {
+    finding = false
+    attendeeInputElement?.focus()
+  }
+
+  /** Switches an attendee between required and optional, keeping their
+   * name and the rest of the list as it is. */
+  function toggleAttendeeRole(address: string) {
+    attendees = attendees.map((one) =>
+      sameAddress(one.address, address)
+        ? { ...one, role: one.role === 'optional' ? 'required' : 'optional' }
+        : one,
+    )
+    attendeesTouched = true
+  }
+
   function removeAttendee(address: string) {
     attendees = attendees.filter((one) => !sameAddress(one.address, address))
     attendeesTouched = true
@@ -326,6 +356,7 @@
     }
   }
   let eventClass = $state<EventClass>('public')
+  let eventTransparency = $state<EventTransparency>('busy')
   let day = $state('')
   let endDay = $state('')
   let toDay = $state('')
@@ -337,6 +368,9 @@
   let to = $state('')
   let startPass = $state(0)
   let endPass = $state(0)
+  // The endpoints the finder last applied: they are the user's choice, so
+  // the duration-preserving rule must not rewrite them.
+  let applied = $state<{ start: string; end: string } | null>(null)
   let calendarId = $state(-1)
   let reminderOffsets = $state<number[]>([])
   // Once the user changes the Reminders, a Calendar switch leaves them be:
@@ -601,6 +635,9 @@
         categories = next.categories
       }
       if (!filled || eventClass === filled.class) eventClass = next.class
+      if (!filled || eventTransparency === filled.transparency) {
+        eventTransparency = next.transparency
+      }
       day = keep(day, filled ? splitWall(filled.start).day : undefined, splitWall(next.start).day)
       alignedDay = keep(
         alignedDay,
@@ -696,6 +733,10 @@
   const readOnly = $derived(occurrence?.readOnly ?? false)
   /** The class as it now is, for the read-only details. */
   const shownClass = $derived(detail?.occurrence.class ?? occurrence?.class ?? 'public')
+  /** Whether it blocks time, as it now is, for the read-only details. */
+  const shownTransparency = $derived(
+    detail?.occurrence.transparency ?? occurrence?.transparency ?? 'busy',
+  )
   const choices = $derived(
     calendars.filter((calendar) => !calendar.gone && !calendar.readOnly && !calendar.disabled),
   )
@@ -766,11 +807,15 @@
     const start = `${day}T${from}`
     let end = `${toDay}T${to}`
     const clockKept = from === time(draft.start) && to === time(draft.end)
+    // The finder's applied endpoints are the user's explicit choice: the
+    // duration rule must not rewrite them.
+    const appliedNow = applied !== null && start === applied.start && end === applied.end
     // The duration rule holds only while the End date still follows the
     // Day; an End date set by hand passes through the ordering below (#207).
     const endFollowsDay =
       toDay === addDays(endDayOf(draft), dayShift(splitWall(draft.start).day, day))
     if (
+      !appliedNow &&
       clockKept &&
       endFollowsDay &&
       day !== splitWall(draft.start).day &&
@@ -808,6 +853,12 @@
       ? options
       : zonedInstants(endWall, zone)
   })
+
+  /** Whether the finder is drawn: the disclosure button's state must match
+   * these very conditions, never claim a missing region is expanded. */
+  const finderShown = $derived(
+    finding && !allDay && schedules && attendees.length > 0 && !!day && !!from && !!endWall,
+  )
 
   /** A picked time must leave a span: a start at or past the end pushes
    * the end a quarter hour past it, and an end at the start does too; an
@@ -1034,6 +1085,9 @@
       changed.attendees = { before: attendeesBefore, after: attendees }
     }
     if (isNew ? eventClass !== 'public' : eventClass !== draft.class) changed.class = eventClass
+    if (isNew ? eventTransparency !== 'busy' : eventTransparency !== draft.transparency) {
+      changed.transparency = eventTransparency
+    }
     if (!allDay && (isNew || timesTouched || switchingKind)) {
       changed.start = endpoint(
         start,
@@ -1165,7 +1219,12 @@
   function onkeydown(event: KeyboardEvent) {
     // Keys typed here are the form's, never the week view's.
     event.stopPropagation()
-    if (event.key === 'Escape') onclose()
+    if (event.key === 'Escape') {
+      // The finder can be open with the keyboard still on its button: then
+      // Escape leaves the finder, not the whole form with its unsaved edits.
+      if (finderShown) closeFinder()
+      else onclose()
+    }
     // In the read-only details, nothing is typed: c tracks, as in the week,
     // and a/m/x answer an Invitation.
     else if (event.key === 'c' && readOnly && ontrack) ontrack()
@@ -1213,7 +1272,7 @@
     input.select()
   }
   const focusAttendee = (input: HTMLInputElement) => {
-    if (focusOn === 'attendees') input.focus()
+    if (focusOn === 'attendees' || focusOn === 'find-time') input.focus()
   }
   const calendarName = $derived(
     detail?.calendarName ?? calendars.find((calendar) => calendar.id === calendarId)?.name ?? '',
@@ -1296,7 +1355,7 @@
   </button>
 {/snippet}
 
-<Popover {anchor} label={isNew ? 'New Event' : (occurrence?.title ?? '')} {onclose}>
+<Popover {anchor} label={isNew ? 'New Event' : (occurrence?.title ?? '')} width={380} {onclose}>
   {#if askingReply}
     <ScopePrompt
       title="Reply to"
@@ -1352,6 +1411,9 @@
           </span>
           {CLASS_LABEL[shownClass]}
         </p>
+      {/if}
+      {#if shownTransparency === 'free'}
+        <p class="repeat-note">Free: does not block your time</p>
       {/if}
       <p class="muted">{calendarName}</p>
       {#if detail && !calendarWritable}
@@ -1762,8 +1824,25 @@
                 {const state = $derived(attendeeState(attendee.address))}
                 <li class="chip">
                   {personLabel(attendee.name, attendee.address)}
+                  {#if attendee.role === 'required' || attendee.role === 'optional'}
+                    {#if schedules}
+                      <button
+                        type="button"
+                        class={['pill', { chosen: attendee.role === 'optional' }]}
+                        aria-pressed={attendee.role === 'optional'}
+                        aria-label="{attendee.address}: {attendee.role}"
+                        onclick={() => toggleAttendeeRole(attendee.address)}
+                      >
+                        {attendee.role}
+                      </button>
+                    {:else if attendee.role === 'optional'}
+                      <span class="answer">{ROLE_LABEL[attendee.role]}</span>
+                    {/if}
+                  {:else}
+                    <span class="answer">{ROLE_LABEL[attendee.role]}</span>
+                  {/if}
                   {#if state}
-                    <span class="answer">{attendeeSummary(state)}</span>
+                    <span class="answer">{attendeeStateSummary(state)}</span>
                   {/if}
                   {#if state?.delivery === 'failed' && onresend && !occurrence?.cancelled}
                     <button
@@ -1835,7 +1914,7 @@
               aria-label="Attendee suggestions"
             >
               {#each attendeeChoices as person, index (person.email)}
-                <!-- Hovering only tints: a resting pointer must not turn
+                <!-- Hovering highlights nothing: a resting pointer must not turn
                      Enter on a typed address into an Invitation to this row. -->
                 <li
                   id={attendeeOptionId(index)}
@@ -1855,6 +1934,51 @@
             <p id="no-scheduling" class="repeat-note">
               This Calendar's server can't send Invitations, so nobody can be invited here.
             </p>
+          {:else if !attendees.length && finding}
+            <p class="repeat-note" role="status">Add an attendee to find a time.</p>
+          {:else if attendees.length && !allDay}
+            <button
+              type="button"
+              class="pill"
+              aria-expanded={finderShown}
+              aria-controls={finderShown ? 'find-a-time' : undefined}
+              onclick={() => {
+                if (finderShown) {
+                  closeFinder()
+                  return
+                }
+                // An address still in the field is one of the attendees.
+                if (commitAttendee()) {
+                  finding = true
+                  focusFinder = false
+                }
+              }}
+            >
+              Find a time…
+            </button>
+          {/if}
+          {#if finderShown}
+            <FreeBusyPanel
+              {attendees}
+              {calendarId}
+              exclude={occurrence?.id ?? null}
+              start="{day}T{from}"
+              end={endWall}
+              {zone}
+              focusOnOpen={focusFinder}
+              onclose={closeFinder}
+              ontake={(nextStart, nextEnd) => {
+                day = nextStart.slice(0, 10)
+                // The Day field shifts the End date from this anchor: an
+                // applied start is the new anchor.
+                alignedDay = day
+                from = nextStart.slice(11)
+                toDay = nextEnd.slice(0, 10)
+                to = nextEnd.slice(11)
+                applied = { start: nextStart, end: nextEnd }
+                closeFinder()
+              }}
+            />
           {/if}
         </div>
       {/if}
@@ -1864,6 +1988,17 @@
           label="Class"
           choices={EVENT_CLASSES.map((value) => ({ value, label: CLASS_LABEL[value] }))}
           bind:value={eventClass}
+        />
+      </div>
+      <div class="class-field">
+        <span>Show as</span>
+        <ListPicker
+          label="Show as"
+          choices={EVENT_TRANSPARENCIES.map((value) => ({
+            value,
+            label: TRANSPARENCY_LABEL[value],
+          }))}
+          bind:value={eventTransparency}
         />
       </div>
       {#if detail?.meetingUrl}
@@ -2061,32 +2196,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
-  }
-  /* One pill for every app-drawn inline control (ADR 0013): weekdays, Replies,
-   * Reminders and the Add custom action share it instead of each spelling it again.
-   * --muted, not --line2: the border identifies the control, so ADR 0014 wants
-   * 3:1 non-text contrast; it measures 4.7:1 (light) and 4.2:1 (dark) on --surface. */
-  .pill {
-    border: 1px solid var(--muted);
-    border-radius: 999px;
-    background: transparent;
-    color: var(--fg);
-    padding: 4px 8px;
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-  }
-  .pill:disabled {
-    cursor: not-allowed;
-    opacity: 0.55;
-  }
-  .pill.chosen {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
-  }
-  .pill:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
   }
   .catlist {
     display: flex;

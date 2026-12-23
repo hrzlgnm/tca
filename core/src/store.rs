@@ -538,6 +538,19 @@ CREATE TABLE reminder_sound (
 ALTER TABLE resources ADD COLUMN last_seen_raw BLOB;
 "#,
     r#"
+-- The principal's schedule-outbox-URL, kept from discovery so a free/busy
+-- query (RFC 6638 section 5) can be posted without logging in again to find
+-- it. NULL when the server offers no scheduling.
+ALTER TABLE accounts ADD COLUMN outbox_url TEXT;
+"#,
+    r#"
+-- An Account probed between the scheduling probe and the outbox column has
+-- no outbox_url even when its server offers one, and the probe is not
+-- repeated for it. Clear the flag once so discovery fills it in; a server
+-- with no outbox costs one extra probe.
+UPDATE accounts SET scheduling_probed = 0 WHERE outbox_url IS NULL;
+"#,
+    r#"
 -- The people a Calendar's Events name (#594), learned as each Event resource
 -- is stored, to suggest as attendees. Local only, and cumulative: removing an
 -- Event forgets nobody, removing the Calendar forgets everybody. One row per
@@ -598,6 +611,9 @@ pub struct StoredAccount {
     /// Whether the server writes `SCHEDULE-STATUS`; `None` until a completed
     /// Reply tells (decision #22).
     pub schedule_status_written: Option<bool>,
+    /// The principal's schedule-outbox-URL: where a free/busy request is
+    /// posted; `None` without scheduling.
+    pub outbox_url: Option<String>,
     pub calendars: u32,
     /// The server refused the stored login; the user has to log in again.
     pub needs_login: bool,
@@ -1068,7 +1084,7 @@ impl Store {
                        JOIN calendars c ON c.id = p.calendar_id
                       WHERE c.account_id = a.id AND p.state IN ('pending', 'conflict')),
                     a.user_addresses, a.scheduling_available, a.schedule_status_written,
-                    a.scheduling_probed
+                    a.scheduling_probed, a.outbox_url
                FROM accounts a ORDER BY a.id",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -1086,6 +1102,7 @@ impl Store {
                 scheduling_available: row.get(8)?,
                 schedule_status_written: row.get(9)?,
                 scheduling_probed: row.get(10)?,
+                outbox_url: row.get(11)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1101,6 +1118,20 @@ impl Store {
         self.conn.execute(
             "UPDATE accounts SET user_addresses = ?2 WHERE id = ?1",
             params![id.0, serde_json::to_string(addresses)?],
+        )?;
+        Ok(())
+    }
+
+    /// Stores the principal's schedule-outbox-URL, or clears it when the
+    /// server offers none.
+    pub fn set_account_outbox_url(
+        &self,
+        id: AccountId,
+        outbox_url: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE accounts SET outbox_url = ?2 WHERE id = ?1",
+            params![id.0, outbox_url],
         )?;
         Ok(())
     }
@@ -4944,6 +4975,38 @@ mod tests {
                 "#6e56cf",
             ]
         );
+    }
+
+    #[test]
+    fn upgrading_a_store_probed_before_the_outbox_reprobes_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        {
+            let before = MIGRATIONS
+                .iter()
+                .position(|sql| sql.contains("scheduling_probed = 0 WHERE outbox_url IS NULL"))
+                .unwrap();
+            let store = Store::open_with(&path, &MIGRATIONS[..before]).unwrap();
+            let account = add_account_at(&store, "me@example.org");
+            // Probed while no outbox was kept, on a server that schedules
+            // through the outbox alone: discovery would find it again.
+            store
+                .conn
+                .execute(
+                    "UPDATE accounts SET scheduling_probed = 1, scheduling_available = 0 \
+                     WHERE id = ?1",
+                    params![account.0],
+                )
+                .unwrap();
+        }
+        let store = Store::open_with(&path, MIGRATIONS).unwrap();
+        let account = store
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|account| account.account.username == "me")
+            .unwrap();
+        assert!(!account.scheduling_probed);
     }
 
     #[test]

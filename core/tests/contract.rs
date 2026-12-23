@@ -11,7 +11,8 @@ use tca_core::{
         self, ApiError, CalendarRangeQuery, ErrorKind, EventFields, NewEvent, OccurrenceId, Scope,
     },
     ical::{
-        AttendeeRole, EventClass, Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceFrequency,
+        AttendeeRole, EventClass, EventTransparency, Recurrence, RecurrenceChange, RecurrenceEnd,
+        RecurrenceFrequency,
     },
     pending,
     store::{CalendarId, NewAccount, Store, SubscriptionKind, Target},
@@ -861,6 +862,7 @@ fn the_calendar_range_reads_a_week_in_time_order_with_zoned_times() {
             "description": null,
             "categories": [],
             "class": "public",
+            "transparency": "busy",
             "allDay": false,
             "start": {
                 "local": "2026-12-14T09:00:00",
@@ -2024,6 +2026,7 @@ fn create_event_refuses_a_gone_calendar() {
         &NewEvent {
             categories: None,
             class: None,
+            transparency: None,
             calendar_id: f.cal.raw(),
             title: "Not sent".into(),
             location: None,
@@ -2310,6 +2313,7 @@ fn a_disabled_calendar_refuses_edits_and_reports_its_events_read_only() {
         &NewEvent {
             categories: None,
             class: None,
+            transparency: None,
             calendar_id: f.cal.raw(),
             title: "Not sent".into(),
             location: None,
@@ -2344,6 +2348,7 @@ fn held_changes_on_a_disabled_calendar_leave_status_but_not_the_removal_count() 
         &NewEvent {
             categories: None,
             class: None,
+            transparency: None,
             calendar_id: f.cal.raw(),
             title: "Held".into(),
             location: None,
@@ -2763,6 +2768,7 @@ fn fields(title: Option<&str>, location: Option<&str>, times: Option<(&str, &str
         description: None,
         categories: None,
         class: None,
+        transparency: None,
         start: times.map(|(start, _)| start.into()),
         end: times.map(|(_, end)| end.into()),
         reminders: None,
@@ -3266,6 +3272,7 @@ fn create_event_queues_a_new_event_that_shows_at_once() {
     let new = NewEvent {
         categories: None,
         class: None,
+        transparency: None,
         calendar_id: f.cal.raw(),
         title: "Lunch, with Ana".into(),
         location: Some("Café Lotte".into()),
@@ -3299,6 +3306,7 @@ fn create_event_validates_before_queueing_anything() {
     let new = |title: &str, start: &str, end: &str, calendar_id: i64| NewEvent {
         categories: None,
         class: None,
+        transparency: None,
         calendar_id,
         title: title.into(),
         location: None,
@@ -3411,6 +3419,7 @@ fn create_event_writes_a_description_and_skips_an_empty_one() {
     let new = NewEvent {
         categories: None,
         class: None,
+        transparency: None,
         calendar_id: f.cal.raw(),
         title: "Kickoff".into(),
         location: None,
@@ -3443,6 +3452,7 @@ fn create_event_writes_a_description_and_skips_an_empty_one() {
     let all_day = NewEvent {
         categories: None,
         class: None,
+        transparency: None,
         calendar_id: f.cal.raw(),
         title: "Trip".into(),
         location: None,
@@ -3907,6 +3917,7 @@ fn an_all_class_edit_compares_written_override_values() {
         &id(f.cal, "team@tca", None),
         &EventFields {
             class: Some(EventClass::Public),
+            transparency: None,
             ..EventFields::default()
         },
         Scope::All,
@@ -3943,6 +3954,7 @@ fn update_event_round_trips_the_class_at_every_scope() {
             &id(f.cal, uid, recurrence),
             &EventFields {
                 class: Some(class),
+                transparency: None,
                 ..EventFields::default()
             },
             scope,
@@ -4043,6 +4055,7 @@ fn create_event_writes_a_given_class_and_none_by_default() {
     let base = NewEvent {
         categories: None,
         class: None,
+        transparency: None,
         calendar_id: f.cal.raw(),
         title: "Plain".into(),
         location: None,
@@ -4064,6 +4077,7 @@ fn create_event_writes_a_given_class_and_none_by_default() {
     let private = NewEvent {
         title: "Secret".into(),
         class: Some(EventClass::Private),
+        transparency: None,
         ..base.clone()
     };
     let created = contract::create_event(&mut f.store, &private, "UTC").unwrap();
@@ -4073,6 +4087,7 @@ fn create_event_writes_a_given_class_and_none_by_default() {
     let all_day = NewEvent {
         title: "Trip".into(),
         class: Some(EventClass::Confidential),
+        transparency: None,
         all_day: true,
         start: "2026-12-20".into(),
         end: "2026-12-21".into(),
@@ -4080,6 +4095,205 @@ fn create_event_writes_a_given_class_and_none_by_default() {
     };
     let created = contract::create_event(&mut f.store, &all_day, "UTC").unwrap();
     assert_eq!(class_of(&f, &created.upserted[0].id), json!("confidential"));
+}
+
+#[test]
+fn occurrence_transparency_reads_free_only_for_transparent() {
+    let f = fixture();
+    let event = |uid: &str, extra: &str| {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             BEGIN:VEVENT\r\nUID:{uid}@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:{uid}\r\n\
+             {extra}END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+    };
+    for (name, extra) in [
+        ("plain", ""),
+        ("opaque", "TRANSP:OPAQUE\r\n"),
+        ("free", "TRANSP:TRANSPARENT\r\n"),
+        ("lower", "transp:transparent\r\n"),
+        ("unknown", "TRANSP:TENTATIVE\r\n"),
+    ] {
+        f.store
+            .record_server_copy(
+                f.cal,
+                &format!("/dav/calendars/me/work/{name}.ics"),
+                None,
+                event(name, extra).as_bytes(),
+            )
+            .unwrap();
+    }
+    let range = json_of(contract::get_calendar_range(&f.store, &week(f.cal, "UTC")).unwrap());
+    let transparency_of = |uid: &str| {
+        range["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|one| one["id"]["uid"] == json!(format!("{uid}@tca")))
+            .unwrap_or_else(|| panic!("{uid} in {range}"))["transparency"]
+            .clone()
+    };
+    // Only TRANSPARENT is free; absent, explicit OPAQUE and an unknown
+    // value all mean busy, the standard's default.
+    assert_eq!(transparency_of("plain"), json!("busy"));
+    assert_eq!(transparency_of("opaque"), json!("busy"));
+    assert_eq!(transparency_of("free"), json!("free"));
+    assert_eq!(transparency_of("lower"), json!("free"));
+    assert_eq!(transparency_of("unknown"), json!("busy"));
+}
+
+#[test]
+fn an_occurrence_inherits_the_series_transparency_unless_its_override_writes_one() {
+    let f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+               BEGIN:VEVENT\r\nUID:lunch@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+               DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+               RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Lunch\r\nTRANSP:TRANSPARENT\r\n\
+               END:VEVENT\r\n\
+               BEGIN:VEVENT\r\nUID:lunch@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+               RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T100000Z\r\n\
+               DTEND:20261222T110000Z\r\nSUMMARY:Lunch\r\nTRANSP:OPAQUE\r\n\
+               END:VEVENT\r\n\
+               END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/lunch.ics",
+            None,
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let transparency_of = |recurrence_id: Option<&str>| {
+        let detail = json_of(
+            contract::get_occurrence(&f.store, &id(f.cal, "lunch@tca", recurrence_id), "UTC")
+                .unwrap(),
+        );
+        detail["occurrence"]["transparency"].clone()
+    };
+    // The Override writes OPAQUE, so it is busy; its sibling inherits free.
+    assert_eq!(transparency_of(Some("20261222T100000Z")), json!("busy"));
+    assert_eq!(transparency_of(Some("20261215T100000Z")), json!("free"));
+}
+
+#[test]
+fn update_event_round_trips_transparency_at_every_scope() {
+    let mut f = fixture();
+    let read = |f: &Fixture, uid: &str, recurrence: Option<&str>| {
+        let occurrence = id(f.cal, uid, recurrence);
+        let detail = contract::get_occurrence(&f.store, &occurrence, "UTC")
+            .unwrap_or_else(|err| panic!("{recurrence:?}: {err:?}"));
+        json_of(detail)["occurrence"]["transparency"].clone()
+    };
+    let edit = |f: &mut Fixture, uid: &str, recurrence: Option<&str>, scope, transparency| {
+        contract::update_event(
+            &mut f.store,
+            &id(f.cal, uid, recurrence),
+            &EventFields {
+                transparency: Some(transparency),
+                ..EventFields::default()
+            },
+            scope,
+            "UTC",
+        )
+    };
+    let standup = "standup@tca";
+    assert_eq!(read(&f, standup, None), json!("busy"));
+    edit(&mut f, standup, None, Scope::All, EventTransparency::Free).unwrap();
+    assert_eq!(read(&f, standup, None), json!("free"));
+    // Back to busy is written explicitly, so it never falls back to a free
+    // Series.
+    edit(&mut f, standup, None, Scope::All, EventTransparency::Busy).unwrap();
+    assert_eq!(read(&f, standup, None), json!("busy"));
+
+    let weekly = "weekly@tca";
+    let overridden = Some("20261222T100000Z");
+    edit(
+        &mut f,
+        weekly,
+        overridden,
+        Scope::ThisOne,
+        EventTransparency::Free,
+    )
+    .unwrap();
+    assert_eq!(read(&f, weekly, overridden), json!("free"));
+    assert_eq!(read(&f, weekly, Some("20261215T100000Z")), json!("busy"));
+    // The Override keeps its own choice when the Series changes.
+    edit(&mut f, weekly, None, Scope::All, EventTransparency::Free).unwrap();
+    assert_eq!(read(&f, weekly, overridden), json!("free"));
+    assert_eq!(read(&f, weekly, Some("20261215T100000Z")), json!("free"));
+    edit(
+        &mut f,
+        weekly,
+        overridden,
+        Scope::ThisOne,
+        EventTransparency::Busy,
+    )
+    .unwrap();
+    assert_eq!(read(&f, weekly, overridden), json!("busy"));
+    assert_eq!(read(&f, weekly, Some("20261215T100000Z")), json!("free"));
+}
+
+#[test]
+fn create_event_writes_free_only_when_asked() {
+    let mut f = fixture();
+    let base = NewEvent {
+        categories: None,
+        class: None,
+        transparency: None,
+        calendar_id: f.cal.raw(),
+        title: "Plain".into(),
+        location: None,
+        description: None,
+        all_day: false,
+        start: "2026-12-18T13:00".into(),
+        end: "2026-12-18T14:00".into(),
+        reminders: None,
+        recurrence: None,
+        attendees: vec![],
+    };
+    let written = |f: &Fixture, uid: &str| {
+        String::from_utf8(
+            f.store
+                .local_event(f.cal, uid)
+                .unwrap()
+                .unwrap()
+                .event
+                .to_bytes(),
+        )
+        .unwrap()
+    };
+    let created = contract::create_event(&mut f.store, &base, "UTC").unwrap();
+    let uid = created.upserted[0].id.uid.clone();
+    assert_eq!(created.upserted[0].transparency, EventTransparency::Busy);
+    // Busy is the default, and written without a TRANSP line.
+    assert!(
+        !written(&f, &uid).contains("TRANSP"),
+        "{}",
+        written(&f, &uid)
+    );
+
+    let free = NewEvent {
+        title: "Lunch".into(),
+        transparency: Some(EventTransparency::Free),
+        ..base.clone()
+    };
+    let created = contract::create_event(&mut f.store, &free, "UTC").unwrap();
+    let uid = created.upserted[0].id.uid.clone();
+    assert_eq!(created.upserted[0].transparency, EventTransparency::Free);
+    assert!(written(&f, &uid).contains("TRANSP:TRANSPARENT"));
+
+    // The All-day branch carries it too.
+    let all_day = NewEvent {
+        title: "Trip".into(),
+        transparency: Some(EventTransparency::Free),
+        all_day: true,
+        start: "2026-12-20".into(),
+        end: "2026-12-21".into(),
+        ..base
+    };
+    let created = contract::create_event(&mut f.store, &all_day, "UTC").unwrap();
+    assert_eq!(created.upserted[0].transparency, EventTransparency::Free);
 }
 
 #[test]
@@ -4392,6 +4606,7 @@ fn writes_to_a_read_only_calendar_are_refused_and_queue_nothing() {
         &NewEvent {
             categories: None,
             class: None,
+            transparency: None,
             calendar_id: f.cal.raw(),
             title: "Not sent".into(),
             location: None,
@@ -4787,6 +5002,7 @@ fn moving_a_not_yet_synced_event_can_be_discarded() {
         &NewEvent {
             categories: None,
             class: None,
+            transparency: None,
             calendar_id: f.cal.raw(),
             title: "Draft".into(),
             location: None,
