@@ -20,6 +20,17 @@ tca can connect to a [clocko:do](https://www.clockodo.com/) account with your lo
 
 tca is not an official clocko:do app and is not affiliated with clocko:do.
 
+## Installing
+
+tca runs on 64-bit x86 Linux.
+
+- **Ubuntu 26.04 or newer:** download the `.deb` from the [latest release](https://github.com/hrzlgnm/tca/releases/latest) and install it with `sudo apt install ./tca_<version>_amd64.deb`.
+- **Arch Linux:** install `tca-calendar` or the prebuilt `tca-calendar-bin` from the AUR.
+
+tca does not update itself: install the new `.deb`, or update through the AUR. Going back to an older version is not supported.
+
+On GNOME the tray icon needs the AppIndicator extension, which Ubuntu ships. Without it, tca keeps running in the background with no icon.
+
 ## Building
 
 ```sh

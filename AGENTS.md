@@ -129,4 +129,4 @@ PRs are squash-merged, and the PR title becomes the commit on `main`, so every P
 
 Types: `feat`, `fix`, `perf`, `revert`, `deps`, `docs`, `style`, `chore`, `refactor`, `test`, `build`, `ci`. Scopes are lowercase, e.g. `feat(sync): …`.
 
-release-please keeps a release PR open that collects the changelog and bumps the version (`package.json`, `src-tauri/tauri.conf.json`, the workspace `Cargo.toml`, `Cargo.lock`). Merging it tags `v<version>` and creates a draft GitHub Release. Never bump versions or push tags by hand.
+release-please keeps a release PR open that collects the changelog and bumps the version (`package.json`, `src-tauri/tauri.conf.json`, the workspace `Cargo.toml`, `Cargo.lock`). Merging it tags `v<version>` and creates a draft GitHub Release. `release.yml` then builds the `.deb` and the plain binary, signs what the AUR packages download, publishes the release once all of that has succeeded, and publishes `tca-calendar` and `tca-calendar-bin` to the AUR. The setup is adapted from `hrzlgnm/zux`. Never bump versions or push tags by hand.

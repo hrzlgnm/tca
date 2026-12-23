@@ -49,6 +49,22 @@
         "role": "Editor",
         "rank": "Default"
       }
-    ]
+    ],
+    "category": "Productivity",
+    "shortDescription": "Desktop calendar for CalDAV",
+    "longDescription": "A local-first desktop calendar for CalDAV, with clocko:do time tracking.",
+    "homepage": "https://github.com/hrzlgnm/tca",
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/share/doc/tca/LICENSE": "../LICENSE",
+          "/usr/share/doc/tca/Geist-OFL.txt": "../LICENSES/Geist-OFL.txt",
+          "/usr/share/doc/tca/dictionary-de_DE.txt": "../src/spell/dictionaries/de_DE/license",
+          "/usr/share/doc/tca/dictionary-en_US.txt": "../src/spell/dictionaries/en_US/license"
+        }
+      }
+    }
   }
 }

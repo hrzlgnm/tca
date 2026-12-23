@@ -1,0 +1,137 @@
+# Copyright 2026 hrzlgnm
+# SPDX-License-Identifier: MIT
+
+name: Create and publish source checksum
+on:
+  workflow_call:
+    inputs:
+      tagName:
+        description: The tag name of release to publish for
+        type: string
+        required: false
+      semver:
+        description: The semver of release to publish for
+        type: string
+        required: false
+
+permissions:
+  contents: write # Needed to upload checksums and publish release assets
+
+jobs:
+  tag:
+    name: Tag
+    runs-on: ubuntu-slim
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: 🏷️
+        id: tag
+        run: |
+          if [ -n "${{ inputs.tagName }}" ]; then
+            echo "tag=${{ inputs.tagName }}" >> "$GITHUB_OUTPUT"
+          elif [ -n "${{ github.event.release.tag_name }}" ]; then
+            echo "tag=${{ github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
+          elif [ -n "${{ inputs.semver }}" ]; then
+            echo "tag=v${{ inputs.semver }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "No tag provided" && exit 1
+          fi
+
+  generate_checksums:
+    name: 🔢☑️
+    runs-on: ubuntu-slim
+    needs:
+      - tag
+    strategy:
+      matrix:
+        algorithm: [sha256]
+    steps:
+      - name: 📥🔢☑️
+        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
+        env:
+          TAG: ${{ needs.tag.outputs.tag }}
+          ALGORITHM: ${{ matrix.algorithm }}
+        with:
+          timeout_minutes: 5
+          max_attempts: 5
+          retry_wait_seconds: 10
+          warning_on_retry: true
+          command: |
+            set -o errexit
+            mkdir -p downloads && cd downloads
+            curl -f -sL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 15 -O "https://github.com/hrzlgnm/tca/archive/refs/tags/${TAG}.tar.gz"
+            curl -f -sL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 15 -O "https://github.com/hrzlgnm/tca/archive/refs/tags/${TAG}.zip"
+            for file in *; do
+              if [ -f "$file" ] && [[ "$file" != *.sha* ]]; then
+                "${ALGORITHM}sum" "$file" > "$file.${ALGORITHM}"
+              fi
+            done
+      - name: 🔑 Import signing key
+        uses: hrzlgnm/actions/.github/actions/gpg-setup@c15d4481dfbb0c6954ef5a1d11b0f56e760e96b9 # v2.16.0
+        with:
+          key: ${{ secrets.AUR_GPG_SIGNING_KEY }}
+          passphrase: ${{ secrets.AUR_GPG_PASSPHRASE }}
+
+      - name: ✍️ Sign the source archive AUR consumes
+        uses: hrzlgnm/actions/.github/actions/retry@c15d4481dfbb0c6954ef5a1d11b0f56e760e96b9 # v2.16.0
+        env:
+          GPG_PASSPHRASE: ${{ secrets.AUR_GPG_PASSPHRASE }}
+          TAG: ${{ needs.tag.outputs.tag }}
+        with:
+          command: |
+            set -o errexit
+            cd downloads
+            # Signs the exact bytes hashed above: one download, one
+            # source of truth, no race with a second fetch.
+            if [[ -n "${GPG_PASSPHRASE:-}" ]]; then
+              gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" \
+                --armor --detach-sign "$TAG.tar.gz"
+            else
+              gpg --batch --yes --pinentry-mode loopback \
+                --armor --detach-sign "$TAG.tar.gz"
+            fi
+
+      - name: 📤
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ matrix.algorithm }}-source-checksums
+          path: |
+            downloads/*.${{ matrix.algorithm }}
+            downloads/*.asc
+
+  publish:
+    name: 📰🔢☑️
+    runs-on: ubuntu-slim
+    needs:
+      - tag
+      - generate_checksums
+    steps:
+      - name: 🔄 Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 📥 artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+
+      - name: 📰🔢☑️
+        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.tag.outputs.tag }}
+        with:
+          timeout_minutes: 5
+          max_attempts: 5
+          retry_wait_seconds: 10
+          warning_on_retry: true
+          command: |
+            CHECKSUMS=()
+            while IFS= read -r -d '' file; do
+              CHECKSUMS+=("$file")
+            done < <(find . -type f \( -name '*.sha*' -o -name '*.asc' \) -not -path './.git/*' -print0)
+            if [ "${#CHECKSUMS[@]}" -eq 0 ]; then
+              echo "No checksum files to upload"
+              exit 1
+            fi
+            gh release upload "$TAG_NAME" "${CHECKSUMS[@]}" --clobber
