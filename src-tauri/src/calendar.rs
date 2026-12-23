@@ -14,7 +14,7 @@ use tca_core::{
     contract::{
         self, ApiError, CalendarChanged, CalendarRangeQuery, CalendarRangeView, CalendarView,
         CategoryColorView, ErrorKind, EventFields, FreeBusyView, MutationResult, NewEvent,
-        OccurrenceDetail, OccurrenceId, PendingChangeView, Scope, SyncStatus,
+        OccurrenceDetail, OccurrenceId, PendingChangeView, PersonSuggestion, Scope, SyncStatus,
     },
     free_busy,
     invitation_changes::{self, InvitationChange},
@@ -99,6 +99,18 @@ pub async fn get_category_colors(accounts: Shared<'_>) -> Result<Vec<CategoryCol
 #[tauri::command]
 pub async fn list_known_categories(accounts: Shared<'_>) -> Result<Vec<String>, ApiError> {
     with_store(&accounts, |store| contract::list_known_categories(store)).await
+}
+
+#[tauri::command]
+pub async fn list_attendee_suggestions(
+    accounts: Shared<'_>,
+    calendar_id: i64,
+    now: String,
+) -> Result<Vec<PersonSuggestion>, ApiError> {
+    with_store(&accounts, move |store| {
+        contract::list_attendee_suggestions(store, calendar_id, &now)
+    })
+    .await
 }
 
 #[tauri::command]

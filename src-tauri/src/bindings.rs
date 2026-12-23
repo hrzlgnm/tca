@@ -88,6 +88,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::calendar::set_calendar_color,
             crate::calendar::get_category_colors,
             crate::calendar::list_known_categories,
+            crate::calendar::list_attendee_suggestions,
             crate::calendar::set_category_color,
             crate::calendar::set_calendar_hidden,
             crate::calendar::set_calendar_default,

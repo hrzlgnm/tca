@@ -93,6 +93,7 @@ pub fn update(
         );
     }
     let tail = queue(store, &local, scope, &plan)?;
+    attendees::remember_invited(store, local.calendar, &plan.changes.attendees);
     let (removed, upserted) = delta(
         store, &context, &local, id, &display, fields, scope, &plan, &tail,
     );

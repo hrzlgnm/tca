@@ -3729,7 +3729,16 @@ impl EventResource {
     /// included. Searched outward from DTSTART, so a normal Event costs one
     /// narrow window and a pathological rule stays bounded.
     pub fn first_occurrence(&self, display: &TimeZone) -> Option<When> {
-        let (start, _) = self.times()?;
+        // Without a Primary (an invitation to single Occurrences) only the
+        // Overrides name a start.
+        let start = match self.times() {
+            Some((start, _)) => start,
+            None => self
+                .vevents()
+                .filter_map(|component| civil_of(component, "DTSTART"))
+                .map(|civil| civil.seconds())
+                .min()?,
+        };
         // An RDATE or an Override can place an instance before DTSTART, however
         // far: the earliest civil value the set names is a floor no instant
         // starts before it by more than a day's zone offset. From there the
@@ -3948,6 +3957,14 @@ impl EventResource {
             names_me |= people.attendees.iter().any(|one| one.is_me(me));
         }
         organized && has_attendees && names_me
+    }
+
+    /// Every organizer and attendee the components name, Overrides included.
+    pub(crate) fn all_people(&self) -> impl Iterator<Item = Party> {
+        self.vevents().flat_map(|component| {
+            let people = people_in(component);
+            people.organizer.into_iter().chain(people.attendees)
+        })
     }
 
     /// Every ORGANIZER the components name, in their order.
