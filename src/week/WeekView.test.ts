@@ -42,7 +42,7 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId = 1):
 /** What a range handler answers: Occurrences, a full range answer, or one still in flight. */
 type RangeAnswer = OccurrenceView[] | CalendarRangeView | Promise<CalendarRangeView>
 
-const noTracking: TimeTrackingRangeView = { timeEntries: [], absences: [] }
+const noTracking: TimeTrackingRangeView = { timeEntries: [], absences: [], nonbusinessDays: [] }
 
 /** The fake serving the current test, closed after it. */
 let core: FakeCore | undefined
@@ -307,7 +307,9 @@ test('a cached week still shows its Time entries and Absences', async () => {
       refresh_time_entries: () => null,
     },
     (query) =>
-      query.fromDate === '2026-11-30' ? { timeEntries: [entry], absences: [absence] } : noTracking,
+      query.fromDate === '2026-11-30'
+        ? { ...noTracking, timeEntries: [entry], absences: [absence] }
+        : noTracking,
   )
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })

@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 //! Time tracking's tables in the shared [`Store`]: the connected Time
-//! tracker, its cached Time entries and Absences, the Tracking mappings and
+//! tracker, its cached Time entries, Absences and Nonbusiness days, the Tracking mappings and
 //! the booking preferences.
+
+use std::collections::BTreeSet;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 
@@ -349,6 +351,58 @@ fn replace_time_customer_colors_in(
     Ok(changed)
 }
 
+/// A cached Nonbusiness day (#600): one date of the connected login's
+/// Clockodo nonbusiness calendar. A recurring one shares its `id` across
+/// years, so `id` and `date` identify it together.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct StoredNonbusinessDay {
+    pub id: i64,
+    /// A plain calendar date.
+    pub date: String,
+    pub name: String,
+    pub half_day: bool,
+}
+
+fn stored_nonbusiness_day_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredNonbusinessDay> {
+    Ok(StoredNonbusinessDay {
+        id: row.get(0)?,
+        date: row.get(1)?,
+        name: row.get(2)?,
+        half_day: row.get(3)?,
+    })
+}
+
+/// Replaces the cached Nonbusiness days dated in `years` with `days`,
+/// inside an open transaction. Returns whether anything changed.
+fn replace_nonbusiness_days_in(
+    tx: &Transaction<'_>,
+    years: &[i64],
+    days: &[StoredNonbusinessDay],
+) -> Result<bool, StoreError> {
+    let mut cached = BTreeSet::new();
+    for year in years {
+        let mut of_year = tx.prepare(
+            "DELETE FROM nonbusiness_days WHERE evaluated_date BETWEEN ?1 AND ?2
+             RETURNING id, evaluated_date, name, half_day",
+        )?;
+        let rows = of_year.query_map(
+            [format!("{year:04}-01-01"), format!("{year:04}-12-31")],
+            stored_nonbusiness_day_row,
+        )?;
+        for row in rows {
+            cached.insert(row?);
+        }
+    }
+    for day in days {
+        tx.execute(
+            "INSERT OR REPLACE INTO nonbusiness_days (id, evaluated_date, name, half_day)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![day.id, day.date, day.name, day.half_day],
+        )?;
+    }
+    Ok(cached != days.iter().cloned().collect())
+}
+
 /// [`Store::replace_absences`] inside an open transaction.
 fn replace_absences_in(
     tx: &Transaction<'_>,
@@ -430,6 +484,8 @@ impl Store {
                 .map_err(StoreError::from)?;
             tx.execute("DELETE FROM absences", [])
                 .map_err(StoreError::from)?;
+            tx.execute("DELETE FROM nonbusiness_days", [])
+                .map_err(StoreError::from)?;
             tx.execute("DELETE FROM time_customer_colors", [])
                 .map_err(StoreError::from)?;
             tx.execute("DELETE FROM time_customer_booking_preferences", [])
@@ -476,12 +532,13 @@ impl Store {
         Ok(true)
     }
 
-    /// Forgets the Time tracker, its cached Time entries and customer colors.
+    /// Forgets the Time tracker, and everything cached for it.
     pub fn remove_time_tracker(&mut self) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM time_tracker", [])?;
         tx.execute("DELETE FROM time_entries", [])?;
         tx.execute("DELETE FROM absences", [])?;
+        tx.execute("DELETE FROM nonbusiness_days", [])?;
         tx.execute("DELETE FROM time_customer_colors", [])?;
         tx.execute("DELETE FROM time_customer_booking_preferences", [])?;
         tx.commit()?;
@@ -718,8 +775,9 @@ impl Store {
     }
 
     /// Replaces one Clockodo refresh's cached answers in one transaction:
-    /// the Time entries for `window`, the customer colors and the Absences
-    /// for `years` when the refresh read them. A failed write leaves the
+    /// the Time entries for `window`, and the customer colors, Absences and
+    /// Nonbusiness days when the refresh read them, the last two with the
+    /// years read. A failed write leaves the
     /// cache as it was, so a refresh never commits part of its answer and
     /// then fails without announcing it (ADR 0007, #284). Returns whether
     /// anything changed.
@@ -728,16 +786,19 @@ impl Store {
         window: std::ops::Range<i64>,
         entries: &[StoredTimeEntry],
         customers: Option<&[StoredTimeCustomerColor]>,
-        years: &[i64],
-        absences: Option<&[StoredAbsence]>,
+        absences: Option<(&[i64], &[StoredAbsence])>,
+        nonbusiness_days: Option<(&[i64], &[StoredNonbusinessDay])>,
     ) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
         let mut changed = replace_time_entries_in(&tx, window, entries)?;
         if let Some(customers) = customers {
             changed |= replace_time_customer_colors_in(&tx, customers)?;
         }
-        if let Some(absences) = absences {
+        if let Some((years, absences)) = absences {
             changed |= replace_absences_in(&tx, years, absences)?;
+        }
+        if let Some((years, days)) = nonbusiness_days {
+            changed |= replace_nonbusiness_days_in(&tx, years, days)?;
         }
         tx.commit()?;
         Ok(changed)
@@ -806,6 +867,23 @@ impl Store {
             .query_map(params![from, to], stored_absence_row)?
             .collect::<Result<_, _>>()?;
         Ok(absences)
+    }
+
+    /// The cached Nonbusiness days dated `from..=to`, by date, then name.
+    pub fn nonbusiness_days_between(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<StoredNonbusinessDay>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, evaluated_date, name, half_day
+             FROM nonbusiness_days WHERE evaluated_date BETWEEN ?1 AND ?2
+             ORDER BY evaluated_date, name, id",
+        )?;
+        let days = stmt
+            .query_map([from, to], stored_nonbusiness_day_row)?
+            .collect::<Result<_, _>>()?;
+        Ok(days)
     }
 
     /// Records one Absence in the cache (#128): a booking Clockodo has
@@ -1035,8 +1113,8 @@ mod tests {
                     0..10,
                     std::slice::from_ref(&entry),
                     Some(std::slice::from_ref(&customer)),
-                    &[2026],
-                    Some(std::slice::from_ref(&absence)),
+                    Some((&[2026], std::slice::from_ref(&absence))),
+                    None,
                 )
                 .unwrap()
         );
@@ -1070,8 +1148,8 @@ mod tests {
                     0..10,
                     std::slice::from_ref(&revised_entry),
                     Some(std::slice::from_ref(&revised_customer)),
-                    &[2026],
-                    Some(std::slice::from_ref(&revised_absence)),
+                    Some((&[2026], std::slice::from_ref(&revised_absence))),
+                    None,
                 )
                 .is_err()
         );
@@ -1101,8 +1179,8 @@ mod tests {
                     0..10,
                     std::slice::from_ref(&revised_entry),
                     Some(std::slice::from_ref(&revised_customer)),
-                    &[2026],
-                    Some(std::slice::from_ref(&revised_absence)),
+                    Some((&[2026], std::slice::from_ref(&revised_absence))),
+                    None,
                 )
                 .unwrap()
         );
@@ -1119,6 +1197,46 @@ mod tests {
                 .absences_overlapping("2026-01-01", "2026-12-31")
                 .unwrap(),
             vec![revised_absence]
+        );
+    }
+
+    #[test]
+    fn replacing_a_year_leaves_the_other_years_nonbusiness_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let day = |id, date: &str, name: &str| StoredNonbusinessDay {
+            id,
+            date: date.into(),
+            name: name.into(),
+            half_day: false,
+        };
+        let new_year = |date| day(1, date, "New Year");
+        let mut replace = |years: &[i64], days: &[StoredNonbusinessDay]| {
+            let changed = store
+                .replace_time_tracker_cache(0..1, &[], None, None, Some((years, days)))
+                .unwrap();
+            let all = store
+                .nonbusiness_days_between("2000-01-01", "2099-12-31")
+                .unwrap();
+            (changed, all)
+        };
+        let both = [
+            new_year("2026-01-01"),
+            day(2, "2026-12-31", "Eve"),
+            new_year("2027-01-01"),
+        ];
+        assert_eq!(replace(&[2026, 2027], &both), (true, both.to_vec()));
+        assert_eq!(replace(&[2026, 2027], &both), (false, both.to_vec()));
+        // 2026 no longer holds the Eve; 2027 was not asked about.
+        assert_eq!(
+            replace(&[2026], &[new_year("2026-01-01")]),
+            (true, vec![new_year("2026-01-01"), new_year("2027-01-01")])
+        );
+        // A rename alone is a change.
+        let renamed = day(1, "2026-01-01", "Neujahr");
+        assert_eq!(
+            replace(&[2026], std::slice::from_ref(&renamed)),
+            (true, vec![renamed, new_year("2027-01-01")])
         );
     }
 

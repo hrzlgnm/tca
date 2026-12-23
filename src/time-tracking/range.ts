@@ -1,11 +1,12 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-// Time tracking's range source: the cached Time entries and Absences. A
-// module of its own, plain TS, so the week view only wires it to commands.
+// Time tracking's range source: the cached Time entries, Absences and
+// Nonbusiness days. A module of its own, plain TS, so the week view only wires it to commands.
 
 import type {
   AbsenceView,
+  NonbusinessDayView,
   TimeEntryView,
   TimeTrackingRangeQuery,
   TimeTrackingRangeView,
@@ -20,9 +21,10 @@ export const timeTrackingRange = (deps: {
   list: async () => null,
   read: (fromDate, toDate, displayZone) =>
     deps.getTimeTrackingRange({ fromDate, toDate, displayZone }),
-  cut: ({ timeEntries, absences }, week, zone) => ({
+  cut: ({ timeEntries, absences, nonbusinessDays }, week, zone) => ({
     timeEntries: entriesInWeek(timeEntries, week, zone),
     absences: absencesInWeek(absences, week),
+    nonbusinessDays: nonbusinessDaysInWeek(nonbusinessDays, week),
   }),
 })
 
@@ -51,4 +53,12 @@ export function entriesInWeek(
 /** The Absences overlapping a week, as a week range read returns them. */
 export function absencesInWeek(absences: AbsenceView[], week: IsoDate[]): AbsenceView[] {
   return absences.filter((absence) => absence.startDate <= week[6] && absence.endDate >= week[0])
+}
+
+/** The Nonbusiness days in a week, as a week range read returns them. */
+export function nonbusinessDaysInWeek(
+  days: NonbusinessDayView[],
+  week: IsoDate[],
+): NonbusinessDayView[] {
+  return days.filter(({ date }) => date >= week[0] && date <= week[6])
 }

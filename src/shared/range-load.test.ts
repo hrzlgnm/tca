@@ -23,6 +23,7 @@ const entryOn = (id: number, day: string) =>
 const rangeOf = (...timeEntries: TimeEntryView[]): TimeTrackingRangeView => ({
   timeEntries,
   absences: [],
+  nonbusinessDays: [],
 })
 
 /** Which range a fake read was asked for. */

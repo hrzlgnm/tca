@@ -827,6 +827,19 @@ export type NewEvent = {
 	attendees?: AttendeeInput[],
 };
 
+/**
+ *  A Nonbusiness day in the lane (#600): informational only, it never
+ *  blocks a booking.
+ */
+export type NonbusinessDayView = {
+	/**  A plain calendar date. */
+	date: string,
+	/**  As Clockodo names it, verbatim. */
+	name: string,
+	/**  Clockodo doesn't say which half is off. */
+	halfDay: boolean,
+};
+
 /**  [`get_occurrence`]'s answer: everything the popover shows. */
 export type OccurrenceDetail = {
 	occurrence: OccurrenceView,
@@ -1352,6 +1365,11 @@ export type TimeTrackingRangeView = {
 	timeEntries: TimeEntryView[],
 	/**  The connected login's Absences overlapping the range (#128). */
 	absences: AbsenceView[],
+	/**
+	 *  The connected login's Nonbusiness days in the range (#600), by
+	 *  date, then name.
+	 */
+	nonbusinessDays: NonbusinessDayView[],
 };
 
 /**

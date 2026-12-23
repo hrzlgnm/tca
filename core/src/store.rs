@@ -569,6 +569,19 @@ CREATE TABLE learned_contacts (
 ) STRICT, WITHOUT ROWID;
 ALTER TABLE calendars ADD COLUMN contacts_filled INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- The connected Time tracker's Nonbusiness days, as last read (#600): the
+-- lane shows them offline. A recurring day keeps its id across years, so
+-- its concrete plain date is part of the key.
+CREATE TABLE nonbusiness_days (
+    id              INTEGER NOT NULL,
+    evaluated_date  TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    half_day        INTEGER NOT NULL,
+    PRIMARY KEY (id, evaluated_date)
+);
+CREATE INDEX nonbusiness_days_date ON nonbusiness_days (evaluated_date);
+"#,
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
