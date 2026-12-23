@@ -1610,7 +1610,7 @@
     padding: 0 0 0 22px;
     max-height: none;
     overflow: visible;
-    color: var(--muted);
+    color: var(--fg);
     font-size: 12.5px;
   }
   .actions {
