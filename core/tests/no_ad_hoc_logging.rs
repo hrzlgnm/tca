@@ -102,7 +102,8 @@ fn no_frontend_code_logs_to_the_console() {
         },
         &mut paths,
     );
-    let found = offending(paths, &["console."]);
+    // The bare word, so no way of writing the call gets past.
+    let found = offending(paths, &["console"]);
     assert!(
         found.is_empty(),
         "the frontend logs through its API wrapper, never the console:\n{}",

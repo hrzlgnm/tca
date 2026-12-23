@@ -42,9 +42,10 @@ Categories are `startup`, `store`, `account`, `discovery`, `sync`,
 `panic`.
 
 The log is safe to share **because of how it is written**, not because you
-are expected to edit it: records only carry structure (levels, categories,
-operation names, error kinds, HTTP status codes, counts, sizes, durations,
-flags and local numeric ids). Event titles and notes, attendee names and
+are expected to edit it: records only carry structure (times, levels,
+categories, operation names, error kinds, HTTP status codes, counts, sizes,
+durations, flags, local numeric ids and fixed words such as the app version,
+OS, architecture and thread kind). Event titles and notes, attendee names and
 addresses, Calendar and Account names, URLs, user names, hrefs, UIDs, ETags,
 sync tokens, Time tracker names and notes, passwords and API keys never
 reach it, at any verbosity. There is no setting that reveals them.
