@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use support::http::{Http, RawRequests, Reply};
 
 use keyring_core::{CredentialStore, mock};
+use tca_core::logging::{self, Field, Level, Operation, Record};
 use tca_core::mutex::lock;
 use tca_core::store::Store;
 use tca_core::tracking::clockodo::{TimeTracker, TrackerError};
@@ -539,11 +540,49 @@ fn a_failed_customer_color_fetch_keeps_the_last_color_and_refreshes_entries() {
     let (from, to) = (at("2026-12-14T00:00:00Z"), at("2026-12-16T00:00:00Z"));
     tracker.refresh(&store, from, to).unwrap();
 
-    assert_eq!(tracker.refresh(&store, from, to).unwrap(), Refresh::Changed);
+    let (refreshed, records) = logging::capture(|| tracker.refresh(&store, from, to));
+    assert_eq!(refreshed.unwrap(), Refresh::Changed);
+    assert_warned(&records, "customer_colors");
     let range = views::get_time_tracking_range(&lock(&store), &week("UTC")).unwrap();
     let entry = &range.time_entries[0];
     assert_eq!(entry.text.as_deref(), Some("Revised"));
     assert_eq!(entry.color_code, Some(3));
+}
+
+/// A best-effort read that failed leaves a record the release filter
+/// (`info`) keeps, since nothing else reports it.
+fn assert_warned(records: &[Record], operation: &'static str) {
+    let record = records
+        .iter()
+        .find(|record| record.operation == Operation::new(operation))
+        .expect("the failure is recorded");
+    assert_eq!(record.level, Level::Warn);
+    assert!(
+        record
+            .fields
+            .iter()
+            .any(|field| matches!(field, Field::Kind(_)))
+    );
+}
+
+#[test]
+fn a_failed_absence_read_is_recorded_and_keeps_the_refresh() {
+    let (base, _requests) = fake_clockodo_with_absences(
+        vec![
+            ("200 OK", ME),
+            ("200 OK", COLORED_ENTRY),
+            ("200 OK", COLORED_CUSTOMERS),
+        ],
+        ("500 Internal Server Error", "{}"),
+    );
+    let (tracker, _keyring, _dir, store) = setup(base);
+    tracker
+        .connect(&store, "ada@example.org", "secret-key")
+        .unwrap();
+    let (from, to) = (at("2026-12-14T00:00:00Z"), at("2026-12-16T00:00:00Z"));
+    let (refreshed, records) = logging::capture(|| tracker.refresh(&store, from, to));
+    assert_eq!(refreshed.unwrap(), Refresh::Changed);
+    assert_warned(&records, "absences");
 }
 
 #[test]

@@ -203,6 +203,8 @@ const defaults = (): FakeOverrides => ({
   get_clockodo_pickers: pickers,
   get_clockodo_booking_pickers: pickers,
   get_occurrence: (args: Args) => aDetail(anOccurrence({ id: args.id as OccurrenceId })),
+  // Logging is cross-cutting: answered, but never part of what a test asserts.
+  forward_frontend_log: null,
 })
 
 /** One week's data served to both domains' range reads. */
@@ -233,7 +235,9 @@ interface ServedRange {
  */
 export function fakeCore(overrides: FakeOverrides = {}, options: FakeOptions = {}): FakeCore {
   const calls: [string, Args][] = []
-  const ignored = new Set(options.ignore)
+  // The log forwarder is answered but kept out of `calls` in every test: it
+  // says nothing about the behaviour under test.
+  const ignored = new Set(['forward_frontend_log', ...(options.ignore ?? [])])
   const handlers: FakeOverrides = { ...defaults(), ...overrides }
   mockIPC(
     (cmd, args) => {

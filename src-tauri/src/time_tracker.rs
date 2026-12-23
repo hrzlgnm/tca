@@ -14,6 +14,7 @@ use tauri::{AppHandle, State, async_runtime::spawn_blocking};
 use tauri_specta::Event;
 use tca_core::{
     api::{self, ApiError, ErrorKind},
+    logging::{Category, Field, Level, Operation, Record},
     mutex::lock,
     tracking::{
         self, AbsenceBooking, Booked, Booking, Choice, CustomerBookingPreference, EntryEdit,
@@ -119,9 +120,11 @@ fn warm_up(app: AppHandle, accounts: Arc<Accounts>, reconcile_edit_lock: bool) {
                         return;
                     }
                     Ok(Refresh::Unchanged | Refresh::Skipped) => {}
-                    Err(err) => eprintln!(
-                        "tca: Clockodo edit lock unavailable; keeping the stored one: {err}"
-                    ),
+                    Err(err) => {
+                        Record::new(Level::Warn, Category::Tracking, Operation::new("edit_lock"))
+                            .with_error(&err)
+                            .emit()
+                    }
                 }
             }
             match accounts.tracker.prefetch_pickers(store) {
@@ -129,9 +132,10 @@ fn warm_up(app: AppHandle, accounts: Arc<Accounts>, reconcile_edit_lock: bool) {
                 Err(TrackerError::NeedsLogin) => {
                     let _ = ClockodoChangedEvent.emit(&app);
                 }
-                Err(err) => eprintln!(
-                    "tca: Clockodo picker warm-up unavailable; dialogs will fetch on open: {err}"
-                ),
+                Err(err) => Record::new(Level::Warn, Category::Tracking, Operation::new("pickers"))
+                    .with_error(&err)
+                    .field(Field::Kind("warm_up"))
+                    .emit(),
             }
         })
         .await;

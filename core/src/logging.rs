@@ -462,6 +462,81 @@ impl Drop for OperationGuard {
     }
 }
 
+/// Validates and emits one forwarded frontend record. The webview is
+/// untrusted: everything is matched against a closed set, so an unknown
+/// level or category drops the record, an unknown kind or malformed
+/// reference is dropped from it, and no text is ever interpolated.
+pub fn forward(
+    level: &str,
+    category: &str,
+    operation: &str,
+    error_kind: Option<&str>,
+    diagnostic_id: Option<&str>,
+) {
+    let Some(level) = Level::parse(level) else {
+        return;
+    };
+    let Some(category) = Category::parse(category) else {
+        return;
+    };
+    if category != Category::Frontend {
+        return;
+    }
+    let operation = match cap(operation, 16) {
+        "command" => Operation::COMMAND,
+        "unhandled" => Operation::new("unhandled"),
+        _ => Operation::FRONTEND,
+    };
+    let mut record = Record::new(level, category, operation);
+    if let Some(kind) = error_kind.and_then(known_error_kind) {
+        record = record.field(Field::Kind(kind));
+    }
+    if let Some(id) = diagnostic_id.and_then(parse_diagnostic_id) {
+        record = record.field(Field::Id("diagnostic", id));
+    }
+    record.emit();
+}
+
+/// Cuts text to `max` characters, on a character boundary.
+fn cap(text: &str, max: usize) -> &str {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => &text[..end],
+        None => text,
+    }
+}
+
+/// The frontend's camelCase error kinds mapped to the closed set the records
+/// use; anything else is no kind at all.
+fn known_error_kind(text: &str) -> Option<&'static str> {
+    const KINDS: [(&str, &str); 10] = [
+        ("validation", "validation"),
+        ("notFound", "not_found"),
+        ("readOnly", "read_only"),
+        ("needsLogin", "needs_login"),
+        ("network", "network"),
+        ("doubleBooking", "double_booking"),
+        ("staleMapping", "stale_mapping"),
+        ("alreadySynced", "already_synced"),
+        ("bookingUncertain", "booking_uncertain"),
+        ("internal", "internal"),
+    ];
+    let text = cap(text, 32);
+    KINDS
+        .into_iter()
+        .find(|(frontend, _)| *frontend == text)
+        .map(|(_, record)| record)
+}
+
+/// A diagnostic reference as a record id: short lowercase hex only, so the
+/// reference stays a number and never carries text.
+fn parse_diagnostic_id(text: &str) -> Option<i64> {
+    let text = cap(text, 16);
+    if text.is_empty() || !text.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    i64::from_str_radix(text, 16).ok()
+}
+
 /// The level filter: a default level plus per-category directives, parsed
 /// from the shell's environment variable.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -888,6 +963,50 @@ mod tests {
                 assert!(!line.contains("alice"), "{line}");
                 assert!(!line.contains("s3cret"), "{line}");
             }
+        }
+    }
+
+    #[test]
+    fn the_frontend_forwarder_drops_what_is_not_allowlisted() {
+        let (_, records) = capture(|| {
+            forward(
+                "trace",
+                "frontend",
+                "CANARY-operation-https://alice@example.org",
+                Some("CANARY-kind"),
+                Some("CANARY-not-hex"),
+            )
+        });
+        assert_eq!(records.len(), 1, "a known level and category are kept");
+        let line = records[0].to_string();
+        assert!(!line.contains("CANARY"), "{line}");
+        assert!(!line.contains("alice"), "{line}");
+        assert!(line.contains("frontend frontend"), "{line}");
+    }
+
+    #[test]
+    fn the_frontend_forwarder_keeps_a_known_kind_and_a_numeric_reference() {
+        let (_, records) = capture(|| {
+            forward(
+                "error",
+                "frontend",
+                "command",
+                Some("notFound"),
+                Some("4f2a"),
+            )
+        });
+        assert_eq!(
+            records[0].fields,
+            vec![Field::Kind("not_found"), Field::Id("diagnostic", 0x4f2a)]
+        );
+        assert_eq!(records[0].operation, Operation::COMMAND);
+    }
+
+    #[test]
+    fn an_unknown_level_or_category_drops_the_forwarded_record() {
+        for (level, category) in [("loud", "frontend"), ("info", "sync"), ("info", "CANARY")] {
+            let (_, records) = capture(|| forward(level, category, "command", None, None));
+            assert!(records.is_empty(), "{level} {category}");
         }
     }
 

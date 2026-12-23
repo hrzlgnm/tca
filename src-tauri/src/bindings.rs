@@ -152,6 +152,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::import::preview_ics_import,
             crate::import::import_ics,
             crate::import::take_opened_ics,
+            crate::logging::forward_frontend_log,
         ])
         .events(collect_events![
             events::CalendarChangedEvent,
