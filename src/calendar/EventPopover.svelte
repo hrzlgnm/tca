@@ -1726,7 +1726,7 @@
                         {attendee.role}
                       </button>
                     {:else if attendee.role === 'optional'}
-                      <span class="answer">optional</span>
+                      <span class="answer">{ROLE_LABEL[attendee.role]}</span>
                     {/if}
                   {:else}
                     <span class="answer">{ROLE_LABEL[attendee.role]}</span>
