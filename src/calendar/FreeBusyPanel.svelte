@@ -262,9 +262,16 @@
   }
 
   const resize = (by: number) => {
+    // The form refuses off-grid times: from an off-grid kept start, snap the
+    // moved end to the quarter hour in the direction of the change.
+    const step = 15
+    const end = slot + duration + by
+    const snapped = (by < 0 ? Math.floor(end / step) : Math.ceil(end / step)) * step
     // Shrinking never clamps to the week's end: only growing is bounded.
     duration =
-      by < 0 ? Math.max(15, duration + by) : Math.max(15, Math.min(duration + by, wallEnd - slot))
+      by < 0
+        ? Math.max(step, snapped - slot)
+        : Math.max(step, Math.min(snapped - slot, wallEnd - slot))
   }
 
   const unknown = $derived(rows.filter((row) => row.unknown))
@@ -290,7 +297,22 @@
   })
 </script>
 
-<section id="find-a-time" class="finder" aria-label="Find a time" bind:this={section} tabindex="-1">
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<section
+  id="find-a-time"
+  class="finder"
+  aria-label="Find a time"
+  bind:this={section}
+  tabindex="-1"
+  onkeydown={(event) => {
+    if (event.key !== 'Escape') return
+    // Escape leaves the finder only: the popover form would otherwise
+    // close with it and drop the unsaved edits.
+    event.stopPropagation()
+    event.preventDefault()
+    onclose()
+  }}
+>
   <div class="head">
     <h2>Find a time</h2>
     <button type="button" class="pill" aria-label="Close find a time" onclick={onclose}>×</button>

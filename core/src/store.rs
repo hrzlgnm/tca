@@ -539,6 +539,13 @@ ALTER TABLE resources ADD COLUMN last_seen_raw BLOB;
 -- it. NULL when the server offers no scheduling.
 ALTER TABLE accounts ADD COLUMN outbox_url TEXT;
 "#,
+    r#"
+-- An Account probed between the scheduling probe and the outbox column has
+-- no outbox_url even when its server offers one, and the probe is not
+-- repeated for it. Clear the flag once so discovery fills it in; a server
+-- with no outbox costs one extra probe.
+UPDATE accounts SET scheduling_probed = 0 WHERE outbox_url IS NULL;
+"#,
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -4792,6 +4799,35 @@ mod tests {
                 "#6e56cf",
             ]
         );
+    }
+
+    #[test]
+    fn upgrading_a_store_probed_before_the_outbox_reprobes_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        {
+            let before = MIGRATIONS.len() - 1;
+            let store = Store::open_with(&path, &MIGRATIONS[..before]).unwrap();
+            let account = add_account_at(&store, "me@example.org");
+            // Probed while no outbox was kept, on a server that schedules
+            // through the outbox alone: discovery would find it again.
+            store
+                .conn
+                .execute(
+                    "UPDATE accounts SET scheduling_probed = 1, scheduling_available = 0 \
+                     WHERE id = ?1",
+                    params![account.0],
+                )
+                .unwrap();
+        }
+        let store = Store::open_with(&path, MIGRATIONS).unwrap();
+        let account = store
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|account| account.account.username == "me")
+            .unwrap();
+        assert!(!account.scheduling_probed);
     }
 
     #[test]

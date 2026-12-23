@@ -136,6 +136,31 @@ test('an off-grid kept start still searches the nearest grid time', async () => 
   expect(screen.getByRole('button', { name: /^Use 10:00/ })).toBeTruthy()
 })
 
+test('Longer from an off-grid start keeps the moved end on the quarter hour', async () => {
+  const { taken } = await finder(
+    view({
+      attendees: [
+        {
+          address: 'ann@example.com',
+          name: 'Ann',
+          busy: [],
+          unknown: null,
+          required: true,
+        },
+      ],
+    }),
+    [],
+    '2026-10-25T10:07',
+    '2026-10-25T11:07',
+  )
+  await screen.findByRole('group', { name: /^Ann/ })
+  await fireEvent.click(screen.getByRole('button', { name: 'Longer' }))
+  await fireEvent.click(screen.getByRole('button', { name: /^Use / }))
+  // The kept start stays 10:07; the moved end is snapped to 11:30 so the
+  // form's quarter-hour rule accepts it.
+  expect(taken).toEqual(['2026-10-25T10:07/2026-10-25T11:30'])
+})
+
 test('previous free never steps before the loaded week in an eastern zone', async () => {
   core = fakeCore({
     get_free_busy: () =>

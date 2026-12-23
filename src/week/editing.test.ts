@@ -4961,6 +4961,25 @@ test('an unavailable server leaves the finder usable and says what is missing', 
   )
 })
 
+test('Escape in the finder closes only the finder, not the popover', async () => {
+  const { popover } = await openFinder({
+    own: [],
+    attendees: [availability('bob@example.com', [], { name: 'Bob' })],
+    from: '2026-12-16T00:00',
+    to: '2026-12-23T00:00',
+    unavailable: null,
+  })
+  const finder = within(popover).getByRole('region', { name: 'Find a time' })
+  await fireEvent.keyDown(finder, { key: 'Escape' })
+  expect(within(popover).queryByRole('region', { name: 'Find a time' })).toBeNull()
+  expect(screen.getByRole('dialog', { name: 'Standup' })).toBeTruthy()
+  // A second Escape now reaches the form and closes it.
+  await fireEvent.keyDown(within(popover).getByRole('button', { name: 'Find a time…' }), {
+    key: 'Escape',
+  })
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull())
+})
+
 test('a comma in a name is part of it, one after an address ends it', async () => {
   const { popover } = await openHosted()
   const input = within(popover).getByRole('textbox', { name: 'Add attendee' }) as HTMLInputElement

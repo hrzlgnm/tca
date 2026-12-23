@@ -547,20 +547,28 @@ fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
                         });
                     }
                     for mut component in components {
-                        if let Some(recipient) = &recipient {
-                            // The status was checked for this recipient: the
-                            // embedded iCalendar may never claim another:
-                            // only the recipient's status was checked, so
-                            // only the recipient gets this answer.
-                            if component.who.is_empty()
-                                || component.who.iter().any(|who| same_address(who, recipient))
-                            {
-                                component.who = vec![recipient.clone()];
-                            } else {
-                                component.who = vec![recipient.clone()];
-                                component.answer =
-                                    Answer::unknown("the server's answer names another attendee");
+                        match &recipient {
+                            Some(recipient) => {
+                                // The status was checked for this recipient: the
+                                // embedded iCalendar may never claim another:
+                                // only the recipient's status was checked, so
+                                // only the recipient gets this answer.
+                                if component.who.is_empty()
+                                    || component.who.iter().any(|who| same_address(who, recipient))
+                                {
+                                    component.who = vec![recipient.clone()];
+                                } else {
+                                    component.who = vec![recipient.clone()];
+                                    component.answer = Answer::unknown(
+                                        "the server's answer names another attendee",
+                                    );
+                                }
                             }
+                            // No recipient binds the status to anyone: an
+                            // attendee the embedded iCalendar names is not
+                            // vouched for. The one-asked fallback below still
+                            // reads an unnamed reply as that one address.
+                            None => component.who.clear(),
                         }
                         found.push(component);
                     }
@@ -1348,6 +1356,27 @@ mod tests {
         assert_eq!(answers[0].unknown, None);
         assert!(answers[1].busy.is_empty());
         assert!(answers[1].unknown.is_some());
+    }
+
+    #[test]
+    fn an_embedded_attendee_without_a_recipient_is_not_vouched_for() {
+        let body = "<?xml version=\"1.0\"?><D:multistatus xmlns:D=\"DAV:\" \
+                    xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:schedule-response>\
+                    <C:response>\
+                    <C:request-status>2.0;Success</C:request-status>\
+                    <C:calendar-data>BEGIN:VCALENDAR\r\nBEGIN:VFREEBUSY\r\n\
+                    ATTENDEE:mailto:two@example.org\r\n\
+                    FREEBUSY:20261214T100000Z/20261214T110000Z\r\n\
+                    END:VFREEBUSY\r\nEND:VCALENDAR\r\n</C:calendar-data></C:response>\
+                    </C:schedule-response></D:multistatus>";
+        let answers = read_answer(body, &asked(&["one@example.org", "two@example.org"]));
+        // No recipient binds the status to two: its embedded name is no answer.
+        assert!(answers[0].busy.is_empty());
+        assert!(answers[1].busy.is_empty());
+        assert!(answers[1].unknown.is_some());
+        // A single asked address still reads the unnamed reply as its own.
+        let answers = read_answer(body, &asked(&["two@example.org"]));
+        assert_eq!(answers[0].busy.len(), 1);
     }
 
     #[test]
