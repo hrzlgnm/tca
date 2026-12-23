@@ -8,10 +8,12 @@ import Popover from './Popover.svelte'
 
 afterEach(() => cleanup())
 
-test('a half-window width wears half the window and follows a resize', async () => {
+const children = createRawSnippet(() => ({ render: () => '<input aria-label="Field" />' }))
+
+function mockAnchor() {
   const anchor = document.createElement('button')
   document.body.append(anchor)
-  vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue({
+  const box = vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue({
     top: 100,
     left: 100,
     right: 140,
@@ -22,7 +24,11 @@ test('a half-window width wears half the window and follows a resize', async () 
     y: 100,
     toJSON: () => ({}),
   })
-  const children = createRawSnippet(() => ({ render: () => '<input aria-label="Field" />' }))
+  return { anchor, box }
+}
+
+test('a half-window width wears half the window and follows a resize', async () => {
+  const { anchor } = mockAnchor()
   const { container } = render(Popover, {
     props: { anchor, label: 'Test', width: '50%', onclose: () => {}, children },
   })
@@ -37,20 +43,7 @@ test('a half-window width wears half the window and follows a resize', async () 
 })
 
 test('a pixel width wears exactly that, and an over-wide share is capped by the window', () => {
-  const anchor = document.createElement('button')
-  document.body.append(anchor)
-  vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue({
-    top: 100,
-    left: 100,
-    right: 140,
-    bottom: 120,
-    width: 40,
-    height: 20,
-    x: 100,
-    y: 100,
-    toJSON: () => ({}),
-  })
-  const children = createRawSnippet(() => ({ render: () => '<input aria-label="Field" />' }))
+  const { anchor } = mockAnchor()
 
   const pixel = render(Popover, {
     props: { anchor, label: 'Test', width: 320, onclose: () => {}, children },
@@ -69,20 +62,7 @@ test('a pixel width wears exactly that, and an over-wide share is capped by the 
 })
 
 test('a scroll inside the popover does not move it, a scroll of the grid does', async () => {
-  const anchor = document.createElement('button')
-  document.body.append(anchor)
-  const box = vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue({
-    top: 100,
-    left: 100,
-    right: 140,
-    bottom: 120,
-    width: 40,
-    height: 20,
-    x: 100,
-    y: 100,
-    toJSON: () => ({}),
-  })
-  const children = createRawSnippet(() => ({ render: () => '<input aria-label="Field" />' }))
+  const { anchor, box } = mockAnchor()
   const { container } = render(Popover, {
     props: { anchor, label: 'Test', onclose: () => {}, children },
   })
