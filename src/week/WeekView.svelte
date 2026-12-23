@@ -5468,8 +5468,14 @@
     top: auto;
     bottom: 0;
   }
+  /* Forced colors would paint every state's own color as the background. */
   @media (forced-colors: active) {
-    .grip .bar {
+    .grip .bar,
+    .ev:hover .bar,
+    .ev.selected .bar,
+    .run:hover .bar,
+    .run:focus-visible .bar,
+    .grip.grabbed .bar {
       background: CanvasText;
     }
   }
