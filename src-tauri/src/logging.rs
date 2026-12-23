@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use tauri::Manager;
@@ -32,7 +32,7 @@ const KEEP: usize = 3;
 /// How many formatted lines may wait for the writer: a full queue drops
 /// records instead of blocking the operation being logged.
 const QUEUE: usize = 1024;
-/// How long a panic waits for its record to be written.
+/// How long a panic waits, in all, for its record to be written.
 const PANIC_WAIT: Duration = Duration::from_secs(1);
 
 /// Installs the panic hook and the sink. Best-effort: a log file that cannot
@@ -182,21 +182,29 @@ impl Sink for FileSink {
         if !self.filter.enabled(record.category, record.level) {
             return;
         }
+        let mut line = Line {
+            text: record.to_string(),
+            written: None,
+        };
         // A full queue or a gone writer drops the line: logging never
         // blocks the operation it describes.
-        let send = |written| {
-            let text = record.to_string();
-            self.lines.try_send(Line { text, written })
-        };
         if record.category != Category::Panic {
-            let _ = send(None);
+            let _ = self.lines.try_send(line);
             return;
         }
-        // A panic may end the process: wait, briefly, for its record.
+        // A panic may end the process: wait, briefly, for room in the queue
+        // and for its record to be written.
+        let deadline = Instant::now() + PANIC_WAIT;
         let (written, wait) = mpsc::channel();
-        if send(Some(written)).is_ok() {
-            let _ = wait.recv_timeout(PANIC_WAIT);
+        line.written = Some(written);
+        while let Err(mpsc::TrySendError::Full(unsent)) = self.lines.try_send(line) {
+            if Instant::now() >= deadline {
+                return;
+            }
+            line = unsent;
+            thread::sleep(Duration::from_millis(1));
         }
+        let _ = wait.recv_timeout(deadline.saturating_duration_since(Instant::now()));
     }
 }
 
@@ -390,6 +398,22 @@ mod tests {
             let written = fs::read_to_string(&base).unwrap_or_default();
             assert!(written.contains("error panic"), "{written}");
         }
+    }
+
+    #[test]
+    fn a_panic_record_waits_for_room_in_a_full_queue() {
+        let (lines, queue) = mpsc::sync_channel(1);
+        let filter = Filter::parse("", Level::Info);
+        let sink = FileSink { filter, lines };
+        sink.record(&record(Level::Info, Category::Sync));
+        let writer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            queue.iter().map(|line| line.text).collect::<Vec<_>>()
+        });
+        sink.record(&record(Level::Error, Category::Panic));
+        drop(sink);
+        let texts = writer.join().unwrap();
+        assert!(texts.iter().any(|text| text.contains("error panic")));
     }
 
     #[test]
