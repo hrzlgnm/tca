@@ -91,10 +91,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          - os: ubuntu-26.04
             target: x86_64-unknown-linux-gnu
-            # Reused from zux: Ubuntu 22.04, so the .deb also starts on 24.04.
-            container_image: ghcr.io/hrzlgnm/zux-ubuntu-builder:v1@sha256:3606072abc38e5ebb6cc6dedb24d4742d70ba79d2969b00a0458431288622090
+            # The image tca's CI builds in: Ubuntu 26.04, the oldest release supported.
+            container_image: ghcr.io/hrzlgnm/mdns-browser-ubuntu-builder:v1@sha256:68c494ab49956c670ce4f5f3d66ece2e3c29f43acc7d82b7e4821cc11d197b8f
 
     runs-on: ${{ matrix.os }}
     container: ${{ contains(matrix.os, 'ubuntu') && matrix.container_image || null }}

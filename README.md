@@ -24,7 +24,7 @@ tca is not an official clocko:do app and is not affiliated with clocko:do.
 
 tca runs on 64-bit x86 Linux.
 
-- **Ubuntu 24.04 or newer:** download the `.deb` from the [latest release](https://github.com/hrzlgnm/tca/releases/latest) and install it with `sudo apt install ./tca_<version>_amd64.deb`.
+- **Ubuntu 26.04 or newer:** download the `.deb` from the [latest release](https://github.com/hrzlgnm/tca/releases/latest) and install it with `sudo apt install ./tca_<version>_amd64.deb`.
 - **Arch Linux:** install `tca-calendar` or the prebuilt `tca-calendar-bin` from the AUR.
 
 tca does not update itself: install the new `.deb`, or update through the AUR. Going back to an older version is not supported.
