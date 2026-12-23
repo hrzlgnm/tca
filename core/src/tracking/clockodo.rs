@@ -409,13 +409,25 @@ impl Api {
         filters: &[(&str, &str)],
         login: Login<'_>,
     ) -> Result<Vec<T>, TrackerError> {
+        self.pages(path, filters, 5000, login)
+    }
+
+    /// Every page of a list, `per_page` items at a time: endpoints differ in
+    /// the most they allow.
+    fn pages<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        filters: &[(&str, &str)],
+        per_page: u32,
+        login: Login<'_>,
+    ) -> Result<Vec<T>, TrackerError> {
         let mut found = Vec::new();
         for page in 1.. {
             let mut query: Vec<(&str, String)> = filters
                 .iter()
                 .map(|&(name, value)| (name, value.to_owned()))
                 .collect();
-            query.push(("items_per_page", "5000".into()));
+            query.push(("items_per_page", per_page.to_string()));
             query.push(("page", page.to_string()));
             let reply: ListReply<T> = self.get(path, &query, login)?;
             found.extend(reply.data);
@@ -604,35 +616,28 @@ impl Api {
         let mut found = Vec::new();
         for year in years {
             let of_year = format!("{year:04}-");
-            for page in 1.. {
-                let reply: ListReply<RawUsersNonbusinessDays> = self.get(
-                    "v2/usersNonbusinessDays",
-                    &[
-                        ("filter[users_id]", user_id.to_string()),
-                        ("year", year.to_string()),
-                        ("items_per_page", "100".into()),
-                        ("page", page.to_string()),
-                    ],
-                    login,
-                )?;
-                found.extend(
-                    reply
-                        .data
-                        .into_iter()
-                        .filter(|user| user.users_id == user_id)
-                        .flat_map(|user| user.days)
-                        .filter(|day| day.evaluated_date.starts_with(&of_year))
-                        .map(|day| StoredNonbusinessDay {
-                            id: day.id,
-                            date: day.evaluated_date,
-                            name: day.name,
-                            half_day: day.half_day,
-                        }),
-                );
-                if reply.paging.current_page >= reply.paging.count_pages {
-                    break;
-                }
-            }
+            let users: Vec<RawUsersNonbusinessDays> = self.pages(
+                "v2/usersNonbusinessDays",
+                &[
+                    ("filter[users_id]", &user_id.to_string()),
+                    ("year", &year.to_string()),
+                ],
+                100,
+                login,
+            )?;
+            found.extend(
+                users
+                    .into_iter()
+                    .filter(|user| user.users_id == user_id)
+                    .flat_map(|user| user.days)
+                    .filter(|day| day.evaluated_date.starts_with(&of_year))
+                    .map(|day| StoredNonbusinessDay {
+                        id: day.id,
+                        date: day.evaluated_date,
+                        name: day.name,
+                        half_day: day.half_day,
+                    }),
+            );
         }
         found.sort_by(|a, b| a.date.cmp(&b.date).then(a.id.cmp(&b.id)));
         found.dedup_by(|a, b| a.date == b.date && a.id == b.id);

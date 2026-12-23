@@ -167,3 +167,22 @@ test('a half-day Absence leaves the afternoon bookable from the mark', async () 
   await dragFrom(await mark('Founders Day'))
   expect((await screen.findByTestId('lane-preview')).textContent).toContain('12:00 – 14:00')
 })
+
+test('a press on the mark over a Time entry books nothing on top of it', async () => {
+  show([aNonbusinessDay()], {
+    entries: [aTimeEntry({ start: '2026-12-16T11:00:00Z', end: '2026-12-16T13:00:00Z' })],
+  })
+  await screen.findByRole('button', { name: /Mockups/ })
+  const label = await mark('Founders Day')
+  await dragFrom(label)
+  expect(screen.queryByTestId('lane-preview')).toBeNull()
+  await fireEvent.dblClick(label, { clientX: 300, clientY: 12 * 60 })
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('a hidden weekend takes its marks along', async () => {
+  localStorage.setItem('tca.showWeekend', 'false')
+  show([aNonbusinessDay(), aNonbusinessDay({ date: '2026-12-19', name: 'Saturday Fair' })])
+  await mark('Founders Day')
+  expect(screen.queryByText('Saturday Fair')).toBeNull()
+})

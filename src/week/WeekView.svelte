@@ -2534,8 +2534,20 @@
     )
   }
 
+  /** Whether a press landed on a Nonbusiness day's label where it covers a
+   * Time entry: that is neither the entry nor empty lane. */
+  function coversEntry(event: MouseEvent): boolean {
+    if (!(event.target as Element).closest('.nonbusiness-label')) return false
+    const point = pointAt(event.clientX, event.clientY)
+    if (!point) return false
+    const { day, minutes } = splitWall(point)
+    return runs.some(
+      (run) => visibleDays[run.day] === day && minutes >= run.start * 60 && minutes < run.end * 60,
+    )
+  }
+
   function onGridDown(event: PointerEvent) {
-    if (event.button !== 0 || asking) return
+    if (event.button !== 0 || asking || coversEntry(event)) return
     // A blocked day refuses the gesture itself (#128): its not-allowed
     // overlay is the cursor, and no lane drag starts under it.
     if (refusedBy(event, 'absence-block')) return
@@ -3017,7 +3029,7 @@
   }
 
   function onGridDouble(event: MouseEvent) {
-    if (view === 'entries') return
+    if (view === 'entries' || coversEntry(event)) return
     if (refusedBy(event, 'absence-block')) return
     if ((event.target as Element).closest('[data-key]')) return
     const point = pointAt(event.clientX, event.clientY)
@@ -4484,9 +4496,9 @@
             style="left:{box.left}%; width:{box.width}%"
           ></div>
         {/each}
-        <!-- Nonbusiness days (#600): a tint under everything in the lane. Its
-             label comes after the refusing surfaces above, so its title shows
-             over them; Time entries still cover it. -->
+        <!-- Nonbusiness days (#600): a tint under everything in the lane. Only
+             its label is above, so the name and its title stay readable over
+             refusing surfaces and Time entries scrolled beneath it. -->
         {#each nonbusiness as mark (mark.day)}
           {const box = $derived(laneBox(cols[mark.day], laneShare))}
           <div
@@ -5741,19 +5753,22 @@
     position: absolute;
     inset-block: 0;
     pointer-events: none;
-    background: color-mix(in srgb, var(--accent) 11%, transparent);
+    --tint: 11%;
+    background: color-mix(in srgb, var(--accent) var(--tint), transparent);
   }
+  /* Only the tint dims: a faded label would fail AA (ADR 0014). */
   .nonbusiness.stale {
-    opacity: 0.45;
+    --tint: 5%;
   }
   /* Stays at the top of the lane while the week scrolls. It takes the
    * pointer for its title only: a press on it still books the lane. */
   .nonbusiness-label {
     position: sticky;
     top: 0;
-    z-index: 1;
+    z-index: 3;
     display: grid;
     padding: 3px 5px;
+    background: color-mix(in srgb, var(--accent) var(--tint), var(--bg));
     pointer-events: auto;
     font-size: 11px;
     line-height: 1.3;

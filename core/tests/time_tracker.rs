@@ -1200,3 +1200,33 @@ fn an_in_flight_startup_refresh_cannot_write_after_a_reconnect() {
         "the old read's answer was discarded"
     );
 }
+
+#[test]
+fn another_login_starts_without_the_previous_ones_nonbusiness_days() {
+    const BOB: &str = r#"{"data":{"id":7,"name":"Bob","email":"bob@example.org"}}"#;
+    let (base, _requests) = fake_clockodo_answering(
+        vec![
+            ("200 OK", ME),
+            ("200 OK", EMPTY),
+            ("200 OK", EMPTY_CUSTOMERS),
+            ("200 OK", ME),
+            ("200 OK", BOB),
+        ],
+        ("200 OK", EMPTY_ABSENCES),
+        |_| ("200 OK", DAYS_2026_PAGE_2),
+    );
+    let (tracker, _keyring, _dir, store) = setup(base);
+    tracker.connect(&store, "ada@example.org", "key").unwrap();
+    let (from, to) = (at("2026-12-14T00:00:00Z"), at("2026-12-16T00:00:00Z"));
+    tracker.refresh(&store, from, to).unwrap();
+    let cached = || {
+        let days = nonbusiness_days(&store, "2026-01-01", "2026-12-31");
+        days.as_array().unwrap().len()
+    };
+    tracker
+        .connect(&store, "ada@example.org", "new-key")
+        .unwrap();
+    assert_eq!(cached(), 1, "the same Clockodo user keeps them");
+    tracker.connect(&store, "bob@example.org", "key").unwrap();
+    assert_eq!(cached(), 0, "Ada's days aren't Bob's");
+}
