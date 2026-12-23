@@ -95,12 +95,9 @@ impl ApiError {
             )
             .operation_id(id)
             .field(logging::Field::Kind("internal"))
-            .field(logging::Field::Id(
-                "diagnostic",
-                i64::try_from(id).unwrap_or(i64::MAX),
-            ))
+            .field(logging::Field::Hex("diagnostic", id))
             .emit();
-            format!("{id:06x}")
+            format!("{id:x}")
         });
         Self {
             kind,
@@ -210,7 +207,7 @@ mod tests {
         assert!(!line.contains("CANARY"), "{line}");
         assert!(line.contains("kind=internal"), "{line}");
         let id = i64::from_str_radix(&reference, 16).unwrap();
-        assert!(line.contains(&format!("diagnostic={id}")), "{line}");
+        assert!(line.contains(&format!("diagnostic={reference}")), "{line}");
         assert_eq!(records[0].operation_id as i64, id);
     }
 

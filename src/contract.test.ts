@@ -106,7 +106,10 @@ test('a rejection forwards only structure, never its message', async () => {
     if (cmd === 'forward_frontend_log') sent.push(args)
     return null
   })
-  apiError({ kind: 'internal', message: 'CANARY secret title' })
+  const failure = { kind: 'internal', message: 'CANARY secret title' }
+  apiError(failure)
+  // Displayed again: no second record for the same failure.
+  apiError(failure)
   await Promise.resolve()
   await Promise.resolve()
   expect(sent).toHaveLength(1)

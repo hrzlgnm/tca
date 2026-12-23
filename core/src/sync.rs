@@ -327,13 +327,20 @@ impl Sync {
             let started = std::time::Instant::now();
             let (reports, error) =
                 self.sync_account_inner(store, creds, now, force_reconcile, observer);
+            let failed = reports
+                .iter()
+                .filter(|report| report.failed.is_some())
+                .count() as u64;
             let mut record = Record::new(Level::Info, Category::Sync, Operation::SYNC_RUN)
                 .field(Field::Id("account", creds.account.raw()))
                 .field(Field::Count("calendars", reports.len() as u64))
+                .field(Field::Count("failed_calendars", failed))
                 .field(Field::Millis("duration", logging::millis(started)));
             match &error {
                 Some(err) => record = record.with_error(err),
-                None => record = record.field(Field::Flag("ok", true)),
+                // A run can end without an error and still have failed
+                // Calendars: only a clean one is ok.
+                None => record = record.field(Field::Flag("ok", failed == 0)),
             }
             record.emit();
             (reports, error)
@@ -377,6 +384,7 @@ impl Sync {
             // what a replay that lost its race lands on, and a landed push
             // leaves nothing for the pull to fetch back.
             let calendar_started = std::time::Instant::now();
+            let mut pull_millis = None;
             let report = {
                 // Start first: a panic in the callback must not drop a guard
                 // that would report an unmatched finish.
@@ -453,7 +461,8 @@ impl Sync {
                                 dav::calendar_probe(&self.client, &url, Some(&login(creds)))?.ctag;
                         }
                     }
-                    self.sync_calendar(
+                    let pull_started = std::time::Instant::now();
+                    let pulled = self.sync_calendar(
                         store,
                         Some(&login(creds)),
                         &url,
@@ -461,18 +470,24 @@ impl Sync {
                         ctag,
                         now,
                         force_reconcile,
-                    )
+                    );
+                    pull_millis = Some(logging::millis(pull_started));
+                    pulled
                 })
             };
             match report {
                 Ok(report) => {
-                    Record::new(Level::Debug, Category::Sync, Operation::SYNC_PULL)
-                        .field(Field::Id("calendar", report.calendar.raw()))
-                        .field(Field::Count("fetched", report.fetched.into()))
-                        .field(Field::Count("removed", report.removed.into()))
-                        .field(Field::Flag("reconciled", report.reconciled))
-                        .field(Field::Millis("duration", logging::millis(calendar_started)))
-                        .emit();
+                    let mut record =
+                        Record::new(Level::Debug, Category::Sync, Operation::SYNC_PULL)
+                            .field(Field::Id("calendar", report.calendar.raw()))
+                            .field(Field::Count("fetched", report.fetched.into()))
+                            .field(Field::Count("removed", report.removed.into()))
+                            .field(Field::Flag("reconciled", report.reconciled));
+                    // The pull's own time, not the probe and push before it.
+                    if let Some(duration) = pull_millis {
+                        record = record.field(Field::Millis("duration", duration));
+                    }
+                    record.emit();
                     reports.push(report)
                 }
                 Err(SyncError::NotFound) if !refresh_checked => {
@@ -1587,7 +1602,7 @@ impl Sanitized for SyncError {
     fn status(&self) -> Option<u16> {
         match self {
             Self::Unauthorized => Some(401),
-            Self::PreconditionFailed | Self::AlreadyExists => Some(412),
+            Self::PreconditionFailed => Some(412),
             Self::Forbidden => Some(403),
             Self::NotFound => Some(404),
             Self::Rejected(status) => Some(*status),

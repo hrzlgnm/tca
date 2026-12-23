@@ -1194,8 +1194,7 @@ impl Sanitized for DavError {
         match self {
             Self::Unauthorized => Some(401),
             Self::StaleSyncToken | Self::Forbidden => Some(403),
-            Self::PreconditionFailed | Self::AlreadyExists => Some(412),
-            Self::SyncUnsupported => Some(405),
+            Self::PreconditionFailed => Some(412),
             Self::NotFound => Some(404),
             Self::Rejected(status) => Some(*status),
             Self::Http(error) => error.status().map(|status| status.as_u16()),

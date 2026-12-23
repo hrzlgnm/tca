@@ -527,7 +527,6 @@ fn still_planned(
 fn log_recheck_error(reminder: &ReminderView, err: &contract::ApiError) {
     Record::new(Level::Warn, Category::Reminder, Operation::REMINDER)
         .with_error(err)
-        .field(Field::Kind("recheck"))
         .field(Field::Flag("has_trigger", !reminder.trigger_at.is_empty()))
         .emit();
 }
@@ -555,7 +554,6 @@ fn undo_settle(store: &Store, reminder: &ReminderView, settled: &Settled) {
     if let Err(err) = settled.undo(store) {
         Record::new(Level::Warn, Category::Reminder, Operation::REMINDER)
             .with_error(&err)
-            .field(Field::Kind("undo_settle"))
             .field(Field::Flag("has_trigger", !reminder.trigger_at.is_empty()))
             .emit();
     }

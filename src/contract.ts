@@ -43,6 +43,19 @@ export type FrontendLog = {
   diagnosticId?: string
 }
 
+/** The failure objects already forwarded: a rejection displayed many times
+ * (a derived error read on every render) leaves one record, not many. */
+const forwardedFailures = new WeakSet<object>()
+
+/** Forwards a rejection once per failure object; see `forwardLog`. */
+function forwardOnce(err: unknown, entry: FrontendLog) {
+  if (typeof err === 'object' && err !== null) {
+    if (forwardedFailures.has(err)) return
+    forwardedFailures.add(err)
+  }
+  forwardLog(entry)
+}
+
 /** The one frontend logging path: forwards structure to the Rust sink, never
  * a payload. Best-effort, so no Tauri (tests, a plain browser) is fine. */
 export function forwardLog(entry: FrontendLog) {
@@ -91,7 +104,7 @@ export function apiError(err: unknown): ApiError {
     if (reference) error.diagnosticId = reference
     // At the wrapper, every rejection leaves the same structural record:
     // the kind only, at debug unless the user cannot act on it.
-    forwardLog({
+    forwardOnce(err, {
       level: kind === 'internal' ? 'error' : 'debug',
       category: 'frontend',
       operation: 'command',
@@ -100,7 +113,12 @@ export function apiError(err: unknown): ApiError {
     })
     return error
   }
-  forwardLog({ level: 'error', category: 'frontend', operation: 'command', errorKind: 'internal' })
+  forwardOnce(err, {
+    level: 'error',
+    category: 'frontend',
+    operation: 'command',
+    errorKind: 'internal',
+  })
   return { kind: 'internal', message: String(err) } as ApiError
 }
 

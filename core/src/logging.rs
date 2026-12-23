@@ -189,6 +189,9 @@ pub enum Field {
     Flag(&'static str, bool),
     /// A named local numeric id (Account, Calendar, Pending change, entry).
     Id(&'static str, i64),
+    /// A named numeric reference in lowercase hex, matching what the UI
+    /// shows (a diagnostic reference).
+    Hex(&'static str, u64),
     /// A named compile-time constant (app version, OS, panic location). The
     /// `&'static str` lifetime means no runtime value can ever be one.
     Text(&'static str, &'static str),
@@ -204,6 +207,7 @@ impl fmt::Display for Field {
             Field::Millis(name, value) => write!(f, "{name}={value}ms"),
             Field::Flag(name, value) => write!(f, "{name}={value}"),
             Field::Id(name, value) => write!(f, "{name}={value}"),
+            Field::Hex(name, value) => write!(f, "{name}={value:x}"),
             Field::Text(name, value) => write!(f, "{name}={}", truncate(value)),
         }
     }
@@ -493,7 +497,7 @@ pub fn forward(
         // The same operation id as the Rust record it references: the
         // frontend and core halves of one failure line up.
         record = record
-            .field(Field::Id("diagnostic", id))
+            .field(Field::Hex("diagnostic", id as u64))
             .operation_id(id as u64);
     }
     record.emit();
@@ -535,8 +539,14 @@ fn known_error_kind(text: &str) -> Option<&'static str> {
 /// A diagnostic reference as a record id: short lowercase hex only, so the
 /// reference stays a number and never carries text.
 fn parse_diagnostic_id(text: &str) -> Option<i64> {
-    let text = cap(text, 16);
-    if text.is_empty() || !text.chars().all(|c| c.is_ascii_hexdigit()) {
+    // Lowercase only, exactly as the shell writes it, and never a prefix of
+    // a longer reference: a truncated id would name a different record.
+    if text.is_empty()
+        || text.len() > 16
+        || !text
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+    {
         return None;
     }
     i64::from_str_radix(text, 16).ok()
@@ -846,13 +856,23 @@ mod tests {
         });
         assert_eq!(
             records[0].fields,
-            vec![Field::Kind("not_found"), Field::Id("diagnostic", 0x4f2a)]
+            vec![Field::Kind("not_found"), Field::Hex("diagnostic", 0x4f2a)]
         );
         assert_eq!(records[0].operation, Operation::COMMAND);
         assert_eq!(
             records[0].operation_id, 0x4f2a,
             "same id as the Rust record"
         );
+    }
+
+    #[test]
+    fn a_malformed_diagnostic_reference_is_dropped() {
+        for bad in ["4F2A", "0123456789abcdef0", "not-hex", ""] {
+            let (_, records) = capture(|| forward("error", "frontend", "command", None, Some(bad)));
+            assert!(records[0].fields.is_empty(), "{bad}");
+        }
+        let (_, records) = capture(|| forward("error", "frontend", "command", None, Some("4f2a")));
+        assert_eq!(records[0].fields, vec![Field::Hex("diagnostic", 0x4f2a)]);
     }
 
     #[test]

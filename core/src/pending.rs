@@ -220,20 +220,24 @@ pub fn queue_create(
     href: &str,
     raw: &[u8],
 ) -> Result<ChangeId, PendingError> {
-    let uid = EventResource::parse(raw)?.uid().to_owned();
-    let (kind, payload) = Intent::Create {
-        uid,
-        claimed: false,
-    }
-    .to_stored();
-    let target = Target {
-        calendar,
-        href: href.into(),
-        recurrence_id: String::new(),
-    };
-    let result = store
-        .queue_local_row(calendar, href, raw, &target, kind, &payload)
-        .map_err(PendingError::from);
+    // The whole body, so a failure before the queue call (an unreadable
+    // Event) leaves a record too.
+    let result = (|| {
+        let uid = EventResource::parse(raw)?.uid().to_owned();
+        let (kind, payload) = Intent::Create {
+            uid,
+            claimed: false,
+        }
+        .to_stored();
+        let target = Target {
+            calendar,
+            href: href.into(),
+            recurrence_id: String::new(),
+        };
+        store
+            .queue_local_row(calendar, href, raw, &target, kind, &payload)
+            .map_err(PendingError::from)
+    })();
     queued(Operation::new("create"), result, |id| Some(id.raw()))
 }
 
@@ -272,12 +276,14 @@ pub fn queue_edit(
     target: &Target,
     changes: crate::ical::Changes,
 ) -> Result<ChangeId, PendingError> {
-    let changes = tied_to_event(store, target, changes)?;
-    let intent = Intent::Edit(crate::ical::Edit::Update(changes));
-    let (kind, payload) = intent.to_stored();
-    let result = store
-        .queue_change(target, kind, &payload)
-        .map_err(PendingError::from);
+    let result = (|| {
+        let changes = tied_to_event(store, target, changes)?;
+        let intent = Intent::Edit(crate::ical::Edit::Update(changes));
+        let (kind, payload) = intent.to_stored();
+        store
+            .queue_change(target, kind, &payload)
+            .map_err(PendingError::from)
+    })();
     queued(Operation::new("edit"), result, |id| Some(id.raw()))
 }
 

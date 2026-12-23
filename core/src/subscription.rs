@@ -691,7 +691,8 @@ impl Sanitized for SubscriptionError {
     }
 
     fn status(&self) -> Option<u16> {
-        matches!(self, Self::NeedsLogin { .. }).then_some(401)
+        // NeedsLogin covers a 401 and a 403 alike, so it names no status.
+        None
     }
 }
 
