@@ -55,6 +55,7 @@
 
 <script lang="ts">
   import { untrack } from 'svelte'
+  import AllDayReminderFields from './AllDayReminderFields.svelte'
   import ListPicker from '../shared/ListPicker.svelte'
   import {
     addDays,
@@ -71,7 +72,9 @@
   import { startingReminders } from './default-reminder'
   import {
     ALL_DAY_REMINDER_OFFSETS,
+    ALL_DAY_REMINDER_REFUSAL,
     TIMED_REMINDER_OFFSETS,
+    parseAllDayReminder,
     reminderOffsetLabel,
   } from './reminder-offsets'
   import TimeField from '../shared/TimeField.svelte'
@@ -382,6 +385,7 @@
   // the Calendar's Default Reminder only seeds an untouched new Event.
   let remindersTouched = $state(false)
   let customReminder = $state('')
+  let customReminderDays = $state('')
   let customReminderTime = $state('09:00')
 
   // The Repeat row: a simple rule, a custom rule shown as a summary only,
@@ -677,13 +681,18 @@
   })
   let error = $state<string | null>(null)
   /** Which repeat control the shown refusal is about, when it names one. */
-  let errorField = $state<ErrorField | 'attendees' | null>(null)
+  let errorField = $state<ErrorField | 'attendees' | 'reminder' | null>(null)
   const errorId = 'popover-error'
   /** Shows a refusal, and marks the control it is about: the field is set
    * where the refusal is made, never read back out of its prose. */
   function refuse(message: string | null, field: typeof errorField = null) {
     error = message
     errorField = field
+  }
+  /** Drops a custom Reminder's refusal once it no longer applies: only
+   * "Add custom" needs those fields, never a save. */
+  function clearReminderRefusal() {
+    if (errorField === 'reminder') refuse(null)
   }
   // The field of whichever refusal is shown: a local error (even one that
   // marks no field) hides the earlier core refusal's, so it never marks an
@@ -991,21 +1000,40 @@
       ?.scrollIntoView?.({ block: 'nearest' })
   })
 
+  /** What the custom minutes field holds, or `null` unless it is a whole
+   * number of minutes, 0 or more. */
+  function timedCustomReminder(): number | null {
+    // A number field's binding is null once it is cleared.
+    if (customReminder === '' || customReminder === null) return null
+    const minutes = Number(customReminder)
+    return Number.isInteger(minutes) && minutes >= 0 ? minutes : null
+  }
+
   function addCustomReminder() {
-    if (customReminder === '') return
-    const count = Number(customReminder)
-    if (!Number.isInteger(count) || count < 0) return
-    let minutes = count
-    if (allDay) {
-      const [hours, mins] = customReminderTime.split(':').map(Number)
-      if (!Number.isInteger(hours) || !Number.isInteger(mins)) return
-      minutes = count * 1440 - (hours * 60 + mins)
+    const minutes = allDay
+      ? parseAllDayReminder(customReminderDays, customReminderTime)
+      : timedCustomReminder()
+    if (minutes === null) {
+      refuse(
+        allDay ? ALL_DAY_REMINDER_REFUSAL : 'Enter a whole number of minutes (0 or more)',
+        'reminder',
+      )
+      return
     }
+    clearReminderRefusal()
     // Only a Reminder that was actually added is the user's choice:
     // re-adding the seeded default changes nothing.
     if (!reminderOffsets.includes(minutes)) remindersTouched = true
     reminderOffsets = [...new Set([...reminderOffsets, minutes])].sort((a, b) => b - a)
-    customReminder = ''
+    if (allDay) customReminderDays = ''
+    else customReminder = ''
+  }
+
+  function onCustomReminderKey(event: KeyboardEvent) {
+    if (event.key !== 'Enter') return
+    event.preventDefault()
+    event.stopPropagation()
+    addCustomReminder()
   }
 
   function fields(): Saved | null {
@@ -1194,6 +1222,7 @@
 
   function save() {
     // A typed but uncommitted Category is part of the edit, not lost.
+    clearReminderRefusal()
     commitCategory()
     if (!commitAttendee()) return
     // A stale Calendar choice (its Calendar went away or became
@@ -1565,6 +1594,7 @@
             type="checkbox"
             bind:checked={allDay}
             onchange={(event) => {
+              clearReminderRefusal()
               if (!event.currentTarget.checked && wasAllDay && from === time(draft.start)) {
                 // An All-day Event has no times of its own to restore.
                 from = '09:00'
@@ -2020,22 +2050,26 @@
             {reminderLabel(minutes)}
           </button>
         {/each}
-        <input
-          class="custom-reminder"
-          type="number"
-          min="0"
-          aria-label={allDay ? 'Custom reminder days before' : 'Custom reminder minutes'}
-          bind:value={customReminder}
-          onkeydown={(event) => {
-            if (event.key === 'Enter') {
-              event.preventDefault()
-              event.stopPropagation()
-              addCustomReminder()
-            }
-          }}
-        />
         {#if allDay}
-          <input type="time" aria-label="Custom reminder time" bind:value={customReminderTime} />
+          <AllDayReminderFields
+            daysLabel="Custom reminder days before"
+            timeLabel="Custom reminder time"
+            bind:days={customReminderDays}
+            bind:time={customReminderTime}
+            errorId={repeatError === 'reminder' ? errorId : undefined}
+            onkeydown={onCustomReminderKey}
+          />
+        {:else}
+          <input
+            class="custom-reminder"
+            type="number"
+            min="0"
+            aria-label="Custom reminder minutes"
+            aria-invalid={repeatError === 'reminder'}
+            aria-describedby={repeatError === 'reminder' ? errorId : undefined}
+            bind:value={customReminder}
+            onkeydown={onCustomReminderKey}
+          />
         {/if}
         <button type="button" class="pill" onclick={addCustomReminder}>Add custom</button>
       </div>

@@ -1408,6 +1408,8 @@ test('an invalid custom Reminder does not stop the default following the Calenda
   await fireEvent.input(input, { target: { value: '-5' } })
   await fireEvent.click(within(popover).getByRole('button', { name: 'Add custom' }))
   // The entry was refused, so it is no choice of the user's.
+  expect(within(popover).getByRole('alert').textContent).toContain('whole number of minutes')
+  expect(input.getAttribute('aria-invalid')).toBe('true')
   expect(within(popover).queryByRole('button', { name: '5 min after start' })).toBeNull()
   await chooseCalendar(popover, 'Home')
   expect(within(popover).getByRole('button', { name: '30 min' }).getAttribute('aria-pressed')).toBe(
@@ -1642,6 +1644,90 @@ test('an all-day Event offers Reminders by day and clock time', async () => {
   ).toBe('true')
   await fireEvent.keyDown(title, { key: 'Enter' })
   await waitFor(() => expect(sent[0][1].event).toHaveProperty('reminders', [1800, -540]))
+})
+
+test('switching to All day drops the refusal of a custom minutes field', async () => {
+  serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Add custom' }))
+  expect(within(popover).getByRole('alert')).toBeTruthy()
+  await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
+  expect(within(popover).queryByRole('alert')).toBeNull()
+})
+
+test('a cleared custom minutes field adds no Reminder', async () => {
+  serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const input = within(popover).getByLabelText('Custom reminder minutes')
+  await fireEvent.input(input, { target: { value: '20' } })
+  await fireEvent.input(input, { target: { value: '' } })
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Add custom' }))
+  expect(
+    within(popover).getByRole('button', { name: 'At start' }).getAttribute('aria-pressed'),
+  ).toBe('false')
+})
+
+test('a custom All-day Reminder defaults to 09:00, takes 0 days and a 24-hour time, once each', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Trip' } })
+  await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
+  const days = within(popover).getByLabelText('Custom reminder days before') as HTMLInputElement
+  const time = within(popover).getByLabelText('Custom reminder time') as HTMLInputElement
+  const add = within(popover).getByRole('button', { name: 'Add custom' })
+  expect(time.value).toBe('09:00')
+
+  await fireEvent.input(days, { target: { value: '3' } })
+  await fireEvent.keyDown(days, { key: 'Enter' })
+  expect(within(popover).getByRole('button', { name: '3 days before, 09:00' })).toBeTruthy()
+  expect(days.value).toBe('')
+
+  await fireEvent.input(time, { target: { value: '12:00' } })
+  // Incomplete or impossible input adds nothing, and says so.
+  const offered = within(popover).getAllByRole('button').length
+  for (const [count, at] of [
+    ['', '12:00'],
+    ['-1', '12:00'],
+    ['1.5', '12:00'],
+    ['1', '24:00'],
+    ['1', '6 PM'],
+  ]) {
+    await fireEvent.input(days, { target: { value: count } })
+    await fireEvent.input(time, { target: { value: at } })
+    await fireEvent.click(add)
+    expect(within(popover).getAllByRole('button')).toHaveLength(offered)
+    expect(within(popover).getByRole('alert').textContent).toContain('24-hour time like 18:00')
+    expect(time.getAttribute('aria-invalid')).toBe('true')
+  }
+  await fireEvent.input(time, { target: { value: '12:00' } })
+  for (let again = 0; again < 2; again++) {
+    await fireEvent.input(days, { target: { value: '0' } })
+    await fireEvent.click(add)
+    expect(days.value).toBe('')
+  }
+  expect(within(popover).getAllByRole('button', { name: 'On the day, 12:00' })).toHaveLength(1)
+  expect(within(popover).queryByRole('alert')).toBeNull()
+  expect(time.getAttribute('aria-invalid')).not.toBe('true')
+
+  // Enter in the time field adds the Reminder too, and does not save.
+  await fireEvent.input(days, { target: { value: '1' } })
+  await fireEvent.input(time, { target: { value: '18:00' } })
+  await fireEvent.keyDown(time, { key: 'Enter' })
+  expect(within(popover).getByRole('button', { name: '1 day before, 18:00' })).toBeTruthy()
+  expect(sent).toHaveLength(0)
+
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() => expect(sent[0][1].event).toHaveProperty('reminders', [3780, 360, -720]))
 })
 
 test("an existing all-day Event labels other apps' Reminders by when they fire", async () => {

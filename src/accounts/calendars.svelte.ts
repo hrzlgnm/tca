@@ -7,22 +7,41 @@
 // shared state that each `CalendarRow` reads; a run is keyed by its
 // Calendar and its failure shows in that row.
 
-import { commands, type CalendarView } from '../contract'
-import { ALL_DAY_REMINDER_OFFSETS, TIMED_REMINDER_OFFSETS } from '../calendar/reminder-offsets'
+import { commands, type ApiError, type CalendarView } from '../contract'
+import {
+  ALL_DAY_REMINDER_OFFSETS,
+  ALL_DAY_REMINDER_REFUSAL,
+  TIMED_REMINDER_OFFSETS,
+  allDayReminderParts,
+  parseAllDayReminder,
+} from '../calendar/reminder-offsets'
 import { createPending } from '../shared/pending.svelte'
 
 /** A Read-only Calendar's own Reminders (#375), as the pickers hold them:
- * 'off', a preset as its number string, or 'custom' with its minutes in
- * the field beside it. */
+ * 'off', a preset as its number string, or 'custom' with the fields beside
+ * it: minutes before a timed Event, days before and a clock time for an
+ * All-day Event. */
 export type ReminderDraft = {
   timed: string
   timedCustom: string
   allDay: string
-  allDayCustom: string
+  allDayDays: string
+  allDayTime: string
   silenced: boolean
 }
 
 export type Calendars = ReturnType<typeof createCalendars>
+
+const TIMED_BLANK = 'Enter the custom minutes, or choose Off'
+const TIMED_FRACTION = 'A Calendar Reminder must be whole minutes'
+const ALL_DAY_REFUSED = `${ALL_DAY_REMINDER_REFUSAL}, or choose Off`
+
+/** Which custom Reminder a row's failure refuses, or `null` when it is about
+ * something else: a row has one failure for every setting it saves. */
+export function refusedReminder(failure: ApiError | null): 'timed' | 'allDay' | null {
+  if (failure?.message === TIMED_BLANK || failure?.message === TIMED_FRACTION) return 'timed'
+  return failure?.message === ALL_DAY_REFUSED ? 'allDay' : null
+}
 
 /** The picker value a stored offset seeds: off, a preset, or custom. */
 function seedReminder(minutes: number | null | undefined, presets: number[]): string {
@@ -30,20 +49,32 @@ function seedReminder(minutes: number | null | undefined, presets: number[]): st
   return presets.includes(minutes) ? String(minutes) : 'custom'
 }
 
-/** The custom field a stored offset seeds, empty unless it is no preset. */
-function seedCustom(minutes: number | null | undefined, presets: number[]): string {
-  return minutes != null && !presets.includes(minutes) ? String(minutes) : ''
+/** The custom timed field a stored offset seeds, empty unless it is no preset. */
+function seedTimedCustom(minutes: number | null | undefined): string {
+  return minutes != null && !TIMED_REMINDER_OFFSETS.includes(minutes) ? String(minutes) : ''
 }
 
-/** A picker's offset in minutes; `null` is off. */
-function reminderMinutes(choice: string, custom: string): number | null {
-  if (choice === 'off') return null
-  if (choice !== 'custom') return Number(choice)
-  const text = custom.trim()
+/** The custom All-day fields a stored offset seeds: its days before and
+ * clock time, or no days at 09:00 when it is off or a preset. */
+function seedAllDayCustom(
+  minutes: number | null | undefined,
+): Pick<ReminderDraft, 'allDayDays' | 'allDayTime'> {
+  if (minutes == null || ALL_DAY_REMINDER_OFFSETS.includes(minutes)) {
+    return { allDayDays: '', allDayTime: '09:00' }
+  }
+  const { daysBefore, time } = allDayReminderParts(minutes)
+  return { allDayDays: String(daysBefore), allDayTime: time }
+}
+
+/** The timed picker's offset in minutes; `null` is off. */
+function timedDraftOffset(draft: ReminderDraft): number | null {
+  if (draft.timed === 'off') return null
+  if (draft.timed !== 'custom') return Number(draft.timed)
+  const text = draft.timedCustom.trim()
   if (text === '') {
     throw {
       kind: 'validation',
-      message: 'Enter the custom minutes, or choose Off',
+      message: TIMED_BLANK,
     }
   }
   const minutes = Number(text)
@@ -52,7 +83,21 @@ function reminderMinutes(choice: string, custom: string): number | null {
   if (!Number.isInteger(minutes)) {
     throw {
       kind: 'validation',
-      message: 'A Calendar Reminder must be whole minutes',
+      message: TIMED_FRACTION,
+    }
+  }
+  return minutes
+}
+
+/** The All-day picker's offset in minutes; `null` is off. */
+function allDayDraftOffset(draft: ReminderDraft): number | null {
+  if (draft.allDay === 'off') return null
+  if (draft.allDay !== 'custom') return Number(draft.allDay)
+  const minutes = parseAllDayReminder(draft.allDayDays, draft.allDayTime)
+  if (minutes === null) {
+    throw {
+      kind: 'validation',
+      message: ALL_DAY_REFUSED,
     }
   }
   return minutes
@@ -96,9 +141,9 @@ export function createCalendars(refresh: () => Promise<void>) {
         if (!(calendar.id in reminderDrafts)) {
           reminderDrafts[calendar.id] = {
             timed: seedReminder(calendar.calendarReminderTimed, TIMED_REMINDER_OFFSETS),
-            timedCustom: seedCustom(calendar.calendarReminderTimed, TIMED_REMINDER_OFFSETS),
+            timedCustom: seedTimedCustom(calendar.calendarReminderTimed),
             allDay: seedReminder(calendar.calendarReminderAllDay, ALL_DAY_REMINDER_OFFSETS),
-            allDayCustom: seedCustom(calendar.calendarReminderAllDay, ALL_DAY_REMINDER_OFFSETS),
+            ...seedAllDayCustom(calendar.calendarReminderAllDay),
             silenced: calendar.sourceRemindersSilenced,
           }
         }
@@ -151,8 +196,8 @@ export function createCalendars(refresh: () => Promise<void>) {
         const draft = reminderDrafts[calendar.id]
         await commands.setCalendarReminder(
           calendar.id,
-          reminderMinutes(draft.timed, draft.timedCustom),
-          reminderMinutes(draft.allDay, draft.allDayCustom),
+          timedDraftOffset(draft),
+          allDayDraftOffset(draft),
           draft.silenced,
         )
         await refresh()

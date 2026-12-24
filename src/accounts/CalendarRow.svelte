@@ -5,6 +5,7 @@
   import { tick, type Snippet } from 'svelte'
   import { mdiEye } from '@mdi/js'
   import Icon from '../Icon.svelte'
+  import AllDayReminderFields from '../calendar/AllDayReminderFields.svelte'
   import ListPicker from '../shared/ListPicker.svelte'
   import type { Choice } from '../shared/choice'
   import {
@@ -13,7 +14,7 @@
     reminderOffsetLabel,
   } from '../calendar/reminder-offsets'
   import { CALENDAR_COLORS, SUBSCRIPTION_KIND_LABELS, type CalendarView } from '../contract'
-  import type { Calendars } from './calendars.svelte'
+  import { refusedReminder, type Calendars } from './calendars.svelte'
   import { isPreset } from '../shared/colors'
 
   let {
@@ -23,6 +24,8 @@
   }: { calendar: CalendarView; calendars: Calendars; children?: Snippet } = $props()
 
   const failure = $derived(calendars.pending.failure(calendar.id))
+  const failureId = $derived(`calendar-failure-${calendar.id}`)
+  const refused = $derived(refusedReminder(failure))
 
   const timedReminderChoices: Choice<string>[] = [
     { value: 'off', label: 'Off' },
@@ -132,8 +135,10 @@
     </div>
     {#if calendar.readOnly && calendars.reminderDrafts[calendar.id]}
       {const reminder = $derived(calendars.reminderDrafts[calendar.id])}
+      <!-- `novalidate`: a refused save explains itself in the row's alert. -->
       <form
         class="row reminder-calendar"
+        novalidate
         onsubmit={(e) => (e.preventDefault(), calendars.saveCalendarReminder(calendar))}
       >
         <div class="reminder-kind">
@@ -147,6 +152,8 @@
             <input
               type="number"
               aria-label={`Custom minutes for timed Events in ${calendar.name}`}
+              aria-invalid={refused === 'timed'}
+              aria-describedby={refused === 'timed' ? failureId : undefined}
               value={reminder.timedCustom}
               oninput={(event) => (reminder.timedCustom = event.currentTarget.value)}
             />
@@ -160,11 +167,12 @@
             bind:value={reminder.allDay}
           />
           {#if reminder.allDay === 'custom'}
-            <input
-              type="number"
-              aria-label={`Custom minutes from midnight for All-day Events in ${calendar.name}`}
-              value={reminder.allDayCustom}
-              oninput={(event) => (reminder.allDayCustom = event.currentTarget.value)}
+            <AllDayReminderFields
+              daysLabel={`Custom reminder days before for All-day Events in ${calendar.name}`}
+              timeLabel={`Custom reminder time for All-day Events in ${calendar.name}`}
+              errorId={refused === 'allDay' ? failureId : undefined}
+              bind:days={reminder.allDayDays}
+              bind:time={reminder.allDayTime}
             />
           {/if}
         </div>
@@ -267,7 +275,7 @@
     </div>
   {/if}
   {#if failure}
-    <p class="error" role="alert">{failure.message}</p>
+    <p id={failureId} class="error" role="alert">{failure.message}</p>
   {/if}
   {@render children?.()}
 </li>
