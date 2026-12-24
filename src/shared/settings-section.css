@@ -1,10 +1,10 @@
 /* Copyright 2026 hrzlgnm
    SPDX-License-Identifier: MIT */
 
-/* The shared look of Accounts, Preferences and Learned contacts, one module for every feature
-   section (#389). `:where(.settings-section)` keeps each rule as weak as a
-   bare selector while confining it to those screens, so a component's own
-   scoped rules always win over it. */
+/* The shared look of Accounts, Preferences and Learned contacts, one module
+   for every feature section (#389). `:where(.settings-section)` keeps each
+   rule as weak as a bare selector while confining it to those screens, so a
+   component's own scoped rules always win over it. */
 
 :where(.settings-section) ul {
   list-style: none;

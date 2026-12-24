@@ -33,8 +33,8 @@ use crate::{
     pending::{self, PendingError},
     preferences,
     store::{
-        CalendarId, ChangeState, ContactEdit, LocalEvent, PendingChange, Store, StoredAccount,
-        StoredCalendar, StoredReminderAction, StoredReminderFiring, Target,
+        CalendarId, ChangeState, ContactEditOutcome, LocalEvent, PendingChange, Store,
+        StoredAccount, StoredCalendar, StoredReminderAction, StoredReminderFiring, Target,
     },
     views,
 };
@@ -592,8 +592,8 @@ pub struct PersonSuggestion {
     pub name: Option<String>,
 }
 
-/// A person a Calendar learned from its Events and the user's invitations, as
-/// Settings lists them.
+/// A person a Calendar learned from its Events and the attendees the user
+/// added, as Settings lists them.
 #[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LearnedContactView {
@@ -2761,18 +2761,18 @@ pub fn edit_learned_contact(
         .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
     let edited = attendees::edited_contact(new_email, name)?;
     match store.edit_learned_contact(calendar.id, email, &edited)? {
-        ContactEdit::Saved => Ok(LearnedContactView {
+        ContactEditOutcome::Saved => Ok(LearnedContactView {
             calendar_id,
             calendar_name: calendar.effective_name().to_owned(),
             email: edited.address,
             name: edited.name,
             edited: true,
         }),
-        ContactEdit::UnknownContact => Err(ApiError::not_found(format!(
+        ContactEditOutcome::UnknownContact => Err(ApiError::not_found(format!(
             "{} has no learned contact {email}",
             calendar.effective_name()
         ))),
-        ContactEdit::AddressTaken => Err(ApiError::validation(format!(
+        ContactEditOutcome::AddressTaken => Err(ApiError::validation(format!(
             "{} already has a learned contact {}",
             calendar.effective_name(),
             edited.address

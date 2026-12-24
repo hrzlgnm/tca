@@ -2,8 +2,8 @@
 <!-- SPDX-License-Identifier: MIT -->
 
 <!-- Settings: Preferences of this installation, Accounts with the Time
-     tracker, and Learned contacts, as three tabs. Only the open tab exists, so opening one always
-     reads it afresh. -->
+     tracker, and Learned contacts, as three tabs. Only the open tab exists,
+     so opening one always reads it afresh. -->
 <script lang="ts" module>
   export type SettingsTab = 'preferences' | 'accounts' | 'contacts'
 </script>

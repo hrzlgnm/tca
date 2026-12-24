@@ -9205,6 +9205,61 @@ fn a_contact_edited_to_the_users_own_address_is_listed_but_not_suggested() {
     assert_eq!(contacts_of(&f, cal)[0].email, "ME@example.org");
 }
 
+#[test]
+fn editing_a_contact_keeps_its_place_among_people_met_together() {
+    let f = fixture();
+    let cal = empty_calendar(&f, "people");
+    let cat = "ATTENDEE;CN=Cat:mailto:cat@example.org";
+    store_people(&f, cal, "all", &["DTSTART:20260601T100000Z", ANN, BOB, cat]);
+    edit_contact(&f, cal, "bob@example.org", "zed@example.org", Some("Zed")).unwrap();
+    assert_eq!(
+        suggested(&f, cal),
+        json!([
+            { "email": "ann@example.org", "name": "Ann Lee" },
+            { "email": "zed@example.org", "name": "Zed" },
+            { "email": "cat@example.org", "name": "Cat" },
+        ])
+    );
+}
+
+#[test]
+fn a_subscriptions_contacts_can_be_edited() {
+    let mut f = fixture();
+    let cal = f
+        .store
+        .add_subscription(
+            "https://feeds.example.org/team.ics",
+            tca_core::store::SubscriptionKind::Feed,
+            "Team",
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    meet(&f, cal, "ann", ANN);
+    edit_contact(&f, cal, "ann@example.org", "new@example.org", Some("Ann")).unwrap();
+    assert_eq!(
+        suggested(&f, cal),
+        json!([{ "email": "new@example.org", "name": "Ann" }])
+    );
+}
+
+#[test]
+fn an_edited_contact_survives_a_restart_but_not_its_account() {
+    let mut f = fixture();
+    let cal = empty_calendar(&f, "people");
+    meet(&f, cal, "ann", ANN);
+    edit_contact(&f, cal, "ann@example.org", "new@example.org", Some("Ann")).unwrap();
+    let before = contacts_of(&f, cal);
+    f.store = Store::open(&f._dir.path().join("tca.db")).unwrap();
+    assert_eq!(contacts_of(&f, cal), before);
+    assert_eq!(
+        suggested(&f, cal),
+        json!([{ "email": "new@example.org", "name": "Ann" }])
+    );
+    f.store.remove_account(f.account).unwrap();
+    assert_eq!(contract::list_learned_contacts(&f.store).unwrap(), []);
+}
+
 /// A Calendar on a scheduling server whose people were met before today:
 /// Ann long ago, Bob yesterday.
 fn calendar_with_ann_and_bob(f: &Fixture) -> CalendarId {

@@ -19,7 +19,7 @@ const contact = (over: Partial<LearnedContactView> = {}): LearnedContactView => 
 })
 
 const nameOf = (email: string) =>
-  screen.getByRole('textbox', { name: `Display name of ${email}` }) as HTMLInputElement
+  screen.getByRole('textbox', { name: `Name of ${email}` }) as HTMLInputElement
 const emailOf = (email: string) =>
   screen.getByRole('textbox', { name: `Email address of ${email}` }) as HTMLInputElement
 const saveOf = (email: string) => screen.getByRole('button', { name: `Save ${email}` })

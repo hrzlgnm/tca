@@ -786,8 +786,8 @@ export type InvitationChange = {
 };
 
 /**
- *  A person a Calendar learned from its Events and the user's invitations, as
- *  Settings lists them.
+ *  A person a Calendar learned from its Events and the attendees the user
+ *  added, as Settings lists them.
  */
 export type LearnedContactView = {
 	calendarId: number,

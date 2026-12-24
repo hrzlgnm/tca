@@ -1,7 +1,7 @@
 <!-- Copyright 2026 hrzlgnm -->
 <!-- SPDX-License-Identifier: MIT -->
 
-<!-- One learned contact: its display name and email address, edited in place
+<!-- One learned contact: its name and email address, edited in place
      and saved together. -->
 <script lang="ts">
   import { tick } from 'svelte'
@@ -53,10 +53,10 @@
   <form onsubmit={(event) => (event.preventDefault(), save())}>
     <fieldset disabled={pending.running(id)}>
       <label>
-        Display name
+        Name
         <input
           type="text"
-          aria-label={`Display name of ${contact.email}`}
+          aria-label={`Name of ${contact.email}`}
           autocomplete="off"
           spellcheck="false"
           value={name}

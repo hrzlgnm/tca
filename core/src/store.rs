@@ -1001,19 +1001,24 @@ impl Store {
                              WHEN named_first_at <= ?2 THEN named_first_at
                              END AS named_at
                    FROM learned_contacts
-                  WHERE calendar_id = ?1 AND first_at <= ?2)
-             SELECT ifnull(edit.address, met.address) AS shown_address,
+                  WHERE calendar_id = ?1 AND first_at <= ?2),
+             person AS (
+                 SELECT address,
+                        (SELECT name FROM met AS named
+                          WHERE named.address = met.address AND named_at IS NOT NULL
+                          ORDER BY named_at DESC LIMIT 1) AS latest_name,
+                        max(max(seen_at, ifnull(named_at, seen_at))) AS latest_at
+                   FROM met
+                  GROUP BY address)
+             -- Ordered by what was learned, so that an edit moves nobody.
+             SELECT ifnull(edit.address, person.address),
                     CASE WHEN edit.address IS NOT NULL THEN edit.name
-                         ELSE (SELECT name FROM met AS named
-                                WHERE named.address = met.address AND named_at IS NOT NULL
-                                ORDER BY named_at DESC LIMIT 1) END AS shown_name
-               FROM met
+                         ELSE latest_name END
+               FROM person
                LEFT JOIN learned_contact_edits AS edit
-                 ON edit.calendar_id = ?1 AND edit.learned_address = met.address
-              GROUP BY met.address
-              ORDER BY max(max(seen_at, ifnull(named_at, seen_at))) DESC,
-                       ifnull(shown_name, shown_address) COLLATE NOCASE,
-                       shown_address COLLATE NOCASE",
+                 ON edit.calendar_id = ?1 AND edit.learned_address = person.address
+              ORDER BY latest_at DESC,
+                       ifnull(latest_name, person.address) COLLATE NOCASE, person.address",
         )?;
         let rows = stmt.query_map(params![calendar.0, now.as_second()], |row| {
             Ok(LearnedContact {
@@ -1084,7 +1089,7 @@ impl Store {
         calendar: CalendarId,
         address: &str,
         edited: &LearnedContact,
-    ) -> Result<ContactEdit, StoreError> {
+    ) -> Result<ContactEditOutcome, StoreError> {
         self.fill_contacts(calendar)?;
         // The write lock first: nothing may be learned between the checks
         // and the edit.
@@ -1099,7 +1104,7 @@ impl Store {
             |row| row.get(0),
         )?;
         let Some(learned) = learned else {
-            return Ok(ContactEdit::UnknownContact);
+            return Ok(ContactEditOutcome::UnknownContact);
         };
         let taken: bool = tx.query_row(
             "SELECT EXISTS (
@@ -1116,7 +1121,7 @@ impl Store {
             |row| row.get(0),
         )?;
         if taken {
-            return Ok(ContactEdit::AddressTaken);
+            return Ok(ContactEditOutcome::AddressTaken);
         }
         tx.execute(
             "INSERT INTO learned_contact_edits (calendar_id, learned_address, address, name)
@@ -1126,7 +1131,7 @@ impl Store {
             params![calendar.0, learned, edited.address, edited.name],
         )?;
         tx.commit()?;
-        Ok(ContactEdit::Saved)
+        Ok(ContactEditOutcome::Saved)
     }
 
     /// Learns, once per Calendar, from the resources stored before contacts
@@ -3863,7 +3868,7 @@ pub struct ShownContact {
 
 /// What became of an edit of a learned contact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ContactEdit {
+pub enum ContactEditOutcome {
     Saved,
     /// The Calendar has no such contact.
     UnknownContact,
@@ -5366,7 +5371,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             name: name.map(str::to_owned),
         };
         let done = store.edit_learned_contact(cal, address, &edited).unwrap();
-        assert_eq!(done, ContactEdit::Saved);
+        assert_eq!(done, ContactEditOutcome::Saved);
     }
 
     /// The contacts as the user sees them, as `(address, name, edited)`.
