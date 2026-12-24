@@ -307,7 +307,8 @@ fn a_fresh_store_is_created_at_version_2_without_a_backup() {
         ),
         (
             "learned_contacts",
-            "calendar_id address name first_at reached_at last_at named_at",
+            "calendar_id address name first_at reached_at last_at \
+             named_first_at named_reached_at named_last_at",
         ),
         ("nonbusiness_days", "id evaluated_date name half_day"),
         (
