@@ -128,7 +128,7 @@ impl Tally {
         let count = |some: usize| u32::try_from(some).unwrap_or(u32::MAX);
         match (self.turned, self.refusals.first(), self.obstacle) {
             (0, None, Some(obstacle)) => UndoOutcome::Failed { action, obstacle },
-            (0, Some(reason), None) => UndoOutcome::Refused {
+            (0, Some(reason), None) if self.waiting == 0 => UndoOutcome::Refused {
                 action,
                 reason: *reason,
             },
@@ -326,6 +326,29 @@ mod tests {
             );
         }
         history
+    }
+
+    #[test]
+    fn a_refusal_does_not_hide_the_parts_an_error_left_waiting() {
+        let tally = Tally {
+            refusals: vec![Refusal::Changed],
+            waiting: 2,
+            ..Tally::default()
+        };
+        let action = recorded(1).state().undo.unwrap();
+        let outcome = tally.outcome(action);
+        assert!(
+            matches!(
+                outcome,
+                UndoOutcome::Partly {
+                    turned: 0,
+                    kept: 1,
+                    waiting: 2,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
     }
 
     #[test]

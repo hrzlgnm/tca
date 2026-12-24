@@ -2309,6 +2309,22 @@ test('a partly done Undo says how many were removed and kept', async () => {
   await screen.findByText('Removed 10 of 12 imported Events. 2 were changed since and were kept.')
 })
 
+test('an Undo that removed nothing yet is an error, not a success', async () => {
+  serveUndo(() => ({
+    outcome: {
+      outcome: 'partly',
+      action: { ...undoDelete, kind: 'import', title: '' },
+      turned: 0,
+      kept: 1,
+      waiting: 2,
+    },
+  }))
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await ctrlZ()
+  expect((await screen.findByRole('alert')).textContent).toContain('Removed 0 of 3')
+})
+
 test('the toast waits while its Undo button is focused or the pointer is on it', async () => {
   serveUndo(undone)
   render(WeekView, { zone: 'UTC' })

@@ -63,7 +63,7 @@ export function outcomeText(
       ].filter(Boolean)
       return {
         message: `${did} ${turned} of ${all} imported Events. ${rest.join(' ')}`,
-        refused: false,
+        refused: turned === 0,
       }
     }
     case 'refused': {

@@ -1138,8 +1138,10 @@ impl Sync {
                     after: String::from_utf8_lossy(raw).into_owned(),
                 })
             };
-            if let Some(moved) = moved(&put_raw) {
-                lock(store).note_replaced(change.id, revision, &moved)?;
+            if let Some(moved) = moved(&put_raw)
+                && !lock(store).note_replaced(change.id, revision, &moved)?
+            {
+                return Ok(Outcome::at(OutcomeKind::Discarded, revision));
             }
             let confirmed_etag = copied_etag.clone().or_else(|| base_etag.clone());
             wrote.set(true);
