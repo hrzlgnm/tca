@@ -263,7 +263,7 @@ fn files_in(dir: &std::path::Path) -> Vec<String> {
 }
 
 #[test]
-fn a_fresh_store_is_created_at_version_1_without_a_backup() {
+fn a_fresh_store_is_created_at_version_2_without_a_backup() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tca.db");
     drop(Store::open(&path).unwrap());
@@ -273,7 +273,7 @@ fn a_fresh_store_is_created_at_version_1_without_a_backup() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
     // Each table's columns, with their defaults.
     let expected = [
         (
@@ -305,7 +305,11 @@ fn a_fresh_store_is_created_at_version_1_without_a_backup() {
             "singleton customer_id customer project_id project subproject_id subproject \
              service_id service billable user_id",
         ),
-        ("learned_contacts", "calendar_id address at name"),
+        (
+            "learned_contacts",
+            "calendar_id address name first_at reached_at last_at \
+             named_first_at named_reached_at named_last_at",
+        ),
         ("nonbusiness_days", "id evaluated_date name half_day"),
         (
             "pending_changes",
@@ -408,7 +412,7 @@ fn a_store_from_a_development_build_is_refused_and_left_alone() {
             .err()
             .expect("a development store must be refused");
         assert!(
-            matches!(err, OpenError::NewerSchema { found, supported: 1 } if found == version),
+            matches!(err, OpenError::NewerSchema { found, supported: 2 } if found == version),
             "{err}"
         );
         assert_eq!(fs::read(&path).unwrap(), before);

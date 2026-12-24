@@ -8929,6 +8929,71 @@ fn only_adding_someone_counts_as_inviting_them() {
 }
 
 #[test]
+fn a_name_that_is_the_address_is_never_suggested() {
+    let mut f = fixture();
+    let cal = calendar_with_ann_and_bob(&f);
+    let start = from_now(-24 * 60).strftime("DTSTART:%Y%m%dT%H%M%SZ");
+    store_people(
+        &f,
+        cal,
+        "echoed",
+        &[
+            &start.to_string(),
+            "ATTENDEE;CN=ANN@example.org:mailto:ann@example.org",
+            "ATTENDEE;CN=cat@example.org:mailto:Cat@example.org",
+        ],
+    );
+    let dana = AttendeeInput {
+        name: Some(" Dana@Example.org ".into()),
+        ..invited("dana@example.org")
+    };
+    contract::update_event(
+        &mut f.store,
+        &id(cal, "mine", None),
+        &inviting(vec![dana]),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+
+    let now = jiff::Timestamp::now().to_string();
+    let found = json_of(contract::list_attendee_suggestions(&f.store, cal.raw(), &now).unwrap());
+    let name_of = |email: &str| {
+        let people = found.as_array().unwrap();
+        let person = people.iter().find(|person| person["email"] == email);
+        person.unwrap()["name"].clone()
+    };
+    // The name Ann was met by stays; the others are known by address alone.
+    assert_eq!(name_of("ann@example.org"), json!("Ann Lee"));
+    assert_eq!(name_of("Cat@example.org"), json!(null));
+    assert_eq!(name_of("dana@example.org"), json!(null));
+}
+
+#[test]
+fn a_plan_with_someone_met_repeatedly_does_not_reorder_them_until_it_starts() {
+    let f = fixture();
+    let cal = empty_calendar(&f, "people");
+    let day = 24 * 60;
+    for (uid, minutes, attendee) in [
+        ("ann-1", -40 * day, "ATTENDEE;CN=Ann:mailto:ann@example.org"),
+        ("bob", -20 * day, "ATTENDEE;CN=Bob:mailto:bob@example.org"),
+        ("ann-2", -10 * day, "ATTENDEE;CN=Ann:mailto:ann@example.org"),
+        ("cat", -5 * day, "ATTENDEE;CN=Cat:mailto:cat@example.org"),
+        ("plan", 10 * day, "ATTENDEE;CN=Ann:mailto:ann@example.org"),
+    ] {
+        let start = from_now(minutes).strftime("DTSTART:%Y%m%dT%H%M%SZ");
+        store_people(&f, cal, uid, &[&start.to_string(), attendee]);
+    }
+    assert_eq!(
+        suggested_now(&f, cal),
+        ["cat@example.org", "ann@example.org", "bob@example.org"]
+    );
+    let later = from_now(11 * day).to_string();
+    let first = &contract::list_attendee_suggestions(&f.store, cal.raw(), &later).unwrap()[0];
+    assert_eq!(first.email, "ann@example.org");
+}
+
+#[test]
 fn an_event_teaches_its_people_from_the_moment_it_starts() {
     let f = fixture();
     let cal = empty_calendar(&f, "starts");
