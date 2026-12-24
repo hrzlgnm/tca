@@ -30,6 +30,7 @@ test('a calendarChanged event refreshes the list, surfacing a background needs-l
       {
         id: 1,
         emailAddress: 'ada@example.org',
+        aliasAddresses: [],
         url: 'https://dav.example.org/',
         username: 'ada',
         calendars: 2,
@@ -89,6 +90,7 @@ test('an older Account list arriving late does not replace a newer one', async (
   const account = {
     id: 1,
     emailAddress: 'ada@example.org',
+    aliasAddresses: [],
     url: 'https://dav.example.org/',
     username: 'ada',
     calendars: 1,
@@ -112,6 +114,7 @@ test('a failed Account list says so until a later list arrives', async () => {
         {
           id: 7,
           emailAddress: 'Work',
+          aliasAddresses: [],
           url: 'https://dav.example.org/',
           username: 'ada',
           calendars: 1,

@@ -9,6 +9,7 @@ import { aCalendar, fakeCore, type FakeCore, type FakeOverrides } from './testin
 const account = {
   id: 1,
   emailAddress: 'me@example.org',
+  aliasAddresses: [],
   username: 'me',
   url: 'https://dav.example.org/',
   calendars: 1,

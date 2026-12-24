@@ -21,6 +21,7 @@ test('an email fills the user name, the URL is shown, then the password adds the
         {
           id: 1,
           emailAddress: 'ada@example.org',
+          aliasAddresses: [],
           url: 'https://dav.example.org/',
           username: 'ada',
           calendars: 2,
@@ -89,6 +90,7 @@ test('an Account that needs login says so and takes a new password', async () =>
       {
         id: 7,
         emailAddress: 'Work',
+        aliasAddresses: [],
         url: 'https://dav.example.org/',
         username: 'ada',
         calendars: 1,
@@ -120,6 +122,7 @@ test('removing an Account with unsynced changes warns first and keeps it when de
       {
         id: 3,
         emailAddress: 'Work',
+        aliasAddresses: [],
         url: 'https://dav.example.org/',
         username: 'ada',
         calendars: 1,
@@ -227,6 +230,7 @@ test('a second Log in waits for the first to finish', async () => {
       {
         id: 7,
         emailAddress: 'Work',
+        aliasAddresses: [],
         url: 'https://dav.example.org/',
         username: 'ada',
         calendars: 1,
@@ -317,6 +321,7 @@ test('a running removal marks Remove unavailable', async () => {
       {
         id: 7,
         emailAddress: 'Work',
+        aliasAddresses: [],
         url: 'https://dav.example.org/',
         username: 'ada',
         calendars: 1,
@@ -358,6 +363,7 @@ test('a changed server forgets the last lookup failure', async () => {
 const anAccount = (over: Record<string, unknown> = {}) => ({
   id: 7,
   emailAddress: 'Work',
+  aliasAddresses: [],
   url: 'https://dav.example.org/',
   username: 'ada',
   calendars: 1,

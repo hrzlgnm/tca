@@ -36,6 +36,7 @@ export function useFakeCore() {
 export const oneAccount = {
   id: 7,
   emailAddress: 'Work',
+  aliasAddresses: [],
   url: 'https://dav.example.org/',
   username: 'ada',
   calendars: 2,

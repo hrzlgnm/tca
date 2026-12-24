@@ -19,6 +19,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use url::Url;
 
 use crate::{
+    account::account_addresses,
     api::ApiError,
     attendees::AttendeeInput,
     contract::{AttendeeAvailability, BusyPeriod, CalendarRangeQuery, FreeBusyView},
@@ -26,7 +27,7 @@ use crate::{
     http,
     ical::EventTransparency,
     mutex::lock,
-    store::{CalendarId, Store},
+    store::{CalendarId, Store, StoredAccount},
 };
 
 /// The CalDAV XML namespace.
@@ -96,9 +97,7 @@ pub fn query(
                 .find(|account| account.id == id),
             None => None,
         };
-        let organizer = account.as_ref().and_then(|account| {
-            organizer_address(&account.user_addresses, &account.account.email_address)
-        });
+        let organizer = account.as_ref().and_then(organizer_address);
         let outbox = account
             .as_ref()
             .and_then(|account| account.outbox_url.clone());
@@ -472,18 +471,15 @@ fn safe_address(address: &str) -> bool {
         })
 }
 
-/// The address the iTIP request names as organizer: the principal's first
-/// address the request can carry, else the Account's email when that one can.
+/// The address the iTIP request names as organizer: the first of the
+/// [`account_addresses`] the request can carry, else the Account's email when that one can.
 /// An address the request cannot carry is skipped, not the whole fallback.
-fn organizer_address(user_addresses: &[String], email_address: &str) -> Option<String> {
-    user_addresses
-        .iter()
+fn organizer_address(account: &StoredAccount) -> Option<String> {
+    let email_address = &account.account.email_address;
+    account_addresses(account)
+        .into_iter()
         .find(|address| safe_address(address))
-        .cloned()
-        .or_else(|| {
-            (!email_address.is_empty() && safe_address(email_address))
-                .then(|| email_address.to_owned())
-        })
+        .or_else(|| safe_address(email_address).then(|| email_address.to_owned()))
 }
 
 /// One attendee's answer: busy periods, or why nothing is known.
@@ -860,6 +856,7 @@ fn unfolded(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::NewAccount;
 
     fn asked(addresses: &[&str]) -> Vec<String> {
         addresses.iter().map(|one| (*one).to_owned()).collect()
@@ -1152,25 +1149,59 @@ mod tests {
         );
     }
 
+    /// The organizer named for an Account with these addresses.
+    fn organizer(server: &[&str], email: &str, aliases: &[&str]) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let id = store
+            .add_account(&NewAccount {
+                base_url: "https://dav.example.org/".into(),
+                username: "me".into(),
+                email_address: email.into(),
+            })
+            .unwrap();
+        let owned = |list: &[&str]| list.iter().map(|&one| one.into()).collect::<Vec<_>>();
+        store
+            .set_account_user_addresses(id, &owned(server))
+            .unwrap();
+        crate::account::set_alias_addresses(&store, id, &owned(aliases)).unwrap();
+        organizer_address(&store.accounts().unwrap()[0])
+    }
+
     #[test]
     fn an_unsafe_organizer_address_falls_back_to_the_next_one() {
-        let evil = "ann@example.org\r\nATTENDEE:mailto:evil@example.org".to_owned();
+        let evil = "ann@example.org\r\nATTENDEE:mailto:evil@example.org";
         // The first address can't be carried: the next one can.
         assert_eq!(
-            organizer_address(
-                &[evil.clone(), "second@example.org".to_owned()],
-                "me@example.org"
-            )
-            .as_deref(),
+            organizer(&[evil, "second@example.org"], "me@example.org", &[]).as_deref(),
             Some("second@example.org")
         );
         // No usable principal address: the email address is tried.
         assert_eq!(
-            organizer_address(std::slice::from_ref(&evil), "me@example.org").as_deref(),
+            organizer(&[evil], "me@example.org", &[]).as_deref(),
             Some("me@example.org")
         );
         // Neither can be carried: nothing is asked, rather than a broken line.
-        assert_eq!(organizer_address(&[evil], "not an address"), None);
+        assert_eq!(organizer(&[evil], "not an address", &[]), None);
+    }
+
+    #[test]
+    fn a_manual_alias_is_the_organizer_when_no_other_address_can_be() {
+        let alias = &["alias@example.org"];
+        for email in ["", "not an address"] {
+            assert_eq!(
+                organizer(&[], email, alias).as_deref(),
+                Some("alias@example.org")
+            );
+        }
+        assert_eq!(
+            organizer(&[], "me@example.org", alias).as_deref(),
+            Some("me@example.org")
+        );
+        assert_eq!(
+            organizer(&["mailto:first@example.org"], "me@example.org", alias).as_deref(),
+            Some("mailto:first@example.org")
+        );
     }
 
     #[test]

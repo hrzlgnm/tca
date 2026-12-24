@@ -215,12 +215,15 @@ fn tidied(list: &[AttendeeInput]) -> Vec<AttendeeInput> {
     found
 }
 
-/// Whether the bare `address` is one a user may invite.
+/// Whether the bare `address` is an email address: exactly one `@`, something
+/// on both sides, and nothing iCalendar or a URL would trip over. The one rule
+/// for Account setup, alias addresses and attendees; it asks no DNS and needs
+/// no dot in the domain.
 pub(crate) fn is_email_address(address: &str) -> bool {
     address
         .split_once('@')
         .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty() && !host.contains('@'))
-        && !address.contains(|c: char| c.is_whitespace() || c.is_control() || "<>\",;".contains(c))
+        && !address.contains(|c: char| c.is_whitespace() || c.is_control() || "/<>\",;".contains(c))
 }
 
 /// Refuses someone who can't be invited. Only for those the user adds: a

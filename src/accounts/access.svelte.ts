@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // Account access: adding an Account (look the server up, then log in),
-// logging in again and removing one. The setup form is the global run;
-// re-login and removal run per Account, and fail in its row.
+// logging in again, its alias addresses and removing one. The setup form is
+// the global run; the others run per Account, and fail in its row.
 
 import { commands, type Account, type SetupForm } from '../contract'
 import { createPending } from '../shared/pending.svelte'
@@ -83,6 +83,15 @@ export function createAccountAccess(refresh: () => Promise<void>) {
       return pending.runFor(account.id, async () => {
         await commands.logInAgain(account.id, relogin[account.id] ?? '')
         relogin[account.id] = ''
+        await refresh()
+      })
+    },
+    /** Replaces the Account's aliases with those in `typed`, separated by
+     * commas or spaces. The core checks and tidies them. */
+    saveAliases(account: Account, typed: string) {
+      if (pending.running(account.id)) return
+      return pending.runFor(account.id, async () => {
+        await commands.setAccountAliasAddresses(account.id, typed.split(/[\s,]+/).filter(Boolean))
         await refresh()
       })
     },

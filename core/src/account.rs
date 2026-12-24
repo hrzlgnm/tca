@@ -14,8 +14,10 @@ use reqwest::blocking::Client;
 use url::Url;
 
 use crate::{
+    attendees::{is_email_address, same},
     contract::{ApiError, ErrorKind},
     dav::{self, DavError, Login},
+    ical::bare_address,
     logging::{self, Category, Field, Level, Operation, Sanitized},
     mutex::lock,
     store::{AccountId, NewAccount, Store, StoreError, StoredAccount},
@@ -74,6 +76,8 @@ pub enum SetupError {
     /// Neither the address nor the user name is an email address, so the
     /// Account would have no identity for Invitations to match.
     NoEmailAddress,
+    /// An alias the user typed is no email address.
+    InvalidEmailAddress(String),
     /// This login on this server is already an Account.
     AccountExists,
     UnknownAccount,
@@ -100,6 +104,7 @@ impl fmt::Display for SetupError {
                 write!(f, "no calendar server was found: {}", tried.join("; "))
             }
             Self::WrongLogin => f.write_str("the server refused this user name and password"),
+            Self::InvalidEmailAddress(text) => write!(f, "{text:?} is not an email address"),
             Self::NoEmailAddress => f.write_str(
                 "no email address given: enter one as the address or user name, so \
                  Invitations can be matched to the Account",
@@ -130,6 +135,7 @@ impl From<SetupError> for ApiError {
             | SetupError::CredentialsInUrl
             | SetupError::NoCalendars(_)
             | SetupError::NoEmailAddress
+            | SetupError::InvalidEmailAddress(_)
             | SetupError::AccountExists => ErrorKind::Validation,
             SetupError::NeedsServerUrl { tried } => {
                 return ApiError::validation(message).with_tried(tried);
@@ -475,20 +481,6 @@ fn email_address(form: &SetupForm) -> Result<String, SetupError> {
     Err(SetupError::NoEmailAddress)
 }
 
-/// Whether `text` is an email address: a single token (no whitespace, no
-/// slash) with exactly one `@`, a non-empty local part and a non-empty
-/// domain. No DNS lookup and no dot in the domain required.
-fn is_email_address(text: &str) -> bool {
-    if text.chars().any(char::is_whitespace) || text.contains('/') {
-        return false;
-    }
-    let mut parts = text.split('@');
-    matches!(
-        (parts.next(), parts.next(), parts.next()),
-        (Some(local), Some(domain), None) if !local.is_empty() && !domain.is_empty()
-    )
-}
-
 /// The URLs to try, in discovery order: `.well-known/caldav` on the host, the
 /// input as a URL, then the known-provider table. The Advanced URL replaces them all.
 fn candidates(form: &SetupForm) -> Result<Vec<(Url, Via)>, SetupError> {
@@ -523,18 +515,62 @@ fn candidates(form: &SetupForm) -> Result<Vec<(Url, Via)>, SetupError> {
 /// Providers that can't be discovered, by host: `(host, CalDAV URL)`. Empty in v1.
 const KNOWN_PROVIDERS: &[(&str, &str)] = &[];
 
-/// The addresses an Account's user is known by, in the principal's order
-/// (the first is primary): its calendar-user-address-set when discovery
-/// stored it, else its email address. Empty when neither is known.
+/// The addresses an Account's user is known by, the first being primary: the
+/// principal's calendar-user-address-set in its order when discovery stored
+/// it, else the Account's email address; then the aliases the user added by
+/// hand, unless already listed. Empty when none is known.
 pub(crate) fn account_addresses(account: &StoredAccount) -> Vec<String> {
     let email = &account.account.email_address;
-    if !account.user_addresses.is_empty() {
+    let mut found = if !account.user_addresses.is_empty() {
         account.user_addresses.clone()
     } else if email.trim().is_empty() {
         vec![]
     } else {
         vec![email.clone()]
+    };
+    for alias in &account.alias_addresses {
+        add_address(&mut found, alias);
     }
+    found
+}
+
+/// Appends `address` unless it is blank or `list` has it already, ignoring
+/// case and `mailto:`.
+fn add_address(list: &mut Vec<String>, address: &str) {
+    let wanted = bare_address(address.trim());
+    if !wanted.is_empty()
+        && !list
+            .iter()
+            .any(|one| same(bare_address(one.trim()), wanted))
+    {
+        list.push(address.to_owned());
+    }
+}
+
+/// Replaces the alias email addresses the user added to an Account by hand.
+/// Blank entries are skipped and each address is kept once, without its
+/// `mailto:`; one that is no email address refuses the whole list.
+pub fn set_alias_addresses(
+    store: &Store,
+    id: AccountId,
+    aliases: &[String],
+) -> Result<(), SetupError> {
+    if store.account(id)?.is_none() {
+        return Err(SetupError::UnknownAccount);
+    }
+    let mut kept = vec![];
+    for alias in aliases {
+        let address = bare_address(alias.trim()).trim();
+        if address.is_empty() {
+            continue;
+        }
+        if !is_email_address(address) {
+            return Err(SetupError::InvalidEmailAddress(address.to_owned()));
+        }
+        add_address(&mut kept, address);
+    }
+    store.set_account_alias_addresses(id, &kept)?;
+    Ok(())
 }
 
 /// Parses a URL and applies the TLS rule: https, or http to this machine only.
@@ -585,6 +621,7 @@ impl Sanitized for SetupError {
             Self::WrongLogin => "wrong_login",
             Self::NoCalendars(_) => "no_calendars",
             Self::NoEmailAddress => "no_email_address",
+            Self::InvalidEmailAddress(_) => "invalid_email_address",
             Self::AccountExists => "account_exists",
             Self::UnknownAccount => "unknown_account",
             Self::Server(_) => "server",

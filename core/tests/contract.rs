@@ -6,6 +6,7 @@
 
 use serde_json::{Value, json};
 use tca_core::{
+    account::set_alias_addresses,
     attendees::{AttendeeInput, AttendeesEdit},
     contract::{
         self, ApiError, CalendarRangeQuery, ErrorKind, EventFields, NewEvent, OccurrenceId, Scope,
@@ -1785,6 +1786,185 @@ fn without_a_known_address_no_meeting_is_mine() {
     assert_eq!(err.kind, ErrorKind::ReadOnly);
     assert!(err.message.contains("email address"), "{}", err.message);
     assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}
+
+/// Whether the week range shows the Event titled `title` as an Invitation.
+fn shown_as_invitation(f: &Fixture, title: &str) -> bool {
+    let range = json_of(contract::get_calendar_range(&f.store, &week(f.cal, "UTC")).unwrap());
+    range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["title"] == title)
+        .unwrap()["isInvitation"]
+        .as_bool()
+        .unwrap()
+}
+
+fn accept(f: &mut Fixture, id: &OccurrenceId) -> Result<contract::MutationResult, ApiError> {
+    contract::reply_event(
+        &mut f.store,
+        id,
+        contract::Partstat::Accepted,
+        Scope::All,
+        "UTC",
+    )
+}
+
+#[test]
+fn a_manual_alias_makes_a_stored_invitation_mine_to_answer() {
+    let mut f = fixture();
+    let invite = add_meeting(&mut f, "chair@example.org", "alias@example.org");
+    assert!(!shown_as_invitation(&f, "Hosted"));
+    assert_eq!(
+        accept(&mut f, &invite).unwrap_err().kind,
+        ErrorKind::Validation
+    );
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+
+    set_alias_addresses(&f.store, f.account, &["Alias@Example.org".into()]).unwrap();
+    assert!(shown_as_invitation(&f, "Hosted"));
+    accept(&mut f, &invite).unwrap();
+    let changes = f.store.pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, "reply");
+}
+
+fn aliases(f: &Fixture) -> Vec<String> {
+    let accounts = f.store.accounts().unwrap();
+    let account = accounts.into_iter().find(|one| one.id == f.account);
+    account.unwrap().alias_addresses
+}
+
+#[test]
+fn a_manual_alias_makes_a_meeting_it_organizes_mine_to_change() {
+    let mut f = fixture();
+    let hosted = add_meeting(&mut f, "alias@example.org", "other@example.org");
+    assert_eq!(
+        retitle(&mut f, &hosted).unwrap_err().kind,
+        ErrorKind::ReadOnly
+    );
+
+    set_alias_addresses(&f.store, f.account, &["alias@example.org".into()]).unwrap();
+    let edited = json_of(retitle(&mut f, &hosted).unwrap());
+    assert_eq!(edited["upserted"][0]["title"], "Renamed");
+    contract::delete_event(&mut f.store, &hosted, Scope::All, "UTC").unwrap();
+    let changes = f.store.pending_changes().unwrap();
+    assert_eq!(changes.last().unwrap().intent["theirs"], false);
+}
+
+#[test]
+fn manual_aliases_count_besides_the_server_addresses_or_the_email_address() {
+    // Without a server address set the email address counts; with one, only
+    // the addresses in it do.
+    for (server, mine) in [
+        (vec![], "me@example.org"),
+        (
+            vec!["mailto:Server@Example.org".to_owned()],
+            "server@example.org",
+        ),
+    ] {
+        let mut f = fixture();
+        f.store
+            .set_account_user_addresses(f.account, &server)
+            .unwrap();
+        // The second repeats what the Account already has.
+        let both = ["alias@example.org".to_owned(), mine.to_owned()];
+        set_alias_addresses(&f.store, f.account, &both).unwrap();
+        for attendee in [mine, "alias@example.org"] {
+            add_meeting(&mut f, "chair@example.org", attendee);
+            assert!(shown_as_invitation(&f, "Hosted"), "{attendee}");
+        }
+
+        // Without the aliases, what the Account has itself still counts.
+        set_alias_addresses(&f.store, f.account, &[]).unwrap();
+        assert!(!shown_as_invitation(&f, "Hosted"));
+        add_meeting(&mut f, "chair@example.org", mine);
+        assert!(shown_as_invitation(&f, "Hosted"));
+    }
+}
+
+#[test]
+fn manual_aliases_are_tidied_and_an_empty_list_clears_them() {
+    let f = fixture();
+    let typed = [
+        "  Alias@Example.org ",
+        "MAILTO:second@example.org",
+        "",
+        "mailto:alias@example.org",
+        "second@example.org",
+        " mailto: ",
+    ];
+    set_alias_addresses(&f.store, f.account, &typed.map(String::from)).unwrap();
+    assert_eq!(aliases(&f), ["Alias@Example.org", "second@example.org"]);
+
+    set_alias_addresses(&f.store, f.account, &[" ".into()]).unwrap();
+    assert_eq!(aliases(&f), Vec::<String>::new());
+}
+
+#[test]
+fn an_invalid_alias_is_named_and_changes_nothing() {
+    let f = fixture();
+    set_alias_addresses(&f.store, f.account, &["kept@example.org".into()]).unwrap();
+    for bad in [
+        "alias",
+        "@example.org",
+        "alias@",
+        "a@b@example.org",
+        "a b@example.org",
+        "a\u{7}@example.org",
+        "a/b@example.org",
+        "<alias@example.org>",
+        "\"a\"@example.org",
+        "a,b@example.org",
+        "a;b@example.org",
+    ] {
+        let list = ["new@example.org".to_owned(), bad.to_owned()];
+        let err = ApiError::from(set_alias_addresses(&f.store, f.account, &list).unwrap_err());
+        assert_eq!(err.kind, ErrorKind::Validation, "{bad}");
+        assert_eq!(err.message, format!("{bad:?} is not an email address"));
+        assert_eq!(aliases(&f), ["kept@example.org"], "{bad}");
+    }
+}
+
+#[test]
+fn aliases_for_an_account_that_is_gone_are_not_found() {
+    let f = fixture();
+    let gone = tca_core::store::AccountId::from_raw(f.account.raw() + 1);
+    let err = set_alias_addresses(&f.store, gone, &["alias@example.org".into()]).unwrap_err();
+    assert_eq!(ApiError::from(err).kind, ErrorKind::NotFound);
+    assert_eq!(aliases(&f), Vec::<String>::new());
+}
+
+#[test]
+fn manual_aliases_outlast_a_new_server_address_set_and_a_reopen() {
+    let mut f = fixture();
+    set_alias_addresses(&f.store, f.account, &["alias@example.org".into()]).unwrap();
+    // What discovery, a sync and a new login do.
+    f.store
+        .set_account_user_addresses(f.account, &["mailto:server@example.org".into()])
+        .unwrap();
+    f.store = Store::open(&f._dir.path().join("tca.db")).unwrap();
+    assert_eq!(aliases(&f), ["alias@example.org"]);
+    add_meeting(&mut f, "chair@example.org", "alias@example.org");
+    assert!(shown_as_invitation(&f, "Hosted"));
+}
+
+#[test]
+fn a_manual_alias_counts_for_its_own_account_only() {
+    let mut f = fixture();
+    let other = f
+        .store
+        .add_account(&NewAccount {
+            base_url: "https://dav.example.com/".into(),
+            username: "other".into(),
+            email_address: "other@example.com".into(),
+        })
+        .unwrap();
+    set_alias_addresses(&f.store, other, &["alias@example.org".into()]).unwrap();
+    add_meeting(&mut f, "chair@example.org", "alias@example.org");
+    assert!(!shown_as_invitation(&f, "Hosted"));
+    assert_eq!(aliases(&f), Vec::<String>::new());
 }
 
 /// Puts the Calendar in a state that refuses every write.

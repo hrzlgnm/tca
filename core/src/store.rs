@@ -35,6 +35,7 @@ use crate::{
 const MIGRATIONS: &[&str] = &[
     include_str!("store/baseline.sql"),
     include_str!("store/learned_contacts.sql"),
+    include_str!("store/alias_addresses.sql"),
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -70,6 +71,9 @@ pub struct StoredAccount {
     /// calendar-user-address-set, as the server wrote them and in its
     /// order: the first is primary.
     pub user_addresses: Vec<String>,
+    /// The bare email addresses the user added by hand, which count as theirs
+    /// besides the server's. Discovery never touches them.
+    pub alias_addresses: Vec<String>,
     /// The principal offers CalDAV scheduling, so a Reply can be delivered.
     pub scheduling_available: bool,
     /// Whether that was actually probed; an Account from before the probe is
@@ -550,7 +554,7 @@ impl Store {
                        JOIN calendars c ON c.id = p.calendar_id
                       WHERE c.account_id = a.id AND p.state IN ('pending', 'conflict')),
                     a.user_addresses, a.scheduling_available, a.schedule_status_written,
-                    a.scheduling_probed, a.outbox_url
+                    a.scheduling_probed, a.outbox_url, a.alias_addresses
                FROM accounts a ORDER BY a.id",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -569,6 +573,7 @@ impl Store {
                 schedule_status_written: row.get(9)?,
                 scheduling_probed: row.get(10)?,
                 outbox_url: row.get(11)?,
+                alias_addresses: addresses(row.get(12)?),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -583,6 +588,20 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE accounts SET user_addresses = ?2 WHERE id = ?1",
+            params![id.0, serde_json::to_string(addresses)?],
+        )?;
+        Ok(())
+    }
+
+    /// Replaces the addresses the user added to an Account by hand;
+    /// [`crate::account::set_alias_addresses`] checks them first.
+    pub(crate) fn set_account_alias_addresses(
+        &self,
+        id: AccountId,
+        addresses: &[String],
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE accounts SET alias_addresses = ?2 WHERE id = ?1",
             params![id.0, serde_json::to_string(addresses)?],
         )?;
         Ok(())

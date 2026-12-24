@@ -8,6 +8,10 @@ A personal desktop calendar that keeps CalDAV calendars in sync and makes them p
 One login on one CalDAV server; it owns one or more Calendars.
 _Avoid_: Server, connection, profile
 
+**Alias address**:
+An email address the user adds to an **Account** by hand, for one the server doesn't list as theirs. It counts as the user's own when tca decides whether an Event is an **Invitation** or theirs to change. Purely local, never written to the server, and it never renames the Account.
+_Avoid_: Secondary email, extra address
+
 **Calendar**:
 A named, colored collection of Events living under one Account or owned by one Subscription.
 _Avoid_: Collection, list

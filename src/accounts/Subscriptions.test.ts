@@ -134,6 +134,7 @@ test('a Subscription is listed apart from Accounts with only the controls that a
       {
         id: 1,
         emailAddress: 'ada@example.org',
+        aliasAddresses: [],
         url: 'https://dav.example.org/',
         username: 'ada',
         calendars: 1,
