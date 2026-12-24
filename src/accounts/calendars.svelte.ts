@@ -55,10 +55,10 @@ function seedAllDayCustom(
 }
 
 /** The timed picker's offset in minutes; `null` is off. */
-function timedReminderMinutes(choice: string, custom: string): number | null {
-  if (choice === 'off') return null
-  if (choice !== 'custom') return Number(choice)
-  const text = custom.trim()
+function timedDraftOffset(draft: ReminderDraft): number | null {
+  if (draft.timed === 'off') return null
+  if (draft.timed !== 'custom') return Number(draft.timed)
+  const text = draft.timedCustom.trim()
   if (text === '') {
     throw {
       kind: 'validation',
@@ -78,7 +78,7 @@ function timedReminderMinutes(choice: string, custom: string): number | null {
 }
 
 /** The All-day picker's offset in minutes; `null` is off. */
-function allDayReminderOffset(draft: ReminderDraft): number | null {
+function allDayDraftOffset(draft: ReminderDraft): number | null {
   if (draft.allDay === 'off') return null
   if (draft.allDay !== 'custom') return Number(draft.allDay)
   const minutes = parseAllDayReminder(draft.allDayDays, draft.allDayTime)
@@ -185,8 +185,8 @@ export function createCalendars(refresh: () => Promise<void>) {
         const draft = reminderDrafts[calendar.id]
         await commands.setCalendarReminder(
           calendar.id,
-          timedReminderMinutes(draft.timed, draft.timedCustom),
-          allDayReminderOffset(draft),
+          timedDraftOffset(draft),
+          allDayDraftOffset(draft),
           draft.silenced,
         )
         await refresh()

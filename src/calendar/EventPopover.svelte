@@ -997,7 +997,8 @@
   /** What the custom minutes field holds, or `null` unless it is a whole
    * number of minutes, 0 or more. */
   function timedCustomReminder(): number | null {
-    if (customReminder === '') return null
+    // A number field's binding is null once it is cleared.
+    if (customReminder === '' || customReminder === null) return null
     const minutes = Number(customReminder)
     return Number.isInteger(minutes) && minutes >= 0 ? minutes : null
   }

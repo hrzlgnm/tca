@@ -1644,6 +1644,21 @@ test('an all-day Event offers Reminders by day and clock time', async () => {
   await waitFor(() => expect(sent[0][1].event).toHaveProperty('reminders', [1800, -540]))
 })
 
+test('a cleared custom minutes field adds no Reminder', async () => {
+  serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const input = within(popover).getByLabelText('Custom reminder minutes')
+  await fireEvent.input(input, { target: { value: '20' } })
+  await fireEvent.input(input, { target: { value: '' } })
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Add custom' }))
+  expect(
+    within(popover).getByRole('button', { name: 'At start' }).getAttribute('aria-pressed'),
+  ).toBe('false')
+})
+
 test('a custom All-day Reminder defaults to 09:00, takes 0 days and a 24-hour time, once each', async () => {
   const sent = serve([])
   render(WeekView, { zone: 'UTC' })
@@ -1664,9 +1679,21 @@ test('a custom All-day Reminder defaults to 09:00, takes 0 days and a 24-hour ti
   expect(days.value).toBe('')
 
   await fireEvent.input(time, { target: { value: '12:00' } })
-  // A blank day count adds nothing, not a Reminder on the day.
-  await fireEvent.click(add)
-  expect(within(popover).queryByRole('button', { name: 'On the day, 12:00' })).toBeNull()
+  // Incomplete or impossible input adds nothing.
+  const offered = within(popover).getAllByRole('button').length
+  for (const [count, at] of [
+    ['', '12:00'],
+    ['-1', '12:00'],
+    ['1.5', '12:00'],
+    ['1', '24:00'],
+    ['1', '6 PM'],
+  ]) {
+    await fireEvent.input(days, { target: { value: count } })
+    await fireEvent.input(time, { target: { value: at } })
+    await fireEvent.click(add)
+    expect(within(popover).getAllByRole('button')).toHaveLength(offered)
+  }
+  await fireEvent.input(time, { target: { value: '12:00' } })
   for (let again = 0; again < 2; again++) {
     await fireEvent.input(days, { target: { value: '0' } })
     await fireEvent.click(add)
