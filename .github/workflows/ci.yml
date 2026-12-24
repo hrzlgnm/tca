@@ -105,7 +105,7 @@ jobs:
     # librsvg2-dev preinstalled, so no slow apt-get step here. Digest pinned;
     # renovate bumps it. The Radicale rig below runs natively (no Docker in-container).
     container:
-      image: ghcr.io/hrzlgnm/mdns-browser-ubuntu-builder:v1@sha256:2caa70a665f783feb5f025f7c6dfdee23673891fde86abc76b60662b3d66365b
+      image: ghcr.io/hrzlgnm/mdns-browser-ubuntu-builder:v1@sha256:c184d053389d96bbbea835fd15c9071d4e63b4e787408734512f17baadf091a0
     env:
       TCA_TEST_RADICALE_URL: http://127.0.0.1:5232
       # sccache caches per-crate compiler output in the GitHub Actions cache; it can't cache
@@ -192,7 +192,7 @@ jobs:
       contents: read
       id-token: write # Needed for tokenless Codecov upload via GitHub OIDC
     container:
-      image: ghcr.io/hrzlgnm/mdns-browser-ubuntu-builder:v1@sha256:2caa70a665f783feb5f025f7c6dfdee23673891fde86abc76b60662b3d66365b
+      image: ghcr.io/hrzlgnm/mdns-browser-ubuntu-builder:v1@sha256:c184d053389d96bbbea835fd15c9071d4e63b4e787408734512f17baadf091a0
     env:
       TCA_TEST_RADICALE_URL: http://127.0.0.1:5232
       CARGO_INCREMENTAL: "0"
