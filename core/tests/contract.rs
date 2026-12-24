@@ -6499,6 +6499,67 @@ fn delivered_fields_match_the_expansion_path() {
 }
 
 #[test]
+fn meeting_links_are_found_wherever_an_event_carries_them() {
+    let room = "https://meet.jit.si/Planning";
+    let long = "https://meet.jit.si/ARoomNameSoLongThatTheServerFoldsItOntoASecondLine";
+    let (head, tail) = long.split_at(50);
+    for (lines, expected) in [
+        (format!("LOCATION:{room}\r\n"), Some(room)),
+        (format!("LOCATION:Online {room}\r\n"), Some(room)),
+        (format!("LOCATION;LANGUAGE=en:{room}\r\n"), Some(room)),
+        (format!("URL:{room}\r\n"), Some(room)),
+        (
+            format!("CONFERENCE;VALUE=URI;FEATURE=VIDEO:{room}\r\n"),
+            Some(room),
+        ),
+        (
+            format!("DESCRIPTION:Agenda\\n{room}\\nBring notes\r\n"),
+            Some(room),
+        ),
+        (format!("DESCRIPTION:Join ({room}).\r\n"), Some(room)),
+        (
+            format!("DESCRIPTION:<a href=\"{room}\">Join</a>\r\n"),
+            Some(room),
+        ),
+        (
+            format!("DESCRIPTION:Join {head}\r\n {tail}\\nBring notes\r\n"),
+            Some(long),
+        ),
+        (
+            format!("DESCRIPTION:See https://example.org/agenda then {room}\r\n"),
+            Some(room),
+        ),
+        (
+            "LOCATION:https://jitsi.example.org/planning\r\n".into(),
+            Some("https://jitsi.example.org/planning"),
+        ),
+        (
+            "LOCATION:https://teams.microsoft.com/l/meetup-join/1\r\n".into(),
+            Some("https://teams.microsoft.com/l/meetup-join/1"),
+        ),
+        // As Teams writes its invitations: the link hugs the text before it.
+        (
+            "DESCRIPTION:Join the meeting now<https://teams.microsoft.com/meet/1?p=a>\\n\r\n"
+                .into(),
+            Some("https://teams.microsoft.com/meet/1?p=a"),
+        ),
+        ("LOCATION:https://example.org/room\r\n".into(), None),
+        ("LOCATION:http://meet.jit.si/Planning\r\n".into(), None),
+    ] {
+        let f = fixture();
+        let start = from_now(120);
+        record(
+            &f,
+            "/dav/calendars/me/work/link.ics",
+            &alarm_event("link@tca", start, 10, &lines),
+        );
+        let found = around(&f, minutes(start, -10), "UTC");
+        assert_eq!(found.len(), 1, "{lines}");
+        assert_eq!(found[0].meeting_url.as_deref(), expected, "{lines}");
+    }
+}
+
+#[test]
 fn snoozing_dismissing_and_firing_settle_a_projected_reminder() {
     let f = fixture();
     let start = from_now(120);

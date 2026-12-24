@@ -681,33 +681,6 @@ fn reminder_span(
         })
 }
 
-fn meeting_url(raw: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(raw);
-    for line in text.lines() {
-        let upper = line.to_ascii_uppercase();
-        if !upper.starts_with("CONFERENCE:")
-            && !upper.starts_with("URL:")
-            && !upper.starts_with("LOCATION:")
-            && !upper.starts_with("DESCRIPTION:")
-        {
-            continue;
-        }
-        for part in line.split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';')) {
-            let candidate = part.trim_end_matches([')', ']', '>', '.', '\"', '\'']);
-            let lower = candidate.to_ascii_lowercase();
-            if lower.starts_with("https://")
-                && (lower.contains("meet.jitsi")
-                    || lower.contains("jitsi")
-                    || lower.contains("teams.microsoft.com")
-                    || lower.contains("teams.live.com"))
-            {
-                return Some(candidate.to_owned());
-            }
-        }
-    }
-    None
-}
-
 /// Desktop Reminders due in `[from_instant, to_instant)`, planned from
 /// the local view so Pending edits are included.
 pub fn get_due_reminders(
@@ -1106,7 +1079,7 @@ impl ReminderSource {
                         location: firing.location.clone(),
                         meeting_url: meetings
                             .entry((firing.calendar.raw(), firing.href.as_str()))
-                            .or_insert_with(|| meeting_url(&local.event.to_bytes()))
+                            .or_insert_with(|| local.event.meeting_url())
                             .clone(),
                         start_at: at(firing.start_at),
                         end_at: at(firing.end_at),
@@ -1182,7 +1155,7 @@ impl ReminderSource {
                             title: reminder.summary,
                             location: local.event.location(recurrence_id),
                             meeting_url: meeting
-                                .get_or_insert_with(|| meeting_url(&local.event.to_bytes()))
+                                .get_or_insert_with(|| local.event.meeting_url())
                                 .clone(),
                             start_at: span
                                 .map(|(start, _)| start.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
@@ -1327,7 +1300,7 @@ fn action_view(
             .occurrence_summary(&action.recurrence_id)
             .unwrap_or(action.uid.clone()),
         location: local.event.location(action.recurrence_id.as_str()),
-        meeting_url: meeting_url(&local.event.to_bytes()),
+        meeting_url: local.event.meeting_url(),
         start_at: span.map(|(start, _)| instant(start)),
         end_at: span.map(|(_, end)| instant(end)),
     }
@@ -1754,7 +1727,7 @@ pub fn get_occurrence(
         reminders: local.event.reminder_offsets(&written),
         reminder_plan,
         recurrence: local.event.recurrence_view(one.recurrence_id.as_deref()),
-        meeting_url: meeting_url(&local.event.to_bytes()),
+        meeting_url: local.event.meeting_url(),
         conflict: conflict_on(store, &local)?,
         invitation_changes,
     })

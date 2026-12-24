@@ -4068,6 +4068,23 @@ impl EventResource {
             .map_or(0, |start| start.seconds())
     }
 
+    /// The first video meeting link (Jitsi or Teams) any component carries
+    /// in its CONFERENCE, URL, LOCATION or DESCRIPTION, in written order.
+    pub fn meeting_url(&self) -> Option<String> {
+        self.vevents()
+            .flat_map(|component| &component.items)
+            .find_map(|item| match item {
+                IcalItem::Prop(line)
+                    if ["CONFERENCE", "URL", "LOCATION", "DESCRIPTION"]
+                        .iter()
+                        .any(|name| line.name.get().eq_ignore_ascii_case(name)) =>
+                {
+                    meeting_link(&unescape_text(&line.raw_value_str()))
+                }
+                _ => None,
+            })
+    }
+
     fn vevents(&self) -> impl Iterator<Item = &IcalCst<'static>> {
         self.cst.items.iter().filter_map(|item| match item {
             IcalItem::Component(child) if is_vevent(child) => Some(&**child),
@@ -5499,6 +5516,27 @@ fn rrule_until(rule: &str) -> Result<Option<Timestamp>, ()> {
         until = Some(until.map_or(at, |seen: Timestamp| seen.max(at)));
     }
     Ok(until)
+}
+
+/// The first video meeting link in a text, which may be HTML.
+fn meeting_link(text: &str) -> Option<String> {
+    text.split(|ch: char| {
+        ch.is_whitespace() || matches!(ch, ',' | ';' | '<' | '>' | '(' | '"' | '\'')
+    })
+    .map(|part| part.trim_end_matches([')', ']', '.']))
+    .find(|part| {
+        let lower = part.to_ascii_lowercase();
+        lower.starts_with("https://")
+            && [
+                "jitsi",
+                "meet.jit.si",
+                "teams.microsoft.com",
+                "teams.live.com",
+            ]
+            .iter()
+            .any(|service| lower.contains(service))
+    })
+    .map(str::to_owned)
 }
 
 /// The first property line of `name` in a component.
