@@ -61,6 +61,27 @@ test('a pixel width wears exactly that, and an over-wide share is capped by the 
   )
 })
 
+test('a minimum width holds until the share outgrows it, but never past the window', async () => {
+  const { anchor } = mockAnchor()
+  const innerWidth = vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1280)
+  const { container } = render(Popover, {
+    props: { anchor, label: 'Test', width: '60%', minWidth: 960, onclose: () => {}, children },
+  })
+  const popover = container.querySelector('[role="dialog"]') as HTMLElement
+  expect(popover.style.width).toBe('960px')
+
+  for (const [windowWidth, worn] of [
+    [1920, '1152px'],
+    [700, '676px'],
+  ] as const) {
+    innerWidth.mockReturnValue(windowWidth)
+    window.dispatchEvent(new Event('resize'))
+    await tick()
+    expect(popover.style.width).toBe(worn)
+  }
+  innerWidth.mockRestore()
+})
+
 test('a scroll inside the popover does not move it, a scroll of the grid does', async () => {
   const { anchor, box } = mockAnchor()
   const { container } = render(Popover, {

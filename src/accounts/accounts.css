@@ -211,15 +211,17 @@
 }
 
 /* Each kind takes an equal share, and its picker fills it: a long chosen
-   label must not squeeze the other picker. */
+   label must not squeeze the other picker. The basis is what the row counts
+   when it wraps: room for a readable picker beside its custom minutes. */
 :where(.accounts) .reminder-kind {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex: 1;
+  flex: 1 1 19rem;
   min-width: 0;
 }
-:where(.accounts) .reminder-kind .picker {
+:where(.accounts) .reminder-kind .picker,
+:where(.accounts) .reminder-kind input {
   flex: 1;
   min-width: 0;
 }
