@@ -46,6 +46,14 @@ struct Shelf {
     fault: Mutex<Option<Fault>>,
     down: Mutex<bool>,
     hold_writes: Mutex<bool>,
+    /// Another client's edit, from and to, right behind the next PUT.
+    behind_put: Mutex<Option<(String, String)>>,
+    /// Whether a GET names no ETag.
+    no_etags: Mutex<bool>,
+    /// Whether a PUT finds its UID taken, by nothing a search shows.
+    uid_taken: Mutex<bool>,
+    /// Whether every PUT is answered with 412.
+    always_stale: Mutex<bool>,
     version: AtomicU32,
 }
 
@@ -98,6 +106,7 @@ fn world() -> World {
         let held = lock(&on.events).get(&path).cloned();
         let reply = match request.method() {
             "GET" => match held {
+                Some((_, raw)) if *lock(&on.no_etags) => Reply::ics(raw),
                 Some((etag, raw)) => Reply::ics(raw).header("ETag", format!("\"{etag}\"")),
                 None => Reply::new(404, ""),
             },
@@ -108,15 +117,19 @@ fn world() -> World {
                     (Some(_), None) | (None, Some(_)) => true,
                     (None, None) => false,
                 };
-                if stale {
+                if stale || *lock(&on.always_stale) {
                     Reply::new(412, "")
-                } else if on
-                    .holder_of(request.body())
-                    .is_some_and(|holder| holder != path)
+                } else if *lock(&on.uid_taken)
+                    || on
+                        .holder_of(request.body())
+                        .is_some_and(|holder| holder != path)
                 {
                     Reply::new(409, "")
                 } else {
                     let etag = on.put(&path, request.body());
+                    if let Some((from, to)) = lock(&on.behind_put).take() {
+                        on.put(&path, &request.body().replace(&from, &to));
+                    }
                     Reply::new(201, "").header("ETag", format!("\"{etag}\""))
                 }
             }
@@ -341,6 +354,22 @@ impl World {
         };
         assert!(raw.contains(from), "{raw}");
         self.shelf.put(&path, &raw.replace(from, to));
+    }
+
+    /// Makes the store refuse `what`, as a full disk would, until the answer
+    /// is called.
+    fn broken(&self, what: &str) -> impl FnOnce() + use<> {
+        let path = self.dir.path().join("tca.db");
+        let run = move |sql: &str| {
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute_batch(sql)
+                .unwrap();
+        };
+        run(&format!(
+            "CREATE TRIGGER broken BEFORE {what} BEGIN SELECT RAISE(ABORT, 'broken'); END"
+        ));
+        move || run("DROP TRIGGER broken")
     }
 
     fn lose_next(&self, fault: Fault) {
@@ -894,4 +923,166 @@ fn the_rig_takes_a_deleted_uid_again() {
         .href;
     let back = radicale::rig_get(&format!("{}{href}", radicale::rig_url())).unwrap();
     assert!(back.contains("UID:undo@tca"), "{back}");
+}
+
+#[test]
+fn an_edit_right_behind_the_create_keeps_the_event() {
+    let world = world();
+    world.create("New");
+    *lock(&world.shelf.behind_put) = Some(("SUMMARY:New".into(), "SUMMARY:Theirs".into()));
+    world.push();
+    assert_eq!(world.shown(), ["Theirs"]);
+    assert_eq!(world.refused(), Refusal::Changed);
+    world.push();
+    assert!(world.on_server()[0].contains("SUMMARY:Theirs"));
+}
+
+#[test]
+fn a_create_is_not_undone_without_an_etag_to_guard_the_delete() {
+    let world = world();
+    world.create("New");
+    world.push();
+    world.undo();
+    *lock(&world.shelf.no_etags) = true;
+    world.push();
+    assert_eq!(world.on_server().len(), 1);
+    *lock(&world.shelf.no_etags) = false;
+    world.push();
+    world.settled();
+    assert!(world.on_server().is_empty());
+}
+
+#[test]
+fn an_undo_that_fails_to_save_queues_nothing() {
+    for action in ["edit", "create", "delete"] {
+        let world = world();
+        // Sent, but with no answer yet: the Undo has to name it.
+        match action {
+            "edit" => world.retitle(&world.seed("a@tca"), "Review"),
+            "create" => drop(world.create("New")),
+            _ => world.delete(&world.seed("a@tca")),
+        }
+        world.lose_next(Fault::LostAfter);
+        world.push();
+        world.back_up();
+        let shown = world.shown();
+        let mended = world.broken("UPDATE OF reverses ON pending_changes");
+        {
+            let mut store = lock(&world.store);
+            let newest = store.history().state().undo.unwrap();
+            let taken = store.history().take(newest.id).unwrap();
+            assert!(undo::undo(&mut store, taken, "UTC").is_err(), "{action}");
+        }
+        assert_eq!(
+            lock(&world.store).pending_changes().unwrap().len(),
+            1,
+            "{action}"
+        );
+        assert_eq!(world.shown(), shown, "{action}");
+        mended();
+        world.undo();
+        world.push();
+        world.settled();
+    }
+}
+
+#[test]
+fn a_dropped_original_and_its_undo_go_together_or_not_at_all() {
+    let world = world();
+    let id = world.seed("a@tca");
+    world.retitle(&id, "Review");
+    *lock(&world.shelf.hold_writes) = true;
+    let mended = std::thread::scope(|scope| {
+        let push = scope.spawn(|| world.push());
+        world.server.arrival();
+        world.undo();
+        lock(&world.shelf.events).clear();
+        let mended = world.broken("DELETE ON pending_changes WHEN OLD.reverses IS NULL");
+        *lock(&world.shelf.hold_writes) = false;
+        world.server.release();
+        push.join().unwrap();
+        mended
+    });
+    mended();
+    assert_eq!(lock(&world.store).pending_changes().unwrap().len(), 2);
+    assert_eq!(world.conflicts().len(), 1);
+}
+
+#[test]
+fn a_restore_the_server_already_has_settles_whole_or_not_at_all() {
+    let world = world();
+    let id = world.seed("a@tca");
+    world.delete(&id);
+    world.push();
+    world.undo();
+    world.shelf.put("/cal/other.ics", &vevent("a@tca", PLAIN));
+    let mended = world.broken("DELETE ON resources WHEN OLD.origin = 'local'");
+    let _ = Sync::new().push_pending(&world.store, &world.creds(), world.now());
+    mended();
+    assert_eq!(lock(&world.store).pending_changes().unwrap().len(), 1);
+    assert_eq!(world.shown(), ["Standup"]);
+    world.push();
+    world.settled();
+    assert_eq!(world.shown(), ["Standup"]);
+    assert_original(&world, "a@tca");
+}
+
+#[test]
+fn a_restore_whose_uid_nothing_holds_can_be_discarded() {
+    let world = world();
+    let id = world.seed("a@tca");
+    world.delete(&id);
+    world.push();
+    world.undo();
+    *lock(&world.shelf.uid_taken) = true;
+    world.push();
+    assert_eq!(world.conflicts().len(), 1);
+    let change = lock(&world.store).pending_changes().unwrap()[0].id.raw();
+    contract::discard_pending_change(&mut lock(&world.store), change).unwrap();
+    world.settled();
+    assert!(world.shown().is_empty());
+}
+
+#[test]
+fn a_field_changed_between_two_attempts_keeps_what_the_others_replaced() {
+    let world = world();
+    let id = world.seed("a@tca");
+    world.elsewhere("SUMMARY:Standup", "SUMMARY:Unseen");
+    world.edit(
+        &id,
+        EventFields {
+            title: Some("Review".into()),
+            location: Some("Room 9".into()),
+            ..EventFields::default()
+        },
+    );
+    world.lose_next(Fault::LostAfter);
+    world.push();
+    world.back_up();
+    world.elsewhere("LOCATION:Room 9", "LOCATION:Theirs");
+    world.push();
+    world.settled();
+    world.undo();
+    world.push();
+    world.settled();
+    let server = &world.on_server()[0];
+    assert!(server.contains("SUMMARY:Unseen"), "{server}");
+    assert!(server.contains("LOCATION:Theirs"), "{server}");
+}
+
+#[test]
+fn a_refused_attempt_is_not_taken_for_what_another_client_wrote() {
+    let world = world();
+    let id = world.seed("a@tca");
+    world.retitle(&id, "Review");
+    *lock(&world.shelf.always_stale) = true;
+    world.push();
+    *lock(&world.shelf.always_stale) = false;
+    // Another client makes the same change before the next attempt.
+    world.elsewhere("SUMMARY:Standup", "SUMMARY:Review");
+    world.push();
+    world.settled();
+    world.try_undo();
+    world.push();
+    assert!(world.on_server()[0].contains("SUMMARY:Review"));
 }

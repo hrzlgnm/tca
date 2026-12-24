@@ -2211,6 +2211,38 @@ test('a press while an Undo still runs says so, and the mini-month takes no Ctrl
   await screen.findByText('Undid delete “Standup”')
 })
 
+test('an Undo that ends while the palette is open leaves the focus there', async () => {
+  let finish = (_: unknown) => {}
+  serveUndo(() => new Promise((resolve) => (finish = resolve)))
+  render(WeekView, { zone: 'UTC' })
+  const button = await deleteStandup()
+  button.focus()
+  await fireEvent.click(button)
+  await vi.waitFor(() => expect(core!.calls('undo')).toHaveLength(1))
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const palette = await screen.findByRole('combobox')
+  await vi.waitFor(() => expect(document.activeElement).toBe(palette))
+  finish(undone())
+  await screen.findByText('Undid delete “Standup”')
+  expect(document.activeElement).toBe(palette)
+})
+
+test("Enter and Tab on the toast's Undo are the button's, not the selected Event's", async () => {
+  serve(() => [standup(), timed('Dentist', '2026-12-17T15:00:00Z', '2026-12-17T16:00:00Z')], {
+    get_undo_state: () => ({ undo: undoDelete }),
+    delete_event: () => ({ upserted: [], removed: [standup().id], undo: 7 }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const button = await deleteStandup()
+  // Selects the Dentist.
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  button.focus()
+  // Not prevented, so that the browser presses the button or moves on.
+  expect(await fireEvent.keyDown(button, { key: 'Enter' })).toBe(true)
+  expect(await fireEvent.keyDown(button, { key: 'Tab' })).toBe(true)
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
 test('the palette undoes the action it names, and names none when there is none', async () => {
   let state: unknown = undoDelete
   serve(() => [standup()], { get_undo_state: () => ({ undo: state }), undo: undone })

@@ -2075,9 +2075,11 @@
       undoing = false
       void readUndoState()
     }
-    // The toast's button, or the card, went away with the focus on it.
+    // The toast's button, or the card, went away with the focus on it - unless
+    // the user has moved on meanwhile.
     await tick()
-    if (focused && focused !== document.body && !focused.isConnected)
+    const lost = !document.activeElement || document.activeElement === document.body
+    if (lost && focused && focused !== document.body && !focused.isConnected)
       grid?.focus({ preventScroll: true })
   }
 
@@ -3902,6 +3904,14 @@
       } else select(null)
       return
     }
+    // Enter presses the toast's button and Tab leaves it: neither is the
+    // selected Event's there.
+    if (
+      ['Enter', ' ', 'Tab'].includes(event.key) &&
+      event.target instanceof Element &&
+      event.target.closest('.toast button')
+    )
+      return
     if (event.key === 'Tab' && !picking) {
       // No Events to step to in the Time entries view: Tab walks the lane.
       if (view === 'entries') return

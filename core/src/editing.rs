@@ -343,8 +343,10 @@ fn queue(
         }
     }
     .map_err(pending_error)?;
+    // The edit is queued by now: a failed read here must not report it as
+    // failed too, only leave it an action Undo can't reverse.
     if scope == Scope::All
-        && let Some(after) = store.local_event(local.calendar, local.event.uid())?
+        && let Ok(Some(after)) = store.local_event(local.calendar, local.event.uid())
     {
         undo::edited(store, local, &after.event, change);
     } else {

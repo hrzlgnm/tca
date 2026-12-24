@@ -247,11 +247,13 @@ pub fn undo(store: &mut Store, action: Action, display_zone: &str) -> Result<Und
     };
     let reversed = crate::api::display_zone(display_zone)
         .map_err(Stop::Error)
-        .and_then(|display| reverse(store, &held).map(|()| display));
+        // Read first: once reversed, a failure would hide that it was.
+        .and_then(|display| Ok((display, views::Context::of(store)?)))
+        .and_then(|read| reverse(store, &held).map(|()| read));
     match reversed {
-        Ok(display) => Ok(UndoResult {
+        Ok((display, context)) => Ok(UndoResult {
             outcome: UndoOutcome::Done { action: view },
-            changed: Some(delta(store, &held, &display)?),
+            changed: Some(delta(store, &context, &held, &display)),
         }),
         Err(Stop::Refused(reason)) => Ok(UndoOutcome::Refused {
             action: view,
@@ -274,18 +276,22 @@ pub fn undo(store: &mut Store, action: Action, display_zone: &str) -> Result<Und
 }
 
 /// The Event's Occurrences as the Undo left them.
-fn delta(store: &Store, held: &Held, display: &TimeZone) -> Result<MutationResult, ApiError> {
+fn delta(
+    store: &Store,
+    context: &views::Context,
+    held: &Held,
+    display: &TimeZone,
+) -> MutationResult {
     let id = OccurrenceId {
         calendar_id: held.calendar.raw(),
         uid: held.uid.clone(),
         recurrence_id: None,
     };
-    let context = views::Context::of(store)?;
-    Ok(MutationResult {
-        upserted: views::upserted(store, &context, &id, display),
+    MutationResult {
+        upserted: views::upserted(store, context, &id, display),
         removed: vec![id],
         undo: None,
-    })
+    }
 }
 
 fn reverse(store: &mut Store, held: &Held) -> Result<(), Stop> {

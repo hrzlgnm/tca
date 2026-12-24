@@ -107,6 +107,26 @@ impl Patch {
         patch
     }
 
+    /// What an edit replaced, when an earlier attempt of it replaced
+    /// `earlier`: `self` is only what this attempt has left to write to `now`.
+    /// A field that still holds what the earlier one wrote keeps the value
+    /// from before that; any other was written by somebody else since.
+    pub fn resuming(&self, earlier: &Self, now: &EventResource) -> Self {
+        let mut fields: Vec<Field> = earlier
+            .fields
+            .iter()
+            .filter(|field| same(&value_in(now, &field.name), &field.after))
+            .cloned()
+            .collect();
+        for field in &self.fields {
+            match fields.iter_mut().find(|kept| kept.name == field.name) {
+                Some(kept) => kept.after.clone_from(&field.after),
+                None => fields.push(field.clone()),
+            }
+        }
+        Self { fields }
+    }
+
     /// Whether `event` already holds every value this patch writes.
     pub fn stands_in(&self, event: &EventResource) -> bool {
         self.fields
@@ -147,9 +167,10 @@ impl Patch {
 
 impl EventResource {
     /// Whether the user would call both the same Event: every field equal
-    /// but those the server or the scheduling rules maintain.
+    /// but those the server or the scheduling rules maintain. A zone counts
+    /// by the times it gives, for a server may spell its definition anew.
     pub fn same_content(&self, other: &Self) -> bool {
-        self.uid() == other.uid() && whole(self) == whole(other)
+        self.uid() == other.uid() && self.times() == other.times() && whole(self) == whole(other)
     }
 }
 
@@ -408,6 +429,32 @@ mod tests {
         let untouched = now.to_bytes();
         assert_eq!(undo.apply(&mut now), Err(Clash));
         assert_eq!(now.to_bytes(), untouched);
+    }
+
+    #[test]
+    fn a_zone_that_moves_the_event_is_other_content_and_one_that_does_not_is_the_same() {
+        let zoned = |offset: &str, name: &str| {
+            event(
+                &EVENT
+                    .replace(
+                        "DTSTART:20261214T090000Z",
+                        "DTSTART;TZID=Own:20261214T090000",
+                    )
+                    .replace("DTEND:20261214T091500Z", "DTEND;TZID=Own:20261214T091500")
+                    .replace(
+                        "BEGIN:VEVENT",
+                        &format!(
+                            "BEGIN:VTIMEZONE\r\nTZID:Own\r\nBEGIN:STANDARD\r\n\
+                             DTSTART:19700101T000000\r\nTZOFFSETFROM:{offset}\r\n\
+                             TZOFFSETTO:{offset}\r\nTZNAME:{name}\r\nEND:STANDARD\r\n\
+                             END:VTIMEZONE\r\nBEGIN:VEVENT"
+                        ),
+                    ),
+            )
+        };
+        let one = zoned("+0100", "A");
+        assert!(one.same_content(&zoned("+0100", "B")));
+        assert!(!one.same_content(&zoned("+0200", "A")));
     }
 
     #[test]

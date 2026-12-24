@@ -447,7 +447,7 @@ pub fn queue_delete(
 /// Queues an Undo's restored values behind everything on the Event, and
 /// behind `reverses`, the change they take back.
 pub fn queue_restore(
-    store: &Store,
+    store: &mut Store,
     target: &Target,
     uid: &str,
     patch: Patch,
@@ -459,8 +459,10 @@ pub fn queue_restore(
     };
     let (kind, payload) = intent.to_stored();
     let result = store
-        .queue_change(target, kind, &payload)
-        .and_then(|id| store.set_reverses(id, reverses).map(|()| id))
+        .atomically(|store| {
+            let id = store.queue_change(target, kind, &payload)?;
+            store.set_reverses(id, reverses).map(|()| id)
+        })
         .map_err(PendingError::from);
     queued(Operation::new("restore"), result, |id| Some(id.raw()))
 }
@@ -482,8 +484,10 @@ pub fn queue_guarded_delete(
     };
     let (kind, payload) = intent.to_stored();
     let result = store
-        .queue_delete_local(target, kind, &payload)
-        .and_then(|id| store.set_reverses(id, reverses).map(|()| id))
+        .atomically(|store| {
+            let id = store.queue_delete_local(target, kind, &payload)?;
+            store.set_reverses(id, reverses).map(|()| id)
+        })
         .map_err(PendingError::from);
     queued(Operation::new("delete"), result, |id| Some(id.raw()))
 }
@@ -497,9 +501,11 @@ pub fn queue_restore_event(
     raw: &[u8],
     reverses: Option<ChangeId>,
 ) -> Result<ChangeId, PendingError> {
-    let id = queue_create(store, calendar, href, raw)?;
-    store.set_reverses(id, reverses)?;
-    Ok(id)
+    store.atomically(|store| {
+        let id = queue_create(store, calendar, href, raw)?;
+        store.set_reverses(id, reverses)?;
+        Ok(id)
+    })
 }
 
 /// Whether nothing of `change` can have reached the server and nothing
@@ -540,16 +546,20 @@ pub(crate) fn drop_with_reversal(
     }
     // A refusal proves that a Create's claim holds nothing.
     let original = find_change(store, change)?;
-    if let Some(Intent::Create { uid, .. }) = Intent::from_stored(&original.kind, &original.intent)
-    {
-        let unclaimed = Intent::Create {
-            uid,
-            claimed: false,
-        };
-        store.set_intent(change, &unclaimed.to_stored().1)?;
-    }
-    discard_change(store, reversal.id)?;
-    discard_change(store, change)?;
+    let reversal = reversal.id;
+    store.atomically(|store| {
+        if let Some(Intent::Create { uid, .. }) =
+            Intent::from_stored(&original.kind, &original.intent)
+        {
+            let unclaimed = Intent::Create {
+                uid,
+                claimed: false,
+            };
+            store.set_intent(change, &unclaimed.to_stored().1)?;
+        }
+        discard_change(store, reversal)?;
+        discard_change(store, change)
+    })?;
     Ok(true)
 }
 
