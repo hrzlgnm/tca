@@ -4068,6 +4068,28 @@ impl EventResource {
             .map_or(0, |start| start.seconds())
     }
 
+    /// The first video meeting link in the CONFERENCE, URL, LOCATION or
+    /// DESCRIPTION of the Occurrence `recurrence_id` names (its Override's
+    /// when it has one), or of the Primary when it is empty; else the one in
+    /// the Description it inherits.
+    pub fn meeting_url(&self, recurrence_id: &str) -> Option<String> {
+        self.occurrence(recurrence_id)
+            .or_else(|| self.edited())?
+            .items
+            .iter()
+            .find_map(|item| match item {
+                IcalItem::Prop(line)
+                    if ["CONFERENCE", "URL", "LOCATION", "DESCRIPTION"]
+                        .iter()
+                        .any(|name| line.name.get().eq_ignore_ascii_case(name)) =>
+                {
+                    meeting_link(&unescape_text(&line.raw_value_str()))
+                }
+                _ => None,
+            })
+            .or_else(|| meeting_link(&self.description(recurrence_id)?))
+    }
+
     fn vevents(&self) -> impl Iterator<Item = &IcalCst<'static>> {
         self.cst.items.iter().filter_map(|item| match item {
             IcalItem::Component(child) if is_vevent(child) => Some(&**child),
@@ -5499,6 +5521,29 @@ fn rrule_until(rule: &str) -> Result<Option<Timestamp>, ()> {
         until = Some(until.map_or(at, |seen: Timestamp| seen.max(at)));
     }
     Ok(until)
+}
+
+/// The first video meeting link in a text, which may be HTML. Any server
+/// named `meet.` counts: self-hosted Jitsi commonly is.
+fn meeting_link(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    lower.match_indices("https://").find_map(|(start, _)| {
+        let link = text[start..]
+            .split(|ch: char| ch.is_whitespace() || matches!(ch, '<' | '>' | '"'))
+            .next()?
+            .trim_end_matches([')', ']', '.', ',', ';', '\'']);
+        let lower = &lower[start..start + link.len()];
+        [
+            "jitsi",
+            "meet.jit.si",
+            "https://meet.",
+            "teams.microsoft.com",
+            "teams.live.com",
+        ]
+        .iter()
+        .any(|service| lower.contains(service))
+        .then(|| link.to_owned())
+    })
 }
 
 /// The first property line of `name` in a component.
