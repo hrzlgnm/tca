@@ -468,13 +468,15 @@ pub fn queue_restore(
 }
 
 /// Queues the Undo of a Split: the target Series gets back what `patch`
-/// says and the new Series `tail` at `href` goes, in one change. With
+/// says and the new Series `tail` at `href` goes, in one change, while the
+/// target still reads as `expected`. With
 /// `split` it is the Redo, which does the reverse.
 #[allow(clippy::too_many_arguments)]
 pub fn queue_rejoin(
     store: &mut Store,
     target: &Target,
     uid: &str,
+    expected: &str,
     patch: Patch,
     href: &str,
     tail: &str,
@@ -483,6 +485,7 @@ pub fn queue_rejoin(
 ) -> Result<ChangeId, PendingError> {
     let intent = Intent::Rejoin {
         uid: uid.into(),
+        expected: expected.into(),
         patch,
         href: href.into(),
         tail: tail.into(),
@@ -565,7 +568,8 @@ pub(crate) fn never_sent(store: &Store, change: &PendingChange, all: &[PendingCh
 
 /// Drops `change`, which ended in Conflict with nothing of it on the
 /// server, together with the queued Undo that takes it back: the user
-/// already asked for it to be gone. Whether there was one to drop.
+/// already asked for it to be gone. Whether there was one to drop: a change
+/// of two writes that got halfway stays, and so does the Undo behind it.
 pub(crate) fn drop_with_reversal(
     store: &mut Store,
     change: ChangeId,
@@ -574,13 +578,16 @@ pub(crate) fn drop_with_reversal(
     let Some(reversal) = crate::undo::reversal_of(change, &all) else {
         return Ok(false);
     };
+    let original = find_change(store, change)?;
+    if half_landed(store, &original)? {
+        return Ok(false);
+    }
     // Another change waits on what the Undo restored: it needs the row.
     let built_on = all.iter().any(|other| other.builds_on(reversal));
     if built_on || reversal.may_have_landed() || reversal.state != ChangeState::Pending {
         return Ok(false);
     }
     // A refusal proves that a Create's claim holds nothing.
-    let original = find_change(store, change)?;
     let reversal = reversal.id;
     store.atomically(|store| {
         if let Some(Intent::Create { uid, .. }) =
@@ -596,6 +603,25 @@ pub(crate) fn drop_with_reversal(
         discard_change(store, change)
     })?;
     Ok(true)
+}
+
+/// Whether one of the two writes of `change` stands on the server, or may.
+fn half_landed(store: &Store, change: &PendingChange) -> Result<bool, PendingError> {
+    use crate::intent::SplitPhase;
+    Ok(match Intent::from_stored(&change.kind, &change.intent) {
+        Some(Intent::Split { phase, .. } | Intent::Move { phase, .. }) => phase != SplitPhase::None,
+        // The first write of a Redo is the new Series, of an Undo the old one.
+        Some(Intent::Rejoin {
+            href, split: true, ..
+        }) => store
+            .server_copy(change.target.calendar, &href)?
+            .is_some_and(|row| !row.local),
+        Some(Intent::Rejoin { patch, .. }) => store
+            .server_copy(change.target.calendar, &change.target.href)?
+            .and_then(|row| EventResource::parse(&row.raw).ok())
+            .is_some_and(|old| patch.stands_in(&old)),
+        _ => false,
+    })
 }
 
 /// Queues a Split of the target Series at `at`, and applies it locally at

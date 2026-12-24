@@ -29,8 +29,13 @@ pub enum Replaced {
     Fields(Patch),
     /// The whole Event a create wrote or a delete removed.
     Event(String),
-    /// Both sides of a Split: what the old Series lost, and the new one.
-    Split { head: Patch, tail: String },
+    /// Both sides of a Split: what the old Series lost, that Series as it
+    /// was left, and the new one.
+    Split {
+        head: Patch,
+        old: String,
+        tail: String,
+    },
 }
 
 /// What an action did to one Event.
@@ -39,14 +44,17 @@ enum Step {
     Changed(Patch),
     Created(String),
     Removed(String),
-    /// A Split took `head` off the Event and made the Series `tail` of it.
+    /// A Split took `head` off the Event, which now reads `old`, and made the
+    /// Series `tail` of it.
     Split {
         head: Patch,
+        old: String,
         tail: String,
     },
     /// An Undo joined the two again.
     Joined {
         head: Patch,
+        old: String,
         tail: String,
     },
 }
@@ -176,6 +184,7 @@ pub(crate) fn split(store: &Store, before: &LocalEvent, tail_uid: &str, change: 
     let step = head.zip(tail).and_then(|(head, tail)| {
         (simple(&before.event) && simple(&tail.event)).then(|| Step::Split {
             head: Patch::between(&before.event, &head.event),
+            old: text(&head.event),
             tail: text(&tail.event),
         })
     });
@@ -256,17 +265,20 @@ pub(crate) fn settled(
                 };
             }
             (
-                Step::Split { head, tail } | Step::Joined { head, tail },
+                Step::Split { head, old, tail } | Step::Joined { head, old, tail },
                 Some(Replaced::Split {
                     head: really,
+                    old: left,
                     tail: stands,
                 }),
             ) => {
-                *head = if itself {
-                    really.clone()
-                } else {
-                    really.reversed()
-                };
+                if itself {
+                    *head = really.clone();
+                    old.clone_from(left);
+                } else if let Some(raw) = taken_back(really, left) {
+                    *head = really.reversed();
+                    *old = raw;
+                }
                 tail.clone_from(stands);
             }
             (Step::Created(raw) | Step::Removed(raw), Some(Replaced::Event(really))) => {
@@ -305,9 +317,10 @@ pub(crate) fn corrected(intent: Intent, replaced: &Replaced) -> Option<Intent> {
             Intent::Rejoin {
                 uid, href, split, ..
             },
-            Replaced::Split { head, tail },
+            Replaced::Split { head, old, tail },
         ) => Some(Intent::Rejoin {
             uid,
+            expected: old.clone(),
             patch: head.reversed(),
             href,
             tail: tail.clone(),
@@ -315,6 +328,13 @@ pub(crate) fn corrected(intent: Intent, replaced: &Replaced) -> Option<Intent> {
         }),
         _ => None,
     }
+}
+
+/// The Event `after` as it was before `patch`.
+pub(crate) fn taken_back(patch: &Patch, after: &str) -> Option<String> {
+    let mut event = EventResource::parse(after.as_bytes()).ok()?;
+    patch.reversed().apply(&mut event).ok()?;
+    Some(text(&event))
 }
 
 /// Turns `action`, taken from the history for `direction`, and files it
@@ -460,12 +480,14 @@ fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
             Step::Changed(patch) => Step::Changed(patch.reversed()),
             Step::Created(raw) => Step::Removed(raw.clone()),
             Step::Removed(raw) => Step::Created(raw.clone()),
-            Step::Split { head, tail } => Step::Joined {
+            Step::Split { head, old, tail } => Step::Joined {
                 head: head.reversed(),
+                old: taken_back(head, old).unwrap_or_default(),
                 tail: tail.clone(),
             },
-            Step::Joined { head, tail } => Step::Split {
+            Step::Joined { head, old, tail } => Step::Split {
                 head: head.reversed(),
+                old: taken_back(head, old).unwrap_or_default(),
                 tail: tail.clone(),
             },
         },
@@ -519,7 +541,7 @@ fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
             pending::queue_guarded_delete(store, &crate::contract::whole(&local), raw, reverses)
                 .map_err(pending_error)?
         }
-        (Step::Split { head, tail } | Step::Joined { head, tail }, Some(local)) => {
+        (Step::Split { head, old, tail } | Step::Joined { head, old, tail }, Some(local)) => {
             let split = matches!(part.step, Step::Joined { .. });
             let patch = head.reversed();
             let wanted =
@@ -532,13 +554,16 @@ fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
                 None if split => fresh_href(&calendar),
                 None => return Err(Stop::Refused(Refusal::Gone)),
             };
-            if patch.apply(&mut local.event.clone()).is_err() {
+            let unchanged = EventResource::parse(old.as_bytes())
+                .is_ok_and(|left| left.same_content(&local.event));
+            if !unchanged || patch.apply(&mut local.event.clone()).is_err() {
                 return Err(Stop::Refused(Refusal::Changed));
             }
             pending::queue_rejoin(
                 store,
                 &crate::contract::whole(&local),
                 &part.uid,
+                old,
                 patch,
                 &href,
                 tail,

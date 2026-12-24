@@ -117,9 +117,10 @@ pub struct PushReport {
 
 /// What a PUT-only write established: a direct 2xx proves the mutation
 /// landed; a receipt-chain answer leaves it uncertain until read back.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PutConfirmation {
-    Confirmed,
+    /// With the ETag the answer named, if any.
+    Confirmed(Option<String>),
     Uncertain,
 }
 
@@ -1257,7 +1258,7 @@ impl Sync {
         Ok((
             outcome.url,
             if outcome.confirmed {
-                PutConfirmation::Confirmed
+                PutConfirmation::Confirmed(outcome.etag)
             } else {
                 PutConfirmation::Uncertain
             },

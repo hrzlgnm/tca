@@ -818,6 +818,14 @@ pub struct Resource {
     pub confirmed: bool,
 }
 
+impl Resource {
+    /// Whether this read-back is the version the PUT wrote: another client
+    /// may have written a later one before it was read.
+    pub(crate) fn is_what_the_put_wrote(&self) -> bool {
+        self.put_etag.is_some() && self.put_etag == self.etag
+    }
+}
+
 /// GETs a resource; `None` means the server no longer has it.
 pub(crate) fn get(
     client: &Client,

@@ -98,12 +98,14 @@ pub enum Intent {
     /// it still holds what the edit wrote (ADR 0026).
     Restore { uid: String, patch: Patch },
     /// Undo of a Split, or its Redo (`split`): one change with two writes.
-    /// `patch` gives the target Series its earlier Occurrences back, and the
+    /// While the target Series still reads as `expected`, `patch` gives it its
+    /// earlier Occurrences back, and the
     /// new Series, `tail` at `href`, is deleted - or the reverse. What adds
     /// Occurrences goes first: interrupted, some briefly appear twice rather
     /// than go missing.
     Rejoin {
         uid: String,
+        expected: String,
         patch: Patch,
         href: String,
         tail: String,
@@ -213,6 +215,7 @@ impl Intent {
             },
             "rejoin" | "resplit" => Self::Rejoin {
                 uid: text("uid")?,
+                expected: text("expected")?,
                 patch: serde_json::from_value(intent.get("patch")?.clone()).ok()?,
                 href: text("href")?,
                 tail: text("tail")?,
@@ -329,13 +332,15 @@ impl Intent {
             }
             Self::Rejoin {
                 uid,
+                expected,
                 patch,
                 href,
                 tail,
                 split,
             } => (
                 if *split { "resplit" } else { "rejoin" },
-                json!({"v": 1, "uid": uid, "patch": patch, "href": href, "tail": tail}),
+                json!({"v": 1, "uid": uid, "expected": expected, "patch": patch, "href": href,
+                    "tail": tail}),
             ),
             Self::Exclude { recurrence_id } => {
                 ("exclude", json!({"v": 1, "recurrence_id": recurrence_id}))

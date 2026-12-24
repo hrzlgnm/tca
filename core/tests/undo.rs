@@ -39,6 +39,8 @@ enum Fault {
     LostAfter,
     /// Never done, and no answer.
     LostBefore,
+    /// The server refuses it.
+    Refused,
 }
 
 #[derive(Default)]
@@ -51,12 +53,16 @@ struct Shelf {
     hold_writes: Mutex<bool>,
     /// Another client's edit, from and to, right behind the next PUT.
     behind_put: Mutex<Option<(String, String)>>,
+    /// How many PUTs pass before that one.
+    behind_nth: Mutex<u32>,
     /// Whether a GET names no ETag.
     no_etags: Mutex<bool>,
     /// Whether a PUT finds its UID taken, by nothing a search shows.
     uid_taken: Mutex<bool>,
     /// Whether every PUT is answered with 412.
     always_stale: Mutex<bool>,
+    /// Adds a line to what it stores: servers do that.
+    rewrites: Mutex<bool>,
     version: AtomicU32,
 }
 
@@ -111,6 +117,9 @@ fn world() -> World {
         } else {
             None
         };
+        if fault == Some(Fault::Refused) {
+            return Some(Reply::new(400, ""));
+        }
         if fault.is_some() {
             *lock(&on.down) = true;
         }
@@ -140,9 +149,16 @@ fn world() -> World {
                 {
                     Reply::new(409, "")
                 } else {
-                    let etag = on.put(&path, request.body());
-                    if let Some((from, to)) = lock(&on.behind_put).take() {
-                        on.put(&path, &request.body().replace(&from, &to));
+                    let mut body = request.body().to_owned();
+                    if *lock(&on.rewrites) && !body.contains("X-SERVER:") {
+                        body = body.replace("SUMMARY:", "X-SERVER:1\r\nSUMMARY:");
+                    }
+                    let etag = on.put(&path, &body);
+                    let mut passing = lock(&on.behind_nth);
+                    if *passing > 0 {
+                        *passing -= 1;
+                    } else if let Some((from, to)) = lock(&on.behind_put).take() {
+                        on.put(&path, &body.replace(&from, &to));
                     }
                     Reply::new(201, "").header("ETag", format!("\"{etag}\""))
                 }
@@ -1639,6 +1655,8 @@ fn a_split_is_not_undone_once_either_series_changed() {
     for (path_of, from, to) in [
         ("SUMMARY:Later", "SUMMARY:Later", "SUMMARY:Theirs"),
         ("UID:s@tca", "RRULE:", "RRULE:INTERVAL=1;"),
+        // Not a field the Split touched.
+        ("UID:s@tca", "SUMMARY:Standup", "SUMMARY:Theirs"),
     ] {
         for known_here in [true, false] {
             let world = split_world();
@@ -1805,4 +1823,120 @@ fn moving_a_series_back_never_strands_an_override_made_since() {
     );
     world.sync();
     assert_eq!(world.refused(), Refusal::Changed);
+}
+
+/// Undoes or redoes the Split while its write is on the way, with the
+/// second write refused: half of it stands on the server.
+fn turned_behind_a_half_landed_push(world: &World, direction: Direction) {
+    *lock(&world.shelf.hold_writes) = true;
+    std::thread::scope(|scope| {
+        let push = scope.spawn(|| world.push());
+        world.server.arrival();
+        // The held write goes through, and the one after it is refused.
+        *lock(&world.shelf.fault_at) = 2;
+        *lock(&world.shelf.fault) = Some(Fault::Refused);
+        let outcome = world.turn(direction).outcome;
+        assert!(matches!(outcome, UndoOutcome::Done { .. }), "{outcome:?}");
+        *lock(&world.shelf.hold_writes) = false;
+        world.server.release();
+        push.join().unwrap();
+    });
+}
+
+#[test]
+fn an_undo_waits_behind_a_split_that_conflicts_half_done() {
+    let world = split_world();
+    turned_behind_a_half_landed_push(&world, Direction::Undo);
+    assert_eq!(world.conflicts().len(), 1);
+    let waiting = lock(&world.store).pending_changes().unwrap();
+    assert_eq!(waiting.len(), 2, "the Undo is still queued: {waiting:?}");
+    // Retrying the Split finishes it, and then the Undo takes it back.
+    contract::retry_pending_change(&lock(&world.store), waiting[0].id.raw()).unwrap();
+    world.push();
+    world.push();
+    world.settled();
+    assert_eq!(world.contents(), [content(SERIES)]);
+}
+
+#[test]
+fn a_redo_waits_behind_a_rejoin_that_conflicts_half_done() {
+    let world = split_world();
+    let after = world.days();
+    world.push();
+    world.undo();
+    turned_behind_a_half_landed_push(&world, Direction::Redo);
+    let waiting = lock(&world.store).pending_changes().unwrap();
+    assert_eq!(waiting.len(), 2, "both are still queued: {waiting:?}");
+    contract::retry_pending_change(&lock(&world.store), waiting[0].id.raw()).unwrap();
+    world.push();
+    world.push();
+    world.settled();
+    world.sync();
+    assert_eq!(world.days(), after);
+    assert_eq!(world.on_server().len(), 2);
+}
+
+#[test]
+fn a_rejoin_leaves_a_series_that_is_by_now_somebody_elses() {
+    let world = split_world();
+    world.push();
+    world.settled();
+    world.undo();
+    let theirs = "ORGANIZER:mailto:ann@example.org\r\n\
+        ATTENDEE:mailto:me@example.com\r\nX-KEEP:yes";
+    let path = "/cal/s.ics";
+    let raw = lock(&world.shelf.events)[path].1.clone();
+    world.shelf.put(path, &raw.replace("X-KEEP:yes", theirs));
+    world.push();
+    assert_eq!(world.conflicts(), ["read-only"]);
+    assert_eq!(world.on_server().len(), 2);
+}
+
+#[test]
+fn a_split_is_undone_and_redone_on_a_server_that_rewrites_events() {
+    let world = split_world();
+    *lock(&world.shelf.rewrites) = true;
+    for _ in 0..2 {
+        world.push();
+        world.sync();
+        world.undo();
+        world.push();
+        world.sync();
+        assert_eq!(world.days(), SERIES_DAYS);
+        world.redo();
+    }
+    world.push();
+    world.settled();
+    assert_eq!(world.on_server().len(), 2);
+}
+
+#[test]
+fn an_edit_right_behind_a_split_is_not_undone_with_it() {
+    for (first, from, to) in [
+        (true, "SUMMARY:Standup", "SUMMARY:Theirs"),
+        (false, "SUMMARY:Later", "SUMMARY:Theirs"),
+    ] {
+        let world = split_world();
+        *lock(&world.shelf.behind_put) = Some((from.into(), to.into()));
+        *lock(&world.shelf.behind_nth) = u32::from(!first);
+        world.push();
+        world.settled();
+        assert_eq!(world.refused(), Refusal::Changed, "{from}");
+        world.push();
+        assert!(world.on_server().iter().any(|raw| raw.contains(to)));
+    }
+}
+
+#[test]
+fn a_split_is_not_undone_without_an_etag_to_guard_the_delete() {
+    let world = split_world();
+    world.push();
+    world.undo();
+    *lock(&world.shelf.no_etags) = true;
+    world.push();
+    assert_eq!(world.on_server().len(), 2);
+    *lock(&world.shelf.no_etags) = false;
+    world.push();
+    world.settled();
+    assert_eq!(world.on_server().len(), 1);
 }
