@@ -1,0 +1,30 @@
+# Copyright 2026 hrzlgnm
+# SPDX-License-Identifier: MIT
+
+name: "Start Radicale rig"
+description: "Run the CalDAV server the replay tests talk to on 127.0.0.1:5232, for jobs that run in a container and so have no Docker."
+runs:
+  using: "composite"
+  steps:
+    # Run natively from this checkout's config/seed (same image inputs as
+    # core/tests/radicale/Dockerfile, minus Docker).
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.15"
+    - name: Start Radicale
+      shell: bash
+      run: |
+        # setup-python's bin dir is not on PATH for run steps in a container job,
+        # so invoke its python/radicale by absolute path.
+        ls "$pythonLocation/bin"
+        "$pythonLocation/bin/python" -m pip install --no-cache-dir radicale==3.9.2
+        mkdir -p /etc/radicale /var/lib/radicale/collections
+        cp core/tests/radicale/config core/tests/radicale/users /etc/radicale/
+        cp -r core/tests/radicale/seed/. /var/lib/radicale/collections/
+        "$pythonLocation/bin/radicale" --config /etc/radicale/config >radicale.log 2>&1 &
+        for _ in $(seq 1 30); do
+          curl -fs http://127.0.0.1:5232/.web/ >/dev/null && exit 0
+          sleep 1
+        done
+        cat radicale.log
+        exit 1
