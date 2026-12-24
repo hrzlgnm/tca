@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.3.0](https://github.com/hrzlgnm/tca/compare/v0.2.1...v0.3.0) (2026-12-24)
+
+
+### Features
+
+* **settings:** move Known words, Reminders and Categories into a Preferences tab ([#663](https://github.com/hrzlgnm/tca/issues/663)) ([f25fa76](https://github.com/hrzlgnm/tca/commit/f25fa76d4348d54725a581fbff484f31b0e2c82b))
+* **ui:** widen the Account setup surfaces and put Add calendar first ([#658](https://github.com/hrzlgnm/tca/issues/658)) ([268d4d1](https://github.com/hrzlgnm/tca/commit/268d4d1cb4962c14fd5582322ff0aa99b3d68dc5))
+* **update:** auto-update .deb installs with the Tauri updater ([#657](https://github.com/hrzlgnm/tca/issues/657)) ([012471c](https://github.com/hrzlgnm/tca/commit/012471c09a7e645be2f3f53e66640cae8c9e6b8d))
+
+
+### Bug Fixes
+
+* **accounts:** keep the Accounts popover usable in a half-screen window ([#660](https://github.com/hrzlgnm/tca/issues/660)) ([cb5b839](https://github.com/hrzlgnm/tca/commit/cb5b839d5b5e586986c3a58eca43fbdc750fc54b))
+* **attendees:** keep learned contacts unique per address and name ([#665](https://github.com/hrzlgnm/tca/issues/665)) ([168fd5b](https://github.com/hrzlgnm/tca/commit/168fd5b904816308f2dc265a3ab68515c5bb1747))
+* **ui:** size ListPicker menus to their widest choice ([#662](https://github.com/hrzlgnm/tca/issues/662)) ([432b8eb](https://github.com/hrzlgnm/tca/commit/432b8eb2965cb9b852ac158389280b9766890d32))
+
+
+### Dependencies
+
+* update dependency vite to v8.4.5 ([#652](https://github.com/hrzlgnm/tca/issues/652)) ([9defb76](https://github.com/hrzlgnm/tca/commit/9defb76ffffc617c0d8104144b3d490677e5f6eb))
+* update ghcr.io/hrzlgnm/mdns-browser-ubuntu-builder:v1 docker digest to c184d05 ([#650](https://github.com/hrzlgnm/tca/issues/650)) ([9f991e0](https://github.com/hrzlgnm/tca/commit/9f991e04f662258f7599217a767ed1fe305ca663))
+
+
+### Documentation
+
+* add status badges to the README ([#644](https://github.com/hrzlgnm/tca/issues/644)) ([13f8a7f](https://github.com/hrzlgnm/tca/commit/13f8a7fbd9a50fb451dd38bdf37fc062dab11b7d))
+
+
+### Continuous Integration
+
+* install gpg so the Rust coverage reaches Codecov ([#648](https://github.com/hrzlgnm/tca/issues/648)) ([35b7163](https://github.com/hrzlgnm/tca/commit/35b7163588d554c397c41b3ba72020ca5f346e18))
+* remove the gpg installation from the Rust coverage job ([#651](https://github.com/hrzlgnm/tca/issues/651)) ([84f4302](https://github.com/hrzlgnm/tca/commit/84f43023717e9ff4b5416ea11cbad80b696188e2))
+* report test coverage to Codecov ([#647](https://github.com/hrzlgnm/tca/issues/647)) ([d8c5346](https://github.com/hrzlgnm/tca/commit/d8c5346b2a11bb76ee331489c16ae3884d3711dd))
+* run the Rust tests with cargo-nextest ([#666](https://github.com/hrzlgnm/tca/issues/666)) ([0cc28a4](https://github.com/hrzlgnm/tca/commit/0cc28a456fb90d53672c0aa3beb46177bdf92730))
+
 ## [0.2.1](https://github.com/hrzlgnm/tca/compare/v0.2.0...v0.2.1) (2026-12-24)
 
 
