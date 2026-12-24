@@ -101,13 +101,13 @@ fails in CI).
 
 ## Building and development
 
-Needs Rust, pnpm, Docker and the WebKitGTK 4.1 dev libraries.
+Needs Rust, [cargo-nextest](https://nexte.st/), pnpm, Docker and the WebKitGTK 4.1 dev libraries.
 
 Development runs — `pnpm tauri dev` (including `--release`) and binaries built by hand with Cargo, debug or release profile — use the development identifier `com.github.hrzlgnm.tca.dev` instead of the release identifier, so they open a separate, empty Store under the development data directory (on Linux: `~/.local/share/com.github.hrzlgnm.tca.dev/`) and never touch the release Store. On Linux they can run side by side with the release app, and their window title reads “tca (dev)”. Deleting the development data directory resets development state; secrets are filed in the keyring under the effective app identifier, so development passwords and API keys never land where the release app reads them (credentials are entered separately in each). The webview's own cache still follows the configured identifier's directory; that is browser storage, not the Store or any secret. Only a `pnpm tauri build` bundle carries the release identifier; bundling without the updater's signing key needs `--no-sign`. Building by hand with the `custom-protocol` feature enabled (`cargo build --features tauri/custom-protocol`) deliberately re-targets the release Store — do not do that against real data.
 
 ## Testing
 
-`pnpm test` needs nothing else. `cargo test --workspace` needs the hermetic
+`pnpm test` needs nothing else. `cargo nextest run --workspace` needs the hermetic
 Radicale rig for the server-backed suites (`account_setup`, `sync`, `replay`,
 `radicale_rig`): start it with
 `docker compose up -d --wait radicale` (seeded fixtures, on
@@ -118,6 +118,19 @@ the seeds from `core/tests/radicale/seed/` and the users from
 `core/tests/radicale/users` (`tca` and `sync`). Without the rig those
 suites fail with connection errors: that is the missing rig, not a code
 regression. CI runs Radicale natively instead, on port 5232.
+
+CI runs the same command with `--profile ci` (`.config/nextest.toml`), which
+keeps going after a failure and kills hung tests. Nextest runs each test in
+its own process; narrow a run with `-p <package>`, `--test <binary>` or
+`-E 'test(<name>)'`. It exits 100 when a test fails, 101 when the build fails
+and 4 when no test matched, where `cargo test` exits 101 for any failure.
+Never add retries for a flaky test: fix it, or, if the rig-backed suites
+flake when run concurrently, bound them with a `[test-groups]` entry.
+
+Nextest does not run doctests or the `reminder_projection` benchmark: use
+`cargo test --workspace --doc` and
+`cargo bench -p tca-core --bench reminder_projection`. Never pass
+`--all-targets` or `--benches` to nextest: it would run the benchmark as a test.
 
 ## Spelling
 

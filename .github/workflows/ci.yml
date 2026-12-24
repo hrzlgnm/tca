@@ -127,6 +127,10 @@ jobs:
           shared-key: stable-ubuntu-26.04-${{ matrix.check }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: matrix.check == 'test'
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-nextest@0.9.154
+      - if: matrix.check == 'test'
         uses: ./.github/actions/radicale-rig
       # tauri::generate_context! embeds the frontend, so dist/ must exist for the app crate to compile.
       - run: mkdir -p dist
@@ -135,14 +139,17 @@ jobs:
       - if: matrix.check == 'lint'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - if: matrix.check == 'test'
-        run: cargo test --workspace --locked
+        run: cargo nextest run --workspace --locked --profile ci
+      # nextest doesn't run doctests; there are none yet, this guards future ones.
+      - if: matrix.check == 'test'
+        run: cargo test --workspace --doc --locked
       # The TS contract is generated from Rust (ADR 0023) and committed, so a
       # Rust DTO or command change without a regenerated file fails here.
       - name: Bindings are not stale
         if: matrix.check == 'test'
         run: |
           cp src/bindings.ts /tmp/bindings.ts
-          cargo test -p tca --bin tca export_typescript -- --ignored
+          cargo nextest run -p tca --bin tca --locked --run-ignored only -E 'test(=bindings::tests::export_typescript)'
           diff -u /tmp/bindings.ts src/bindings.ts
       - name: sccache stats
         if: always()

@@ -1,7 +1,7 @@
 # Copyright 2026 hrzlgnm
 # SPDX-License-Identifier: MIT
 
-# Test rig for `cargo test -p tca-core`: docker compose up -d --wait radicale
+# Test rig for `cargo nextest run -p tca-core`: docker compose up -d --wait radicale
 services:
   radicale:
     build: core/tests/radicale
