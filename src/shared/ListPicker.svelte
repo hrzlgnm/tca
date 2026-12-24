@@ -64,11 +64,26 @@
   // cannot clip it; it flips above the field when there is no room below.
   let place = $state({
     left: 0,
-    width: 0,
+    minWidth: 0,
+    maxWidth: 0,
     top: 0,
     bottom: 0,
     maxHeight: 240,
     below: true,
+  })
+
+  // The list is as wide as its widest choice, at least its field and at
+  // most the window; CSS sizes it, and it shifts left where that width
+  // would leave the window.
+  const SIDE_MARGIN = 8
+  let menu = $state<HTMLUListElement>()
+  let menuWidth = $state(0)
+  const left = $derived(
+    Math.max(SIDE_MARGIN, Math.min(place.left, place.maxWidth + SIDE_MARGIN - menuWidth)),
+  )
+  $effect(() => {
+    void [choices, place]
+    if (menu) menuWidth = menu.offsetWidth
   })
 
   function measure() {
@@ -76,14 +91,16 @@
     const box = trigger.getBoundingClientRect()
     const gap = 4
     const margin = 12
+    const maxWidth = innerWidth - 2 * SIDE_MARGIN
     const roomBelow = innerHeight - box.bottom - gap - margin
     const roomAbove = box.top - gap - margin
     const below = !(roomBelow < 160 && roomAbove > roomBelow)
     // Never taller than the room it has, so no row is cut off by the window.
     const maxHeight = Math.max(0, Math.min(240, below ? roomBelow : roomAbove))
     place = {
-      left: Math.max(8, Math.min(box.left, innerWidth - box.width - 8)),
-      width: box.width,
+      left: box.left,
+      minWidth: Math.min(box.width, maxWidth),
+      maxWidth,
       top: box.bottom + gap,
       bottom: innerHeight - box.top + gap,
       maxHeight,
@@ -305,7 +322,8 @@
       class="menu"
       role="listbox"
       aria-label={label}
-      style="left:{place.left}px; width:{place.width}px; max-height:{place.maxHeight}px; {place.below
+      bind:this={menu}
+      style="left:{left}px; min-width:{place.minWidth}px; max-width:{place.maxWidth}px; max-height:{place.maxHeight}px; {place.below
         ? `top:${place.top}px`
         : `bottom:${place.bottom}px`}"
       transition:fly={{ y: place.below ? -4 : 4, duration: motion(120), easing: cubicOut }}
@@ -384,6 +402,7 @@
   }
   .menu {
     position: fixed;
+    width: max-content;
     box-sizing: border-box;
     z-index: 95;
     margin: 0;

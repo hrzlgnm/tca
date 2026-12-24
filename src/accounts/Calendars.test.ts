@@ -5,6 +5,7 @@ import { mdiEye } from '@mdi/js'
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { expect, test, vi } from 'vitest'
 import Accounts from '../Accounts.svelte'
+import { layOutListboxes } from '../testing/listbox-layout'
 import { calendarRow, oneAccount, useFakeCore, type Args } from './testing'
 
 const { serve, core } = useFakeCore()
@@ -680,6 +681,55 @@ test('Calendar Reminder controls show on Read-only Calendars and Subscriptions, 
 
   expect(screen.queryByLabelText('Reminder for timed Events in Writable')).toBeNull()
   expect(screen.getByLabelText('Default Reminder for Writable')).toBeTruthy()
+})
+
+test('both Calendar Reminder lists are as wide as their choices, on a Read-only Calendar and a Subscription', async () => {
+  layOutListboxes(() => 180)
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [
+      calendarRow({ readOnly: true }),
+      calendarRow({
+        id: 2,
+        name: 'Holidays',
+        accountId: null,
+        readOnly: true,
+        subscription: {
+          url: 'https://example.org/holidays.ics',
+          kind: 'feed',
+          lastRefresh: null,
+          lastError: null,
+        },
+      }),
+    ],
+  })
+  render(Accounts)
+  await screen.findByLabelText('Reminder for timed Events in Work')
+
+  for (const calendar of ['Work', 'Holidays']) {
+    for (const kind of ['timed', 'All-day']) {
+      const name = `Reminder for ${kind} Events in ${calendar}`
+      const picker = screen.getByRole('combobox', { name })
+      vi.spyOn(picker, 'getBoundingClientRect').mockReturnValue(new DOMRect(200, 100, 90, 30))
+      await fireEvent.click(picker)
+      const list = screen.getByRole('listbox', { name })
+      expect(list.offsetWidth).toBe(180)
+      if (kind === 'All-day') {
+        const labels = within(list)
+          .getAllByRole('option')
+          .map((option) => option.textContent?.trim())
+        expect(labels).toEqual(
+          expect.arrayContaining([
+            'On the day, 09:00',
+            '1 day before, 09:00',
+            '1 week before, 09:00',
+          ]),
+        )
+      }
+      await fireEvent.keyDown(picker, { key: 'Escape' })
+    }
+    expect(screen.getByLabelText(`Silence the source's Reminders for ${calendar}`)).toBeTruthy()
+  }
 })
 
 test('Calendar Reminder choices and Off are sent', async () => {
