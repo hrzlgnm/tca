@@ -197,6 +197,7 @@ const defaults = (): FakeOverrides => ({
   get_category_colors: [],
   list_known_categories: [],
   list_attendee_suggestions: [],
+  list_learned_contacts: [],
   sync_outcomes: [],
   take_opened_ics: [],
   acknowledge_sync_outcome: null,

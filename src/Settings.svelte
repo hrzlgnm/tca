@@ -1,16 +1,17 @@
 <!-- Copyright 2026 hrzlgnm -->
 <!-- SPDX-License-Identifier: MIT -->
 
-<!-- Settings: Preferences of this installation, and Accounts with the Time
-     tracker, as two tabs. Only the open tab exists, so opening one always
-     reads it afresh. -->
+<!-- Settings: Preferences of this installation, Accounts with the Time
+     tracker, and Learned contacts, as three tabs. Only the open tab exists,
+     so opening one always reads it afresh. -->
 <script lang="ts" module>
-  export type SettingsTab = 'preferences' | 'accounts'
+  export type SettingsTab = 'preferences' | 'accounts' | 'contacts'
 </script>
 
 <script lang="ts">
   import { untrack } from 'svelte'
   import Accounts, { type AccountsFocus } from './Accounts.svelte'
+  import LearnedContacts from './preferences/LearnedContacts.svelte'
   import Preferences from './preferences/Preferences.svelte'
   import TimeTracker from './time-tracking/TimeTracker.svelte'
 
@@ -25,6 +26,7 @@
   const TABS: { id: SettingsTab; label: string }[] = [
     { id: 'preferences', label: 'Preferences' },
     { id: 'accounts', label: 'Accounts' },
+    { id: 'contacts', label: 'Learned contacts' },
   ]
 
   let open = $state(untrack(() => tab))
@@ -34,8 +36,9 @@
   let preferencesWorking = $state(false)
   let accountsWorking = $state(false)
   let trackerWorking = $state(false)
+  let contactsWorking = $state(false)
   $effect(() => {
-    working = preferencesWorking || accountsWorking || trackerWorking
+    working = preferencesWorking || accountsWorking || trackerWorking || contactsWorking
   })
 
   function select(id: SettingsTab) {
@@ -85,6 +88,8 @@
 <div id="settings-panel" role="tabpanel" aria-labelledby="settings-tab-{open}">
   {#if open === 'preferences'}
     <Preferences bind:working={preferencesWorking} />
+  {:else if open === 'contacts'}
+    <LearnedContacts bind:working={contactsWorking} />
   {:else}
     <Accounts bind:working={accountsWorking} compact={true} focus={landing} />
     <TimeTracker bind:working={trackerWorking} compact={true} />

@@ -13,8 +13,9 @@ use tca_core::{
     attendees::AttendeeInput,
     contract::{
         self, ApiError, CalendarChanged, CalendarRangeQuery, CalendarRangeView, CalendarView,
-        CategoryColorView, ErrorKind, EventFields, FreeBusyView, MutationResult, NewEvent,
-        OccurrenceDetail, OccurrenceId, PendingChangeView, PersonSuggestion, Scope, SyncStatus,
+        CategoryColorView, ErrorKind, EventFields, FreeBusyView, LearnedContactView,
+        MutationResult, NewEvent, OccurrenceDetail, OccurrenceId, PendingChangeView,
+        PersonSuggestion, Scope, SyncStatus,
     },
     free_busy,
     invitation_changes::{self, InvitationChange},
@@ -109,6 +110,39 @@ pub async fn list_attendee_suggestions(
 ) -> Result<Vec<PersonSuggestion>, ApiError> {
     with_store(&accounts, move |store| {
         contract::list_attendee_suggestions(store, calendar_id, &now)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_learned_contacts(
+    accounts: Shared<'_>,
+) -> Result<Vec<LearnedContactView>, ApiError> {
+    with_store(&accounts, |store| contract::list_learned_contacts(store)).await
+}
+
+#[tauri::command]
+pub async fn edit_learned_contact(
+    accounts: Shared<'_>,
+    calendar_id: i64,
+    email: String,
+    new_email: String,
+    name: Option<String>,
+) -> Result<LearnedContactView, ApiError> {
+    with_store(&accounts, move |store| {
+        contract::edit_learned_contact(store, calendar_id, &email, &new_email, name.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_learned_contact(
+    accounts: Shared<'_>,
+    calendar_id: i64,
+    email: String,
+) -> Result<(), ApiError> {
+    with_store(&accounts, move |store| {
+        contract::delete_learned_contact(store, calendar_id, &email)
     })
     .await
 }
