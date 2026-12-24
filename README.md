@@ -1,3 +1,13 @@
+[![Scc Count Badge](https://sloc.xyz/github/hrzlgnm/tca)](https://github.com/hrzlgnm/tca)
+![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/hrzlgnm/tca/total)
+[![GitHub Downloads (all assets, latest release)](https://img.shields.io/github/downloads/hrzlgnm/tca/latest/total)](https://github.com/hrzlgnm/tca/releases/latest)
+[![GitHub Release](https://img.shields.io/github/v/release/hrzlgnm/tca)](https://github.com/hrzlgnm/tca/releases/latest)
+[![GitHub Release Date](https://img.shields.io/github/release-date/hrzlgnm/tca)](https://github.com/hrzlgnm/tca/releases/latest)
+[![AUR Version of tca-calendar](https://img.shields.io/aur/version/tca-calendar?label=tca-calendar)](https://aur.archlinux.org/packages/tca-calendar)
+[![AUR Version of tca-calendar-bin](https://img.shields.io/aur/version/tca-calendar-bin?label=tca-calendar-bin)](https://aur.archlinux.org/packages/tca-calendar-bin)
+[![License: MIT](https://img.shields.io/github/license/hrzlgnm/tca)](https://github.com/hrzlgnm/tca/blob/main/LICENSE)
+[![Build Status](https://img.shields.io/github/actions/workflow/status/hrzlgnm/tca/ci.yml?branch=main)](https://github.com/hrzlgnm/tca/actions/workflows/ci.yml?query=branch%3Amain)
+
 # <img src="src-tauri/icons/icon.svg" alt="calendar-and-clock icon" width="64"> tca
 
 A beautiful, local-first desktop calendar for CalDAV, built with Tauri 2 and Svelte 5.
