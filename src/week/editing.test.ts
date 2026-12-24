@@ -2527,9 +2527,10 @@ test.each([
   await screen.findByRole('article', { name: /Standup/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'Enter' })
-  await fireEvent.click(await screen.findByRole('button', { name: 'Copy' }))
+  const meeting = within(await screen.findByRole('group', { name: 'Meeting' }))
+  await fireEvent.click(meeting.getByRole('button', { name: 'Copy' }))
   await screen.findByText('Copied the meeting link')
-  await fireEvent.click(screen.getByRole('button', { name: 'Join' }))
+  await fireEvent.click(meeting.getByRole('button', { name: 'Join' }))
   await screen.findByText('Could not open the meeting. Something went wrong inside tca (ref 4f2a).')
   const args = { id: online.id, displayZone: 'UTC' }
   expect(sent).toEqual([

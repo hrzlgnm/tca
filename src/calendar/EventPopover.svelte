@@ -1495,7 +1495,7 @@
               : '; Delete removes it. The server may tell the others.'}
       </p>
       {#if detail?.meetingUrl}
-        <div class="actions">
+        <div class="actions" role="group" aria-label="Meeting">
           <button type="button" onclick={() => onmeeting?.('join')}> Join </button>
           <button type="button" onclick={() => onmeeting?.('copy')}> Copy </button>
         </div>
@@ -2002,7 +2002,7 @@
         />
       </div>
       {#if detail?.meetingUrl}
-        <div class="actions">
+        <div class="actions" role="group" aria-label="Meeting">
           <button type="button" onclick={() => onmeeting?.('join')}> Join </button>
           <button type="button" onclick={() => onmeeting?.('copy')}> Copy </button>
         </div>
