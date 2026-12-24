@@ -205,9 +205,14 @@ test('with no Account and no Time tracker, setup is the first screen and offers 
   render(App)
   expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
   const address = screen.getByRole('textbox', { name: 'Add calendar via email or server' })
-  for (const name of ['Subscriptions', 'Categories', 'Known words', 'Reminders']) {
-    const heading = screen.getByRole('heading', { name })
-    expect(address.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  const subscriptions = screen.getByRole('heading', { name: 'Subscriptions' })
+  expect(
+    address.compareDocumentPosition(subscriptions) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy()
+  // Setup stays on connecting something: no tabs, no preferences.
+  expect(screen.queryByRole('tab')).toBeNull()
+  for (const name of ['Preferences', 'Categories', 'Known words', 'Reminders']) {
+    expect(screen.queryByRole('heading', { name })).toBeNull()
   }
   expect(screen.getByRole('heading', { name: 'Time tracker' })).toBeTruthy()
   expect(screen.getByText('Clockodo alone is enough: the calendar is optional.')).toBeTruthy()
@@ -230,7 +235,7 @@ test('a Subscription alone opens the week view on a fresh install', async () => 
   expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull()
 })
 
-test('with a Time tracker and no Account, Accounts still opens from the week view', async () => {
+test('with a Time tracker and no Account, the Accounts tab still opens from the week view', async () => {
   serve([], { get_clockodo_status: () => tracker })
   render(App)
   await screen.findByRole('button', { name: /Commands/ })
@@ -238,7 +243,7 @@ test('with a Time tracker and no Account, Accounts still opens from the week vie
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'accounts' } })
   await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
-  const dialog = await screen.findByRole('dialog', { name: 'Accounts' })
+  const dialog = await screen.findByRole('dialog', { name: 'Settings' })
   expect(within(dialog).getByRole('heading', { name: 'Time tracker' })).toBeTruthy()
   expect(within(dialog).getByLabelText(/Add calendar via email or server/i)).toBeTruthy()
 })
@@ -259,7 +264,8 @@ test('removing the last Account leaves the week view open, not setup', async () 
   await screen.findByRole('button', { name: /Commands/ })
 
   await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
-  const dialog = await screen.findByRole('dialog', { name: 'Accounts' })
+  const dialog = await screen.findByRole('dialog', { name: 'Settings' })
+  await fireEvent.click(within(dialog).getByRole('tab', { name: 'Accounts' }))
   await within(dialog).findByText(account.emailAddress)
   await fireEvent.click(
     within(dialog).getByRole('button', { name: `Remove ${account.emailAddress}` }),
@@ -267,8 +273,8 @@ test('removing the last Account leaves the week view open, not setup', async () 
   await vi.waitFor(() => expect(within(dialog).queryByText(account.emailAddress)).toBeNull())
   await fireEvent.click(within(dialog).getByRole('button', { name: 'Back to the calendar' }))
 
-  // The startup decision runs at startup only: closing Accounts is not a reset.
-  expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
+  // The startup decision runs at startup only: closing Settings is not a reset.
+  expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
   expect(screen.getByRole('button', { name: /Commands/ })).toBeTruthy()
   // The week re-read the Calendar list it lost: it says so instead of
   // drawing the removed Account's Calendars.
@@ -372,7 +378,7 @@ test('Accounts shows loading until the list arrives each time it opens', async (
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
     await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'accounts' } })
     await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
-    const dialog = await screen.findByRole('dialog', { name: 'Accounts' })
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' })
     await vi.waitFor(() => expect(replies).toHaveLength(i + 1))
     expect(within(dialog).getByRole('status').textContent).toBe('Loading accounts…')
     expect(within(dialog).queryByText(account.emailAddress)).toBeNull()
@@ -388,38 +394,95 @@ test('Accounts shows loading until the list arrives each time it opens', async (
   }
 })
 
-test('with Accounts, the week view shows; Accounts open from the palette', async () => {
+/** Runs the first palette command matching `query`. */
+async function runCommand(query: string) {
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: query } })
+  await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+}
+
+const selectedTab = () => screen.getByRole('tab', { selected: true }).textContent?.trim()
+
+test.each([
+  { query: 'settings', tab: 'Preferences', badge: 'Ctrl ,' },
+  { query: 'accounts', tab: 'Accounts', badge: undefined },
+])('the palette finds “$query” and opens Settings on $tab', async ({ query, tab, badge }) => {
   serve([account])
   render(App)
   await screen.findByRole('button', { name: /Commands/ })
-
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
-  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'accounts' } })
-  // The row prints the chord the App handles...
-  expect(screen.getByRole('option', { name: /Accounts/ }).querySelector('kbd')?.textContent).toBe(
-    'Ctrl ,',
-  )
-  // ...and, with the palette closed, that chord opens Accounts.
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: query } })
+  const option = screen.getByRole('option', { name: new RegExp(`^${query}…`, 'i') })
+  expect(option.querySelector('kbd')?.textContent).toBe(badge)
   await fireEvent.keyDown(window, { key: 'Escape' })
+
+  await runCommand(query)
+  await screen.findByRole('dialog', { name: 'Settings' })
+  expect(selectedTab()).toBe(tab)
+})
+
+test('Add an Account on an empty week opens Settings on Accounts', async () => {
+  serve([], { get_clockodo_status: () => tracker })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Add an Account' }))
+  await screen.findByRole('dialog', { name: 'Settings' })
+  expect(selectedTab()).toBe('Accounts')
+})
+
+test('with a Subscription and no Account, Preferences is reachable', async () => {
+  serve([], { list_calendars: () => [aCalendar({ id: 7, accountId: null, name: 'Holidays' })] })
+  render(App)
+  await screen.findByRole('button', { name: /Commands/ })
   await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
-  expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
-  const configDialog = screen.getByRole('dialog', { name: 'Accounts' })
-  expect((configDialog as HTMLElement).style.width).toBe('960px')
-  expect(configDialog.querySelector('[aria-labelledby=\"tracker-title\"]')).toBeTruthy()
+  await screen.findByRole('dialog', { name: 'Settings' })
+  expect(screen.getByRole('heading', { name: 'Known words' })).toBeTruthy()
+})
+
+test('Settings stay open while a Category colour is being saved', async () => {
+  let answer: (value: unknown) => void = () => {}
+  serve([account], {
+    list_known_categories: () => ['Work'],
+    set_category_color: () => new Promise((resolve) => (answer = resolve)),
+  })
+  render(App)
+  await screen.findByRole('button', { name: /Commands/ })
+  await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Use colour Pink for Work' }))
+  const back = screen.getByRole('button', { name: 'Back to the calendar' }) as HTMLButtonElement
+  await vi.waitFor(() => expect(back.disabled).toBe(true))
+  const dialog = screen.getByRole('dialog', { name: 'Settings' })
+  await fireEvent.keyDown(dialog, { key: 'Escape' })
+  expect(back.disabled).toBe(true)
+
+  answer(null)
+  await vi.waitFor(() => expect(back.disabled).toBe(false))
+  await fireEvent.keyDown(dialog, { key: 'Escape' })
+  await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull())
+})
+
+test('Settings opens over the week view, keeps the keyboard, and hands it back', async () => {
+  serve([account])
+  render(App)
+  await screen.findByRole('button', { name: /Commands/ })
+  await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
+  const configDialog = await screen.findByRole('dialog', { name: 'Settings' })
+  expect(selectedTab()).toBe('Preferences')
+  expect(configDialog.style.width).toBe('960px')
   // Focus moves in, and the calendar behind can't be reached.
-  expect(screen.getByRole('dialog', { name: 'Accounts' }).contains(document.activeElement)).toBe(
+  expect(screen.getByRole('dialog', { name: 'Settings' }).contains(document.activeElement)).toBe(
     true,
   )
-  expect(screen.getByRole('textbox', { name: 'Add calendar via email or server' })).toBeTruthy()
   expect(isInert(screen.getByRole('button', { name: /Commands/, hidden: true }))).toBe(true)
 
-  // The week view's shortcuts wait while Accounts are open.
+  // The week view's shortcuts wait while Settings is open.
   await fireEvent.keyDown(window, { key: 'm' })
   expect(screen.queryByRole('dialog', { name: 'Pick a week' })).toBeNull()
 
   // Tab wraps around inside the dialog, both ways.
-  const dialog = screen.getByRole('dialog', { name: 'Accounts' })
-  const stops = [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input')]
+  const dialog = screen.getByRole('dialog', { name: 'Settings' })
+  const stops = [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input')].filter(
+    (stop) => stop.tabIndex >= 0,
+  )
   stops.at(-1)!.focus()
   await fireEvent.keyDown(stops.at(-1)!, { key: 'Tab' })
   expect(document.activeElement).toBe(stops[0])
@@ -428,18 +491,16 @@ test('with Accounts, the week view shows; Accounts open from the palette', async
 
   // Outside pointers and Escape cannot bypass modal dismissal semantics.
   await fireEvent.pointerDown(document.body)
-  expect(screen.getByRole('dialog', { name: 'Accounts' })).toBeTruthy()
+  expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy()
   await fireEvent.keyDown(dialog, { key: 'Escape' })
 
-  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
-  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'accounts' } })
-  await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
-  const paletteDialog = await screen.findByRole('dialog', { name: 'Accounts' })
+  await runCommand('accounts')
+  const paletteDialog = await screen.findByRole('dialog', { name: 'Settings' })
   expect((paletteDialog as HTMLElement).style.width).toBe('960px')
   await fireEvent.click(screen.getByRole('button', { name: 'Back to the calendar' }))
 
   // Closing hands focus back to the calendar, not to the gone palette.
-  expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull()
+  expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
   await vi.waitFor(() =>
     expect(document.activeElement).toBe(screen.getByRole('button', { name: /Commands/ })),
   )
@@ -448,32 +509,32 @@ test('with Accounts, the week view shows; Accounts open from the palette', async
 test.each([
   { name: 'Control', chord: { ctrlKey: true } },
   { name: 'Command', chord: { metaKey: true } },
-])('$name+, opens Accounts over the calendar, and again does not close it', async ({ chord }) => {
+])('$name+, opens Settings over the calendar, and again does not close it', async ({ chord }) => {
   serve([account])
   render(App)
   await screen.findByRole('button', { name: /Commands/ })
 
   // A plain comma is no chord...
   await fireEvent.keyDown(window, { key: ',' })
-  expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
+  expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
   // ...Alt alone is no chord...
   await fireEvent.keyDown(window, { key: ',', altKey: true })
-  expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
+  expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
   // ...and neither is the chord with Alt on top.
   await fireEvent.keyDown(window, { key: ',', altKey: true, ...chord })
-  expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
+  expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
 
   await fireEvent.keyDown(window, { key: ',', ...chord })
-  const dialog = await screen.findByRole('dialog', { name: 'Accounts' })
+  const dialog = await screen.findByRole('dialog', { name: 'Settings' })
   expect(dialog.contains(document.activeElement)).toBe(true)
   expect(isInert(screen.getByRole('button', { name: /Commands/, hidden: true }))).toBe(true)
 
   // Not a toggle: the chord again, from inside the dialog, leaves it open.
   await fireEvent.keyDown(document.activeElement as Element, { key: ',', ...chord })
-  expect(screen.getAllByRole('dialog', { name: 'Accounts' })).toHaveLength(1)
+  expect(screen.getAllByRole('dialog', { name: 'Settings' })).toHaveLength(1)
 
   await fireEvent.keyDown(dialog, { key: 'Escape' })
-  await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull())
+  await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull())
 
   // The palette's own chord still works afterwards.
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
@@ -489,18 +550,20 @@ test('asking to subscribe lands on the URL field once, not on later openings', a
   await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
   const field = await screen.findByLabelText(/calendar url/i)
   await vi.waitFor(() => expect(document.activeElement).toBe(field))
-  await fireEvent.keyDown(screen.getByRole('dialog', { name: 'Accounts' }), { key: 'Escape' })
-  await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull())
+  await fireEvent.keyDown(screen.getByRole('dialog', { name: 'Settings' }), { key: 'Escape' })
+  await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull())
 
   await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
-  const dialog = await screen.findByRole('dialog', { name: 'Accounts' })
+  const dialog = await screen.findByRole('dialog', { name: 'Settings' })
   await new Promise((resolve) => requestAnimationFrame(() => resolve(null)))
   await new Promise((resolve) => setTimeout(resolve, 20))
   expect(dialog.contains(document.activeElement)).toBe(true)
+  await fireEvent.click(within(dialog).getByRole('tab', { name: 'Accounts' }))
+  await new Promise((resolve) => setTimeout(resolve, 40))
   expect(document.activeElement).not.toBe(screen.getByLabelText(/calendar url/i))
 })
 
-test('the settings chord does not stack Accounts on an open dialog', async () => {
+test('the settings chord does not stack Settings on an open dialog', async () => {
   serve([account])
   render(App)
   await screen.findByRole('button', { name: /Commands/ })
@@ -508,7 +571,7 @@ test('the settings chord does not stack Accounts on an open dialog', async () =>
   expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
 
   await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
-  expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
+  expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
 })
 
 test('the settings chord leaves first-run setup alone', async () => {
@@ -517,7 +580,7 @@ test('the settings chord leaves first-run setup alone', async () => {
   await screen.findByRole('button', { name: 'Open the week view' })
 
   await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
-  expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
+  expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
   expect(screen.getByRole('heading', { name: 'Accounts' })).toBeTruthy()
   expect(screen.getByLabelText(/Add calendar via email or server/i)).toBeTruthy()
 })
@@ -557,7 +620,7 @@ test('Accounts stay open while an Account is being looked up', async () => {
   // Leaving now would hide what the lookup answers.
   const back = screen.getByRole('button', { name: 'Back to the calendar' }) as HTMLButtonElement
   expect(back.disabled).toBe(true)
-  const workingDialog = screen.getByRole('dialog', { name: 'Accounts' })
+  const workingDialog = screen.getByRole('dialog', { name: 'Settings' })
   await fireEvent.pointerDown(document.body)
   expect(workingDialog).toBeTruthy()
   await fireEvent.keyDown(workingDialog, { key: 'Escape' })
@@ -605,7 +668,7 @@ test('Accounts stay open while the Time tracker is connecting', async () => {
   // Closing now would let another connect race this one.
   const back = screen.getByRole('button', { name: 'Back to the calendar' }) as HTMLButtonElement
   await vi.waitFor(() => expect(back.disabled).toBe(true))
-  await fireEvent.keyDown(screen.getByRole('dialog', { name: 'Accounts' }), { key: 'Escape' })
+  await fireEvent.keyDown(screen.getByRole('dialog', { name: 'Settings' }), { key: 'Escape' })
   expect(screen.getByRole('heading', { name: 'Time tracker' })).toBeTruthy()
 
   answer({ email: 'ada@example.org', userName: 'Ada', needsLogin: false })

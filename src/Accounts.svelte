@@ -6,24 +6,14 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import AccountsLoading from './AccountsLoading.svelte'
-  import KnownWords from './accounts/KnownWords.svelte'
   import AccountRow from './accounts/AccountRow.svelte'
   import AccountSetup from './accounts/AccountSetup.svelte'
-  import Categories from './accounts/Categories.svelte'
-  import ReminderSound from './accounts/ReminderSound.svelte'
   import Subscriptions from './accounts/Subscriptions.svelte'
   import { createAccountAccess } from './accounts/access.svelte'
   import { createCalendars } from './accounts/calendars.svelte'
+  import './shared/settings-section.css'
   import './accounts/accounts.css'
-  import {
-    commands,
-    events,
-    apiError,
-    onCoreEvent,
-    type Account,
-    type CategoryColorView,
-    type ApiError,
-  } from './contract'
+  import { commands, events, apiError, onCoreEvent, type Account, type ApiError } from './contract'
 
   /** Whether a lookup, add, login or removal is still running: whoever
    * shows this screen keeps it open until they settle. `focus` puts the
@@ -35,26 +25,13 @@
   }: { working?: boolean; compact?: boolean; focus?: AccountsFocus | null } = $props()
 
   let accounts = $state<Account[]>([])
-  let categoryColors = $state<CategoryColorView[]>([])
-  let knownCategories = $state<string[]>([])
   let loading = $state(true)
   // Kept apart from the features' errors, so a list that loads again clears only its own.
   let listError = $state<ApiError | null>(null)
-  // A Known words import in the settings section below is work too: leaving
-  // would hide its answer, so it counts like a running account operation.
-  let knownWordsWorking = $state(false)
-  let categoriesWorking = $state(false)
   // Subscriptions run their own work, which counts like an account operation.
   let subscriptionsWorking = $state(false)
-  let reminderSoundWorking = $state(false)
   $effect(() => {
-    working =
-      access.pending.working ||
-      calendars.pending.working ||
-      subscriptionsWorking ||
-      categoriesWorking ||
-      knownWordsWorking ||
-      reminderSoundWorking
+    working = access.pending.working || calendars.pending.working || subscriptionsWorking
   })
   const calendars = createCalendars(() => refresh())
   const access = createAccountAccess(() => refresh())
@@ -69,19 +46,15 @@
     const current = ++refreshes
     // The pulls settle independently: a failed Calendar pull must not
     // discard Accounts that loaded fine (and vice versa).
-    const [listedAccounts, listedCalendars, colors, known] = await Promise.allSettled([
+    const [listedAccounts, listedCalendars] = await Promise.allSettled([
       commands.listAccounts(),
       commands.listCalendars(),
-      commands.getCategoryColors(),
-      commands.listKnownCategories(),
     ])
     if (current !== refreshes) return
     if (listedAccounts.status === 'fulfilled') accounts = listedAccounts.value
-    if (colors.status === 'fulfilled' && Array.isArray(colors.value)) categoryColors = colors.value
-    if (known.status === 'fulfilled' && Array.isArray(known.value)) knownCategories = known.value
     if (listedCalendars.status === 'fulfilled') calendars.load(listedCalendars.value)
     let failed: unknown = null
-    for (const result of [listedAccounts, listedCalendars, colors, known]) {
+    for (const result of [listedAccounts, listedCalendars]) {
       if (result.status === 'rejected') {
         failed = result.reason
         break
@@ -119,7 +92,7 @@
   })
 </script>
 
-<section class={['accounts', { compact }]} aria-labelledby="accounts-title">
+<section class={['settings-section accounts', { compact }]} aria-labelledby="accounts-title">
   <h1 id="accounts-title">Accounts</h1>
 
   {#if loading}
@@ -146,17 +119,6 @@
     {calendars}
     bind:working={subscriptionsWorking}
   />
-
-  <Categories
-    known={knownCategories}
-    bind:colors={categoryColors}
-    {refresh}
-    bind:working={categoriesWorking}
-  />
-
-  <KnownWords bind:working={knownWordsWorking} />
-
-  <ReminderSound bind:working={reminderSoundWorking} />
 </section>
 
 <style>
@@ -169,9 +131,5 @@
     max-width: none;
     margin: 0;
     padding: 0;
-  }
-  .accounts.compact h1 {
-    margin: 0 0 12px;
-    font-size: 24px;
   }
 </style>

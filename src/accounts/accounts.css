@@ -1,36 +1,10 @@
 /* Copyright 2026 hrzlgnm
    SPDX-License-Identifier: MIT */
 
-/* The Accounts screen's shared look, one module for every feature section
-   (#389). `:where(.accounts)` keeps each rule as weak as a bare selector
-   while confining it to the screen, so a component's own scoped rules
-   always win over it. */
+/* What only Accounts draws, on top of `shared/settings-section.css`: the
+   setup form and the Calendar rows. `:where(.accounts)` keeps each rule as
+   weak as a bare selector, so a component's own scoped rules win over it. */
 
-:where(.accounts) ul {
-  list-style: none;
-  padding: 0;
-}
-/* Accounts' own list rows: a ListPicker menu drawn inside the screen
-   keeps its options as it styles them. */
-:where(.accounts) li:where(:not([role='option'])) {
-  border-bottom: 1px solid var(--line);
-  padding: 0.5rem 0;
-}
-/* Small text the user must read: --fg, since --muted misses AA on the
-   dark surface (ADR 0014). */
-:where(.accounts) .meta,
-:where(.accounts) .quiet {
-  color: var(--fg);
-}
-:where(.accounts) .meta {
-  overflow-wrap: anywhere;
-}
-:where(.accounts) .setup,
-:where(.accounts) fieldset,
-:where(.accounts) label {
-  display: grid;
-  gap: 0.5rem;
-}
 :where(.accounts) .setup {
   margin-top: 1rem;
 }
@@ -39,177 +13,6 @@
 :where(.accounts) > h1 + .setup {
   margin-top: 0;
 }
-:where(.accounts) fieldset {
-  border: 0;
-  margin: 0;
-  padding: 0;
-}
-:where(.accounts) .row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  align-items: center;
-}
-/* Native choices keep their semantics, dressed in the app's tokens
-   (ADR 0013): the default Calendar's radio and the Reminder sound switch
-   share accent-when-checked, an accent-tinted hover, and a solid accent
-   focus ring (ADR 0014). */
-:where(.accounts) .calendar input[type='radio'],
-:where(.accounts) .reminder-sound input[type='checkbox'] {
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-:where(.accounts) .calendar input[type='radio']:hover,
-:where(.accounts) .reminder-sound input[type='checkbox']:not([aria-disabled='true']):hover {
-  outline: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
-  outline-offset: 2px;
-}
-:where(.accounts) .calendar input[type='radio']:focus-visible,
-:where(.accounts) .reminder-sound input[type='checkbox']:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-:where(.accounts) .badge {
-  color: var(--accent);
-  font-weight: 600;
-}
-:where(.accounts) .swatches {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.125rem;
-  align-items: center;
-}
-/* A 24px target around a 16px dot, as the customer colour options do.
-   `[type='button']` outranks the setup screen's `.config button`, whose
-   border, radius and 32px height would otherwise box every dot. */
-:where(.accounts) .swatches button[type='button'] {
-  flex: 0 0 24px;
-  width: 24px;
-  height: 24px;
-  min-height: 24px;
-  box-sizing: border-box;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  cursor: pointer;
-}
-:where(.accounts) .swatches button::before {
-  content: '';
-  display: block;
-  width: 16px;
-  height: 16px;
-  box-sizing: border-box;
-  margin: auto;
-  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
-  border-radius: 50%;
-  background: var(--swatch);
-}
-:where(.accounts) .swatches button[aria-pressed='true']::before {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-:where(.accounts) .swatches button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-:where(.accounts) .swatches button[aria-disabled='true'] {
-  opacity: 0.5;
-  cursor: default;
-}
-/* A row action whose run is in flight: it stays focusable but looks
-   unavailable, like the setup screen's disabled buttons (0.75 keeps it
-   AA, ADR 0014). `.row` and `.quiet` outrank the setup screen's
-   `.config button`. */
-:where(.accounts) .row button[aria-disabled='true'],
-:where(.accounts) button.quiet[aria-disabled='true'] {
-  opacity: 0.75;
-  cursor: not-allowed;
-}
-/* None is a word, not a dot: the same 24px height, its own width. */
-:where(.accounts) .swatches button.none[type='button'] {
-  flex: 0 0 auto;
-  width: auto;
-  padding: 0 8px;
-  border: 1px solid var(--muted);
-  border-radius: 999px;
-  color: var(--fg);
-  font: inherit;
-  font-size: 12px;
-}
-:where(.accounts) .swatches button.none::before {
-  display: none;
-}
-:where(.accounts) .swatches button.none[aria-pressed='true'] {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-/* The custom picker: a native colour well sized like the preset dots. */
-:where(.accounts) .swatches input[type='color'] {
-  flex: 0 0 24px;
-  width: 24px;
-  height: 24px;
-  box-sizing: border-box;
-  padding: 0;
-  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
-  border-radius: 50%;
-  background: transparent;
-  cursor: pointer;
-}
-:where(.accounts) .swatches input[type='color']::-webkit-color-swatch-wrapper {
-  padding: 0;
-}
-:where(.accounts) .swatches input[type='color']::-webkit-color-swatch {
-  border: 0;
-  border-radius: 50%;
-}
-:where(.accounts) .swatches input[type='color']::-moz-color-swatch {
-  border: 0;
-  border-radius: 50%;
-}
-:where(.accounts) .swatches input[type='color'].active {
-  box-shadow: 0 0 0 2px var(--accent);
-}
-:where(.accounts) .swatches input[type='color']:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
-:where(.accounts) .swatches input[type='color'][aria-disabled='true'] {
-  opacity: 0.5;
-  cursor: default;
-}
-:where(.accounts) .categories,
-:where(.accounts) .subscriptions,
-:where(.accounts) .known-words,
-:where(.accounts) .reminder-sound {
-  margin-top: 1.5rem;
-}
-:where(.accounts) .subscriptions h2,
-:where(.accounts) .categories h2,
-:where(.accounts) .known-words h2,
-:where(.accounts) .reminder-sound h2 {
-  margin: 0 0 0.5rem;
-  font-size: 1rem;
-}
-:where(.accounts) .reminder-sound input[type='checkbox'][aria-disabled='true'] {
-  opacity: 0.75;
-  cursor: not-allowed;
-}
-:where(.accounts) .category {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  align-items: center;
-  justify-content: space-between;
-}
-/* A long free-text Category wraps instead of widening the row past the
-   dialog and pushing its swatches out of view. */
-:where(.accounts) .category .cname {
-  flex: 1 1 10rem;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
 /* Each kind takes an equal share, and its picker fills it: a long chosen
    label must not squeeze the other picker. The basis is what the row counts
    when it wraps: room for a readable picker beside its custom minutes. */
@@ -225,16 +28,6 @@
   flex: 1;
   min-width: 0;
 }
-:where(.accounts) .error {
-  color: var(--accent);
-}
-:where(.accounts) .error ul {
-  padding-left: 1rem;
-  list-style: disc;
-}
-:where(.accounts) .error li {
-  border: none;
-}
 :where(.accounts) .calendars {
   margin-left: 1rem;
 }
@@ -244,10 +37,6 @@
   gap: 0.5rem;
   padding: 0.5rem 0;
 }
-:where(.accounts) .cname {
-  font-weight: 600;
-}
-
 /* Compact (the popover): after every base rule, which :where() makes
    exactly as strong, so these win by source order. */
 :where(.accounts.compact) > ul > li {

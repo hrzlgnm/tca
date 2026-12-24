@@ -17,9 +17,12 @@ const sources = import.meta.glob<string>('./**/*.{ts,svelte}', {
 type Domain = 'Calendar' | 'Time tracking' | 'shared' | 'composition'
 
 const domainOf = (path: string): Domain => {
-  if (/^(calendar|accounts)\//.test(path)) return 'Calendar'
+  if (/^(calendar|accounts|preferences)\//.test(path)) return 'Calendar'
   if (path.startsWith('time-tracking/')) return 'Time tracking'
-  if (/^(week|testing)\//.test(path) || /^(main\.ts|App\.svelte|Accounts\.svelte)$/.test(path))
+  if (
+    /^(week|testing)\//.test(path) ||
+    /^(main\.ts|App\.svelte|Accounts\.svelte|Settings\.svelte)$/.test(path)
+  )
     return 'composition'
   return 'shared'
 }

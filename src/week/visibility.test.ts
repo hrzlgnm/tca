@@ -275,7 +275,9 @@ test('when every Calendar is disabled the empty state says so, without Show all'
     occurrences: [standup],
   })
   render(WeekView, { zone: 'UTC' })
-  expect(await screen.findByText('All Calendars disabled — enable one in Accounts')).toBeTruthy()
+  expect(
+    await screen.findByText('All Calendars disabled — enable one in Settings → Accounts'),
+  ).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Show all' })).toBeNull()
   expect(screen.queryByText('All Calendars hidden')).toBeNull()
 })

@@ -4,7 +4,7 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { expect, test, vi } from 'vitest'
 import ReminderSound from './ReminderSound.svelte'
-import { useFakeCore } from './testing'
+import { useFakeCore } from '../accounts/testing'
 
 const { serve } = useFakeCore()
 

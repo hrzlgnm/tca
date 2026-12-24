@@ -6,7 +6,7 @@
 // re-login and removal run per Account, and fail in its row.
 
 import { commands, type Account, type SetupForm } from '../contract'
-import { createPending } from './pending.svelte'
+import { createPending } from '../shared/pending.svelte'
 
 export type AccountAccess = ReturnType<typeof createAccountAccess>
 

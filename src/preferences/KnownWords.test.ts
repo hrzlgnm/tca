@@ -5,7 +5,7 @@ import { fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import KnownWords from './KnownWords.svelte'
 import { forgetKnownWords, rememberKnownWord } from '../spell/known'
-import { useFakeCore, type Args } from './testing'
+import { useFakeCore, type Args } from '../accounts/testing'
 
 const { serve } = useFakeCore()
 

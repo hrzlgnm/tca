@@ -146,13 +146,13 @@ test('the offer shows during account setup too', async () => {
   expect(await prompt()).toBeTruthy()
 })
 
-test('the offer waits behind the open Accounts dialog, like the Week view', async () => {
+test('the offer waits behind the open Settings dialog, like the Week view', async () => {
   offer()
   start()
   const region = await prompt()
   await weekView()
   await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
-  expect(await screen.findByRole('dialog', { name: 'Accounts' })).toBeTruthy()
+  expect(await screen.findByRole('dialog', { name: 'Settings' })).toBeTruthy()
   // jsdom keeps `inert` as a property, without the attribute.
   const inert = () => (region.parentElement as HTMLElement).inert
   expect(inert()).toBe(true)

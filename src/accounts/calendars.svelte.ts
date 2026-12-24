@@ -9,7 +9,7 @@
 
 import { commands, type CalendarView } from '../contract'
 import { ALL_DAY_REMINDER_OFFSETS, TIMED_REMINDER_OFFSETS } from '../calendar/reminder-offsets'
-import { createPending } from './pending.svelte'
+import { createPending } from '../shared/pending.svelte'
 
 /** A Read-only Calendar's own Reminders (#375), as the pickers hold them:
  * 'off', a preset as its number string, or 'custom' with its minutes in

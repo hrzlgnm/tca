@@ -2,8 +2,8 @@
   // Categories: a colour per Category, saved at once. A Category's run is
   // keyed by its lowercase name, and its failure shows in its row.
   import { commands, CALENDAR_COLORS, type CategoryColorView } from '../contract'
-  import { isPreset } from './colors'
-  import { createPending } from './pending.svelte'
+  import { isPreset } from '../shared/colors'
+  import { createPending } from '../shared/pending.svelte'
 
   /** `known` are the Categories on stored Events, `colors` the configured
    * ones, which a pick updates at once. `working` is set while a save runs. */

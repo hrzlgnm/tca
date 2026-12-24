@@ -14,7 +14,7 @@
   } from '../calendar/reminder-offsets'
   import { CALENDAR_COLORS, SUBSCRIPTION_KIND_LABELS, type CalendarView } from '../contract'
   import type { Calendars } from './calendars.svelte'
-  import { isPreset } from './colors'
+  import { isPreset } from '../shared/colors'
 
   let {
     calendar,

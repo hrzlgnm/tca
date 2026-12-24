@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-// The one way an Accounts feature tracks its work (#389): a global run for
+// The one way a settings feature (Accounts, Preferences) tracks its work (#389): a global run for
 // a form (busy, error, notice) and keyed runs for rows (one failure per
 // key). Rollback of an optimistic update stays in the feature's step.
 

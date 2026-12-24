@@ -10,7 +10,7 @@
   } from '../contract'
   import CalendarRow from './CalendarRow.svelte'
   import type { Calendars } from './calendars.svelte'
-  import { createPending } from './pending.svelte'
+  import { createPending } from '../shared/pending.svelte'
 
   /** `subscribed` are the subscribed Calendars, drawn as rows of the
    * Calendars feature with this feature's own controls last. `working` is

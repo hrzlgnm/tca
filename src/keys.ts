@@ -17,8 +17,8 @@ export const keyPress = (pressed: string): Shortcut => ({
   match: (event) => event.key === pressed,
 })
 
-/** The platform's settings chord (Ctrl+, / Cmd+,): the App opens Accounts on
- *  it, and the palette's Accounts row prints it. */
+/** The platform's settings chord (Ctrl+, / Cmd+,): the App opens Settings on
+ *  it, and the palette's Settings row prints it. */
 export const settingsChord: Shortcut = {
   label: 'Ctrl ,',
   match: (event) => event.key === ',' && !event.altKey && (event.ctrlKey || event.metaKey),
