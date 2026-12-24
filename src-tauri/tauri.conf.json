@@ -58,7 +58,6 @@
     "licenseFile": "../LICENSE",
     "linux": {
       "deb": {
-        "depends": ["xdg-utils"],
         "files": {
           "/usr/share/doc/tca/LICENSE": "../LICENSE",
           "/usr/share/doc/tca/Geist-OFL.txt": "../LICENSES/Geist-OFL.txt",

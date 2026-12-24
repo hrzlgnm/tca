@@ -2063,6 +2063,7 @@
     const joins = action === 'join'
     try {
       await (joins ? commands.joinMeeting(id, zone) : commands.copyMeeting(id, zone))
+      if (!joins) say('Copied the meeting link')
     } catch (err) {
       const failed = joins ? 'Could not open the meeting' : 'Could not copy the meeting link'
       sayError(`${failed}. ${apiError(err).message}`)

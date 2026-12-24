@@ -2528,6 +2528,7 @@ test.each([
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'Enter' })
   await fireEvent.click(await screen.findByRole('button', { name: 'Copy' }))
+  await screen.findByText('Copied the meeting link')
   await fireEvent.click(screen.getByRole('button', { name: 'Join' }))
   await screen.findByText('Could not open the meeting. Something went wrong inside tca (ref 4f2a).')
   const args = { id: online.id, displayZone: 'UTC' }
