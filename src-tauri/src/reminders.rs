@@ -25,10 +25,8 @@ use tca_core::{
 
 use crate::{
     accounts::Accounts,
-    bindings::events::{
-        CopyMeetingEvent, JoinMeetingEvent, OpenOccurrenceEvent, OpenRemindersEvent,
-        StartupRemindersReadyEvent,
-    },
+    bindings::events::{OpenOccurrenceEvent, OpenRemindersEvent, StartupRemindersReadyEvent},
+    meeting::MeetingAction,
 };
 
 pub struct ReminderRuntime {
@@ -413,13 +411,13 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
             };
             match action.action_id() {
                 "join" => {
-                    if let Some(url) = identity.meeting_url.as_deref() {
-                        let _ = JoinMeetingEvent(url.to_owned()).emit(&action_app);
+                    if let Some(url) = identity.meeting_url {
+                        MeetingAction::Join.run_from_notification(&action_app, url);
                     }
                 }
                 "copy" => {
-                    if let Some(url) = identity.meeting_url.as_deref() {
-                        let _ = CopyMeetingEvent(url.to_owned()).emit(&action_app);
+                    if let Some(url) = identity.meeting_url {
+                        MeetingAction::Copy.run_from_notification(&action_app, url);
                     }
                 }
                 "tap" => {

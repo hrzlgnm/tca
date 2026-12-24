@@ -151,6 +151,10 @@ export const commands = {
 	 * invalidates the lane, which re-pulls its Absences with its entries.
 	 */
 	bookAbsence: (booking: AbsenceBooking, options?: InvokeOptions) => __TAURI_INVOKE<AbsenceView>("book_absence", { booking }, options),
+	/** Opens the Occurrence's meeting in the system's default browser. */
+	joinMeeting: (id: OccurrenceId, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("join_meeting", { id, displayZone }, options),
+	/** Puts the Occurrence's meeting link on the clipboard. */
+	copyMeeting: (id: OccurrenceId, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("copy_meeting", { id, displayZone }, options),
 	getDueReminders: (fromInstant: string, toInstant: string, zoneName: string, options?: InvokeOptions) => __TAURI_INVOKE<ReminderView[]>("get_due_reminders", { fromInstant, toInstant, zoneName }, options),
 	/** Whether Reminder notifications ask the desktop for a sound. */
 	getReminderSound: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("get_reminder_sound", undefined, options),
@@ -218,9 +222,7 @@ export const commands = {
 export const events = {
 	calendarChanged: makeEvent<CalendarChangedEvent, CalendarChangedEvent>("calendarChanged"),
 	clockodoChanged: makeEvent<ClockodoChangedEvent, ClockodoChangedEvent>("clockodoChanged"),
-	copyMeeting: makeEvent<CopyMeetingEvent, CopyMeetingEvent>("copyMeeting"),
 	icsOpened: makeEvent<IcsOpenedEvent, IcsOpenedEvent>("icsOpened"),
-	joinMeeting: makeEvent<JoinMeetingEvent, JoinMeetingEvent>("joinMeeting"),
 	openOccurrence: makeEvent<OpenOccurrenceEvent, OpenOccurrenceEvent>("openOccurrence"),
 	openReminders: makeEvent<OpenRemindersEvent, OpenRemindersEvent>("openReminders"),
 	pendingChanged: makeEvent<PendingChangedEvent, PendingChangedEvent>("pendingChanged"),
@@ -586,8 +588,6 @@ export type ConflictView = {
 	reason: string,
 };
 
-export type CopyMeetingEvent = string;
-
 /**  Locally configured customer defaults and booking visibility. */
 export type CustomerBookingPreference = {
 	customerId: number,
@@ -777,8 +777,6 @@ export type InvitationChange = {
 	location?: PlaceChange | null,
 	repeat?: RepeatChange | null,
 };
-
-export type JoinMeetingEvent = string;
 
 /**
  *  A point in time as the UI gets it: a timed value, or a plain date for

@@ -54,14 +54,6 @@ pub mod events {
     #[derive(Clone, Copy, Debug, Serialize, specta::Type, Event)]
     #[tauri_specta(event_name = "icsOpened")]
     pub struct IcsOpenedEvent;
-
-    #[derive(Clone, Debug, Serialize, specta::Type, Event)]
-    #[tauri_specta(event_name = "joinMeeting")]
-    pub struct JoinMeetingEvent(pub String);
-
-    #[derive(Clone, Debug, Serialize, specta::Type, Event)]
-    #[tauri_specta(event_name = "copyMeeting")]
-    pub struct CopyMeetingEvent(pub String);
 }
 
 /// The one list of commands and events: it registers the app's handler and
@@ -136,6 +128,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::time_tracker::update_time_entry,
             crate::time_tracker::delete_time_entry,
             crate::time_tracker::book_absence,
+            crate::meeting::join_meeting,
+            crate::meeting::copy_meeting,
             crate::reminders::get_due_reminders,
             crate::reminders::get_reminder_sound,
             crate::reminders::set_reminder_sound,
@@ -165,8 +159,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             events::OpenOccurrenceEvent,
             events::OpenRemindersEvent,
             events::IcsOpenedEvent,
-            events::JoinMeetingEvent,
-            events::CopyMeetingEvent,
         ])
 }
 

@@ -11,6 +11,7 @@ mod calendar;
 mod identity;
 mod import;
 mod logging;
+mod meeting;
 mod navigation;
 mod reminders;
 mod spell;
@@ -98,6 +99,8 @@ fn main() {
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
+        // For Rust alone: the webview has no permission to use it (ADR 0012).
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 // Started at login, tca belongs in the tray. (macOS uses the
