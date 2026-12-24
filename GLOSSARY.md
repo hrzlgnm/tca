@@ -116,6 +116,14 @@ _Avoid_: Full-day, date event
 A change the user made that isn't on the server yet.
 _Avoid_: Outbox item, unsynced edit, dirty
 
+**Undo**:
+A new change that reverses the user's latest action on Events or Time entries, whether or not that action has reached the server. It restores only what the action touched, and never replaces a newer value.
+_Avoid_: Revert, rollback, discard
+
+**Redo**:
+Applying again the action the latest **Undo** just reversed, possible until the user does something new.
+_Avoid_: Repeat, reapply
+
 **Sync activity**:
 Work in flight for an **Account**, one **Calendar**, or the **Time tracker**'s Time entries, shown in the week view as a small indicator and, for Calendars, as an approximate count. Account-level work such as discovery has no Calendar of its own. It is live state only: not a **Pending change**, which waits for the server, and not a sync outcome.
 _Avoid_: Sync status, loading, sync edge
