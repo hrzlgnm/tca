@@ -9,6 +9,7 @@
 
 use std::{
     cell::RefCell,
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     fmt, fs, io,
     ops::Range,
@@ -32,7 +33,10 @@ use crate::{
 
 /// Schema migrations, in order: the database's `user_version` counts how
 /// many have run. Never edit one that has shipped; append a new one.
-const MIGRATIONS: &[&str] = &[include_str!("store/baseline.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("store/baseline.sql"),
+    include_str!("store/learned_contacts.sql"),
+];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -966,17 +970,23 @@ impl Store {
         self.fill_contacts(calendar)?;
         let me = self.user_addresses(calendar)?;
         let mut stmt = self.conn.prepare(
-            "SELECT address, latest_name FROM (
-                 SELECT address, max(at) AS last_at,
-                        (SELECT name FROM learned_contacts AS named
-                          WHERE named.calendar_id = met.calendar_id
-                            AND named.address = met.address
-                            AND named.at <= ?2 AND named.name IS NOT NULL
-                          ORDER BY named.at DESC LIMIT 1) AS latest_name
-                   FROM learned_contacts AS met
-                  WHERE calendar_id = ?1 AND at <= ?2
-                  GROUP BY address)
-              ORDER BY last_at DESC, ifnull(latest_name, address) COLLATE NOCASE, address",
+            "WITH met AS (
+                 SELECT address, name, named_at,
+                        CASE WHEN last_at <= ?2 THEN last_at
+                             WHEN reached_at <= ?2 THEN reached_at
+                             ELSE first_at END AS seen_at
+                   FROM learned_contacts
+                  WHERE calendar_id = ?1 AND first_at <= ?2),
+             ranked AS (
+                 SELECT address, name,
+                        max(seen_at) OVER (PARTITION BY address) AS seen_at,
+                        row_number() OVER (
+                            PARTITION BY address
+                            ORDER BY CASE WHEN named_at <= ?2 THEN named_at
+                                          ELSE seen_at END DESC) AS nth
+                   FROM met)
+             SELECT address, name FROM ranked WHERE nth = 1
+              ORDER BY seen_at DESC, ifnull(name, address) COLLATE NOCASE, address",
         )?;
         let rows = stmt.query_map(params![calendar.0, now.as_second()], |row| {
             Ok(LearnedContact {
@@ -1029,8 +1039,13 @@ impl Store {
         people: &[LearnedContact],
         now: Timestamp,
     ) -> Result<(), StoreError> {
+        let people = learnable(
+            people
+                .iter()
+                .map(|person| (person.address.clone(), person.name.clone())),
+        );
         let tx = self.conn.unchecked_transaction()?;
-        insert_contacts(&tx, calendar, now.as_second(), people)?;
+        note_contacts(&tx, calendar, now.as_second(), &people)?;
         tx.commit()?;
         Ok(())
     }
@@ -3716,32 +3731,10 @@ fn learn_contacts(conn: &Connection, calendar: CalendarId, raw: &[u8]) -> Result
     let Ok(event) = EventResource::parse(raw) else {
         return Ok(());
     };
-    // One Event may name a person twice (an Override, the organizer as an
-    // attendee): the first name it gives counts.
-    let mut found: Vec<LearnedContact> = vec![];
-    for person in event.all_people() {
-        let address = person.email().trim().to_owned();
-        if !is_email_address(&address) {
-            continue;
-        }
-        let name = person
-            .name
-            .as_deref()
-            .map(str::trim)
-            // A replacement character marks a name some other program garbled.
-            .filter(|name| {
-                !name.is_empty()
-                    && !name.contains(|c: char| c.is_control() || c == char::REPLACEMENT_CHARACTER)
-            })
-            .map(str::to_owned);
-        match found
-            .iter_mut()
-            .find(|seen| seen.address.eq_ignore_ascii_case(&address))
-        {
-            Some(seen) => seen.name = seen.name.take().or(name),
-            None => found.push(LearnedContact { address, name }),
-        }
-    }
+    let people = event
+        .all_people()
+        .map(|person| (person.email(), person.name.clone()));
+    let found = learnable(people);
     // Expanding is the costly part, and most Events name nobody.
     if found.is_empty() {
         return Ok(());
@@ -3756,30 +3749,168 @@ fn learn_contacts(conn: &Connection, calendar: CalendarId, raw: &[u8]) -> Result
     let Some(start) = start else {
         return Ok(());
     };
-    insert_contacts(conn, calendar, start, &found)
+    note_contacts(conn, calendar, start, &found)
 }
 
-/// Notes that `calendar` met or invited `people` at `at`.
-fn insert_contacts(
+/// The people worth learning among `people`'s `(address, name)`s, each once.
+/// One Event may name a person twice (an Override, the organizer as an
+/// attendee): the first name it gives counts.
+fn learnable(people: impl Iterator<Item = (String, Option<String>)>) -> Vec<LearnedContact> {
+    let mut found: Vec<LearnedContact> = vec![];
+    for (address, name) in people {
+        let address = address.trim();
+        if !is_email_address(address) {
+            continue;
+        }
+        let name = name
+            .as_deref()
+            .map(str::trim)
+            // A replacement character marks a name some other program garbled,
+            // and some write the address as the name.
+            .filter(|name| {
+                !name.is_empty()
+                    && !name.contains(|c: char| c.is_control() || c == char::REPLACEMENT_CHARACTER)
+                    && !name.eq_ignore_ascii_case(address)
+            })
+            .map(str::to_owned);
+        match found
+            .iter_mut()
+            .find(|seen| seen.address.eq_ignore_ascii_case(address))
+        {
+            Some(seen) => seen.name = seen.name.take().or(name),
+            None => found.push(LearnedContact {
+                address: address.to_owned(),
+                name,
+            }),
+        }
+    }
+    found
+}
+
+/// Notes that `calendar` met or invited `people`, as [`learnable`] gives
+/// them, at `at`.
+fn note_contacts(
     conn: &Connection,
     calendar: CalendarId,
     at: i64,
     people: &[LearnedContact],
 ) -> Result<(), StoreError> {
-    let mut stmt = conn.prepare_cached(
-        // Every row of a person keeps the first spelling of the address.
-        "INSERT INTO learned_contacts (calendar_id, address, at, name)
-         VALUES (?1,
-                 ifnull((SELECT address FROM learned_contacts
-                          WHERE calendar_id = ?1 AND address = ?2 LIMIT 1), ?2),
-                 ?3, ?4)
-         ON CONFLICT (calendar_id, address, at) DO UPDATE
-         SET name = ifnull(excluded.name, name)",
+    let now = Timestamp::now().as_second();
+    let mut select = conn.prepare_cached(
+        "SELECT address, name, first_at, reached_at, last_at, named_at FROM learned_contacts
+          WHERE calendar_id = ?1 AND address = ?2",
+    )?;
+    let mut delete = conn
+        .prepare_cached("DELETE FROM learned_contacts WHERE calendar_id = ?1 AND address = ?2")?;
+    let mut insert = conn.prepare_cached(
+        "INSERT INTO learned_contacts
+             (calendar_id, address, name, first_at, reached_at, last_at, named_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?;
     for LearnedContact { address, name } in people {
-        stmt.execute(params![calendar.0, address, at, name])?;
+        // Every row of a person keeps the first spelling of the address.
+        let mut spelling = address.clone();
+        let mut known: Vec<SeenName> = vec![];
+        let mut rows = select.query(params![calendar.0, address])?;
+        while let Some(row) = rows.next()? {
+            spelling = row.get(0)?;
+            known.push(SeenName {
+                name: row.get(1)?,
+                times: vec![row.get(2)?, row.get(3)?, row.get(4)?],
+                named_at: row.get(5)?,
+            });
+        }
+        drop(rows);
+        let updated = see_name(known.clone(), name.as_deref(), at, now);
+        if updated == known {
+            continue;
+        }
+        delete.execute(params![calendar.0, address])?;
+        for SeenName {
+            name,
+            times,
+            named_at,
+        } in updated
+        {
+            insert.execute(params![
+                calendar.0, spelling, name, times[0], times[1], times[2], named_at
+            ])?;
+        }
     }
     Ok(())
+}
+
+/// A `learned_contacts` row: a name one address goes by, or none.
+#[derive(Clone, PartialEq)]
+struct SeenName {
+    name: Option<String>,
+    /// When the person was seen: the first time, the latest reached and the
+    /// last.
+    times: Vec<i64>,
+    /// The last time that gave the name; the others may have given none.
+    named_at: Option<i64>,
+}
+
+impl SeenName {
+    /// When the person was last seen by `at`.
+    fn seen_by(&self, at: i64) -> Option<i64> {
+        self.times.iter().copied().filter(|time| *time <= at).max()
+    }
+
+    /// When the person last went by this name by `at`.
+    fn named_by(&self, at: i64) -> Option<i64> {
+        self.named_at
+            .filter(|named| *named <= at)
+            .or_else(|| self.seen_by(at))
+    }
+}
+
+/// The names `known` for one address once it is also seen as `name` at `at`.
+fn see_name(mut known: Vec<SeenName>, name: Option<&str>, at: i64, now: i64) -> Vec<SeenName> {
+    let mut times = vec![at];
+    if name.is_some() {
+        known.retain_mut(|seen| {
+            if seen.name.as_deref() == name {
+                return true;
+            }
+            // An Event stored again with the name corrected.
+            seen.times.retain(|time| *time != at);
+            if seen.named_at == Some(at) {
+                seen.named_at = seen.seen_by(at);
+            }
+            // Times that no longer have a name of their own, or never had
+            // one, count for this one.
+            if seen.named_at.is_none() {
+                times.append(&mut seen.times);
+            }
+            seen.named_at.is_some()
+        });
+    }
+    let seen_as = match name {
+        Some(_) => known.iter().position(|seen| seen.name.as_deref() == name),
+        // Without a name it counts for the one the person went by then, or
+        // failing that the first one learned.
+        None => (0..known.len())
+            .max_by_key(|&index| (known[index].named_by(at), Reverse(known[index].times[0]))),
+    };
+    let index = seen_as.unwrap_or_else(|| {
+        known.push(SeenName {
+            name: name.map(str::to_owned),
+            times: vec![],
+            named_at: None,
+        });
+        known.len() - 1
+    });
+    known[index].times.append(&mut times);
+    if name.is_some() {
+        known[index].named_at = known[index].named_at.max(Some(at));
+    }
+    for seen in &mut known {
+        seen.times.sort_unstable();
+        let (first, last) = (seen.times[0], seen.times[seen.times.len() - 1]);
+        seen.times = vec![first, seen.seen_by(now).unwrap_or(first), last];
+    }
+    known
 }
 
 /// Inserts (or refreshes) a locally composed row, refusing a href the
@@ -4642,6 +4773,278 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             .unwrap();
         store.conn.execute("DELETE FROM resources", []).unwrap();
         assert_eq!(people(&store), ["ann@example.org", "cat@example.org"]);
+    }
+
+    /// A one-hour Event's resource, starting at `start` (UTC), with one
+    /// attendee as `attendee` spells its property.
+    fn meeting(uid: &str, start: &str, attendee: &str) -> String {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20250101T000000Z\r\n\
+             DTSTART:{start}\r\nDURATION:PT1H\r\n{attendee}\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+    }
+
+    fn meet(store: &Store, cal: CalendarId, uid: &str, start: &str, attendee: &str) {
+        let raw = meeting(uid, start, attendee);
+        store
+            .record_server_copy(cal, &format!("/cal/{uid}.ics"), None, raw.as_bytes())
+            .unwrap();
+    }
+
+    /// The learned rows as `(address, name)`.
+    fn learned(store: &Store, cal: CalendarId) -> Vec<(String, Option<String>)> {
+        store
+            .conn
+            .prepare(
+                "SELECT address, name FROM learned_contacts
+                  WHERE calendar_id = ?1 ORDER BY address, name",
+            )
+            .unwrap()
+            .query_map([cal.0], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// The people suggested at `now`, as `(address, name)`.
+    fn suggested(store: &Store, cal: CalendarId, now: &str) -> Vec<(String, Option<String>)> {
+        let found = store.attendee_suggestions(cal, now.parse().unwrap());
+        let people = found.unwrap().into_iter();
+        people.map(|one| (one.address, one.name)).collect()
+    }
+
+    fn person(address: &str, name: Option<&str>) -> (String, Option<String>) {
+        (address.to_owned(), name.map(str::to_owned))
+    }
+
+    #[test]
+    fn a_person_is_learned_once_per_address_and_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+        let ann = "ATTENDEE;CN=Ann:mailto:Ann@example.org";
+
+        meet(
+            &store,
+            cal,
+            "a",
+            "20250101T100000Z",
+            "ATTENDEE:mailto:Ann@example.org",
+        );
+        meet(
+            &store,
+            cal,
+            "b",
+            "20250201T100000Z",
+            "ATTENDEE:mailto:ann@example.org",
+        );
+        assert_eq!(learned(&store, cal), [person("Ann@example.org", None)]);
+
+        // A name takes over what was learned without one.
+        meet(&store, cal, "c", "20250115T100000Z", ann);
+        meet(
+            &store,
+            cal,
+            "d",
+            "20250301T100000Z",
+            &ann.replace("Ann@", "ANN@"),
+        );
+        meet(
+            &store,
+            cal,
+            "e",
+            "20250401T100000Z",
+            "ATTENDEE:mailto:ann@example.org",
+        );
+        let echoed = "ATTENDEE;CN=ANN@example.org:mailto:ann@example.org";
+        meet(&store, cal, "f", "20250501T100000Z", echoed);
+        assert_eq!(
+            learned(&store, cal),
+            [person("Ann@example.org", Some("Ann"))]
+        );
+
+        let renamed = "ATTENDEE;CN=Ann Lee:mailto:ann@example.org";
+        meet(&store, cal, "g", "20250601T100000Z", renamed);
+        assert_eq!(
+            learned(&store, cal),
+            [
+                person("Ann@example.org", Some("Ann")),
+                person("Ann@example.org", Some("Ann Lee")),
+            ]
+        );
+        // The same Event with its name corrected leaves no trace of the old.
+        meet(
+            &store,
+            cal,
+            "g",
+            "20250601T100000Z",
+            &renamed.replace("Lee", "Li"),
+        );
+        assert_eq!(
+            learned(&store, cal),
+            [
+                person("Ann@example.org", Some("Ann")),
+                person("Ann@example.org", Some("Ann Li")),
+            ]
+        );
+        assert_eq!(
+            suggested(&store, cal, "2025-07-01T00:00:00Z"),
+            [person("Ann@example.org", Some("Ann Li"))]
+        );
+    }
+
+    #[test]
+    fn the_latest_name_is_suggested_whatever_order_events_arrive_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        let events = [
+            ("20250101T100000Z", "ATTENDEE;CN=Ann:mailto:ann@example.org"),
+            (
+                "20250601T100000Z",
+                "ATTENDEE;CN=Ann Lee:mailto:ann@example.org",
+            ),
+            ("20251201T100000Z", "ATTENDEE:mailto:ann@example.org"),
+            ("20250901T100000Z", "ATTENDEE;CN=Bob:mailto:bob@example.org"),
+        ];
+        for order in [
+            [0, 1, 2, 3],
+            [0, 2, 1, 3],
+            [2, 0, 1, 3],
+            [2, 1, 0, 3],
+            [3, 1, 2, 0],
+        ] {
+            let cal = store
+                .add_calendar(account, &format!("/{order:?}/"), "Work")
+                .unwrap();
+            for index in order {
+                let (start, attendee) = events[index];
+                meet(&store, cal, &index.to_string(), start, attendee);
+            }
+            assert_eq!(
+                suggested(&store, cal, "2026-01-01T00:00:00Z"),
+                [
+                    person("ann@example.org", Some("Ann Lee")),
+                    person("bob@example.org", Some("Bob")),
+                ],
+                "{order:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_schema_refuses_a_contact_learned_twice_or_named_by_its_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+        let other = store.add_calendar(account, "/other/", "Other").unwrap();
+        let insert = |cal: CalendarId, address: &str, name: Option<&str>| {
+            store.conn.execute(
+                "INSERT INTO learned_contacts
+                     (calendar_id, address, name, first_at, reached_at, last_at, named_at)
+                 VALUES (?1, ?2, ?3, 1, 1, 1, ?4)",
+                params![cal.0, address, name, name.map(|_| 1)],
+            )
+        };
+        insert(cal, "ann@example.org", Some("Ann")).unwrap();
+        insert(cal, "bob@example.org", None).unwrap();
+        insert(other, "ann@example.org", Some("Ann")).unwrap();
+        assert!(insert(cal, "ANN@example.org", Some("Ann")).is_err());
+        assert!(insert(cal, "BOB@example.org", None).is_err());
+        assert!(insert(cal, "cat@example.org", Some("Cat@example.org")).is_err());
+    }
+
+    #[test]
+    fn contacts_learned_by_version_1_are_merged_per_address_and_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        let store = Store::open_with(&path, &MIGRATIONS[..1]).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+        let other = store.add_calendar(account, "/other/", "Other").unwrap();
+        store
+            .conn
+            .execute("UPDATE calendars SET contacts_filled = 1", [])
+            .unwrap();
+        let at = |time: &str| time.parse::<Timestamp>().unwrap().as_second();
+        for (cal, address, time, name) in [
+            // Met by one name, then by another, then invited without any.
+            (cal, "Ann@example.org", "2025-01-01T10:00:00Z", Some("Ann")),
+            (cal, "Ann@example.org", "2025-01-02T10:00:00Z", Some("Ann")),
+            (
+                cal,
+                "Ann@example.org",
+                "2025-02-01T10:00:00Z",
+                Some("Ann Lee"),
+            ),
+            (cal, "ann@example.org", "2025-06-01T10:00:00Z", None),
+            (cal, "bob@example.org", "2025-03-01T10:00:00Z", Some("Bob")),
+            (
+                cal,
+                "bob@example.org",
+                "2025-04-01T10:00:00Z",
+                Some("BOB@example.org"),
+            ),
+            // Planned far ahead, which must not hide the meeting in May.
+            (cal, "bob@example.org", "2025-05-01T10:00:00Z", Some("Bob")),
+            (cal, "bob@example.org", "2999-01-01T10:00:00Z", Some("Bob")),
+            (cal, "cat@example.org", "2025-01-01T10:00:00Z", None),
+            (
+                cal,
+                "cat@example.org",
+                "2025-04-15T10:00:00Z",
+                Some("cat@example.org"),
+            ),
+            (cal, "dan@example.org", "2025-01-05T10:00:00Z", Some(" ")),
+            (other, "ann@example.org", "2025-01-01T10:00:00Z", None),
+        ] {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO learned_contacts (calendar_id, address, at, name)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![cal.0, address, at(time), name],
+                )
+                .unwrap();
+        }
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            learned(&store, cal),
+            [
+                person("Ann@example.org", Some("Ann")),
+                person("Ann@example.org", Some("Ann Lee")),
+                person("bob@example.org", Some("Bob")),
+                person("cat@example.org", None),
+                person("dan@example.org", None),
+            ]
+        );
+        assert_eq!(learned(&store, other), [person("ann@example.org", None)]);
+        let ann = person("Ann@example.org", Some("Ann Lee"));
+        let bob = person("bob@example.org", Some("Bob"));
+        let cat = person("cat@example.org", None);
+        let dan = person("dan@example.org", None);
+        assert_eq!(
+            suggested(&store, cal, "2026-01-01T00:00:00Z"),
+            [ann.clone(), bob.clone(), cat.clone(), dan.clone()]
+        );
+        assert_eq!(
+            suggested(&store, cal, "2999-02-01T00:00:00Z"),
+            [bob, ann, cat, dan]
+        );
+        let backups = fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                !name.to_string_lossy().starts_with("tca.db-") && name != "tca.db"
+            })
+            .count();
+        assert_eq!(backups, 1);
     }
 
     #[test]
