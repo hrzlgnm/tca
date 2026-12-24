@@ -1094,16 +1094,7 @@ impl Store {
         // The write lock first: nothing may be learned between the checks
         // and the edit.
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let learned: Option<String> = tx.query_row(
-            "SELECT ifnull(
-                 (SELECT learned_address FROM learned_contact_edits
-                   WHERE calendar_id = ?1 AND address = ?2),
-                 (SELECT address FROM learned_contacts
-                   WHERE calendar_id = ?1 AND address = ?2))",
-            params![calendar.0, address],
-            |row| row.get(0),
-        )?;
-        let Some(learned) = learned else {
+        let Some(learned) = learned_address(&tx, calendar, address)? else {
             return Ok(ContactEditOutcome::UnknownContact);
         };
         let taken: bool = tx.query_row(
@@ -1132,6 +1123,40 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(ContactEditOutcome::Saved)
+    }
+
+    /// Deletes the contact `calendar` knows by `address`, found as
+    /// [`Self::edit_learned_contact`] finds it, with its edit. No Event
+    /// brings it back, under the address it was learned with or the edited
+    /// one. Returns whether there was one.
+    pub fn delete_learned_contact(
+        &self,
+        calendar: CalendarId,
+        address: &str,
+    ) -> Result<bool, StoreError> {
+        self.fill_contacts(calendar)?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let Some(learned) = learned_address(&tx, calendar, address)? else {
+            return Ok(false);
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO forgotten_contacts (calendar_id, address)
+             SELECT ?1, ?2
+             UNION ALL
+             SELECT calendar_id, address FROM learned_contact_edits
+              WHERE calendar_id = ?1 AND learned_address = ?2",
+            params![calendar.0, learned],
+        )?;
+        tx.execute(
+            "DELETE FROM learned_contact_edits WHERE calendar_id = ?1 AND learned_address = ?2",
+            params![calendar.0, learned],
+        )?;
+        tx.execute(
+            "DELETE FROM learned_contacts WHERE calendar_id = ?1 AND address = ?2",
+            params![calendar.0, learned],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Learns, once per Calendar, from the resources stored before contacts
@@ -1177,6 +1202,13 @@ impl Store {
                 .map(|person| (person.address.clone(), person.name.clone())),
         );
         let tx = self.conn.unchecked_transaction()?;
+        // Inviting someone is the user's own word that they want them back.
+        for person in &people {
+            tx.execute(
+                "DELETE FROM forgotten_contacts WHERE calendar_id = ?1 AND address = ?2",
+                params![calendar.0, person.address],
+            )?;
+        }
         note_contacts(&tx, calendar, &people, now.as_second(), now.as_second())?;
         tx.commit()?;
         Ok(())
@@ -3876,6 +3908,24 @@ pub enum ContactEditOutcome {
     AddressTaken,
 }
 
+/// The address `calendar` learned the contact at `address` with: `address` is
+/// the one it is shown with, or else the learned one itself.
+fn learned_address(
+    conn: &Connection,
+    calendar: CalendarId,
+    address: &str,
+) -> Result<Option<String>, StoreError> {
+    Ok(conn.query_row(
+        "SELECT ifnull(
+             (SELECT learned_address FROM learned_contact_edits
+               WHERE calendar_id = ?1 AND address = ?2),
+             (SELECT address FROM learned_contacts
+               WHERE calendar_id = ?1 AND address = ?2))",
+        params![calendar.0, address],
+        |row| row.get(0),
+    )?)
+}
+
 /// Learns the people an Event resource names as its Calendar's contacts;
 /// called wherever a resource is stored, in the same transaction. One no
 /// parser reads, or without an Occurrence, teaches nothing.
@@ -3936,7 +3986,8 @@ fn learnable_people(people: impl Iterator<Item = (String, Option<String>)>) -> V
 /// Notes that `calendar` met or invited `people`, as [`learnable_people`]
 /// gives them, at `at`; `now` tells whether that is still to come. The one
 /// way anybody is learned, so the one place that leaves out a contact the
-/// user edited, by the address it was learned with and by the one it has now.
+/// user edited or deleted, by the address it was learned with and by the
+/// edited one.
 fn note_contacts(
     conn: &Connection,
     calendar: CalendarId,
@@ -3958,12 +4009,14 @@ fn note_contacts(
               named_first_at, named_reached_at, named_last_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
-    let mut pinned = conn.prepare_cached(
+    let mut settled = conn.prepare_cached(
         "SELECT 1 FROM learned_contact_edits
-          WHERE calendar_id = ?1 AND (learned_address = ?2 OR address = ?2)",
+          WHERE calendar_id = ?1 AND (learned_address = ?2 OR address = ?2)
+         UNION ALL
+         SELECT 1 FROM forgotten_contacts WHERE calendar_id = ?1 AND address = ?2",
     )?;
     for LearnedContact { address, name } in people {
-        if pinned.exists(params![calendar.0, address])? {
+        if settled.exists(params![calendar.0, address])? {
             continue;
         }
         // Every row of a person keeps the first spelling of the address.

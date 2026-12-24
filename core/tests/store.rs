@@ -301,6 +301,7 @@ fn a_fresh_store_is_created_at_version_4_without_a_backup() {
         ),
         ("category_colors", "name color"),
         ("default_calendar", "singleton calendar_id"),
+        ("forgotten_contacts", "calendar_id address"),
         (
             "last_used_choice",
             "singleton customer_id customer project_id project subproject_id subproject \

@@ -40,6 +40,7 @@ export const commands = {
 	listAttendeeSuggestions: (calendarId: number, now: string, options?: InvokeOptions) => __TAURI_INVOKE<PersonSuggestion[]>("list_attendee_suggestions", { calendarId, now }, options),
 	listLearnedContacts: (options?: InvokeOptions) => __TAURI_INVOKE<LearnedContactView[]>("list_learned_contacts", undefined, options),
 	editLearnedContact: (calendarId: number, email: string, newEmail: string, name: string | null, options?: InvokeOptions) => __TAURI_INVOKE<LearnedContactView>("edit_learned_contact", { calendarId, email, newEmail, name }, options),
+	deleteLearnedContact: (calendarId: number, email: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_learned_contact", { calendarId, email }, options),
 	setCategoryColor: (name: string, color: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_category_color", { name, color }, options),
 	setCalendarHidden: (calendarId: number, hidden: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_calendar_hidden", { calendarId, hidden }, options),
 	setCalendarDefault: (calendarId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_calendar_default", { calendarId }, options),

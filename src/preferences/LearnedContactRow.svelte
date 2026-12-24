@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 
 <!-- One learned contact: its name and email address, edited in place
-     and saved together. -->
+     and saved together, or deleted. -->
 <script lang="ts">
   import { tick } from 'svelte'
   import { commands, type LearnedContactView } from '../contract'
@@ -13,12 +13,14 @@
     id,
     pending,
     onsaved,
+    ondeleted,
   }: {
     contact: LearnedContactView
     /** Names this row among all of them, whatever its address becomes. */
     id: string
     pending: Pending<string>
     onsaved: (contact: LearnedContactView) => void
+    ondeleted: () => void
   } = $props()
 
   // What the user typed and has not saved; without it a field shows the
@@ -29,10 +31,20 @@
   const email = $derived(emailDraft ?? contact.email)
   const failure = $derived(pending.failure(id))
 
-  async function save() {
+  // The same address may be a contact of several Calendars.
+  const label = $derived(`${contact.email} in ${contact.calendarName}`)
+
+  async function run(step: () => Promise<void>) {
     if (pending.running(id)) return
     const focused = document.activeElement as HTMLElement | null
-    await pending.runFor(id, async () => {
+    await pending.runFor(id, step)
+    await tick()
+    // Disabling the form while it ran dropped the focus on the page.
+    if (document.activeElement === document.body) focused?.focus()
+  }
+
+  const save = () =>
+    run(async () => {
       const saved = await commands.editLearnedContact(
         contact.calendarId,
         contact.email,
@@ -43,9 +55,16 @@
       // Only a saved edit is dropped: a refused one stays, to be fixed.
       nameDraft = emailDraft = null
     })
-    await tick()
-    // Disabling the form while it saved dropped the focus on the page.
-    if (document.activeElement === document.body) focused?.focus()
+
+  async function remove() {
+    const ok = window.confirm(
+      `Delete ${label}? It comes back only if you invite this address again.`,
+    )
+    if (!ok) return
+    await run(async () => {
+      await commands.deleteLearnedContact(contact.calendarId, contact.email)
+      ondeleted()
+    })
   }
 </script>
 
@@ -56,7 +75,7 @@
         Name
         <input
           type="text"
-          aria-label={`Name of ${contact.email}`}
+          aria-label={`Name of ${label}`}
           autocomplete="off"
           spellcheck="false"
           value={name}
@@ -68,7 +87,7 @@
         <input
           type="text"
           inputmode="email"
-          aria-label={`Email address of ${contact.email}`}
+          aria-label={`Email address of ${label}`}
           autocomplete="off"
           autocapitalize="off"
           spellcheck="false"
@@ -76,7 +95,10 @@
           oninput={(event) => (emailDraft = event.currentTarget.value)}
         />
       </label>
-      <button type="submit" aria-label={`Save ${contact.email}`}>Save</button>
+      <button type="submit" aria-label={`Save ${label}`}>Save</button>
+      <button type="button" class="quiet delete" aria-label={`Delete ${label}`} onclick={remove}>
+        Delete
+      </button>
       {#if contact.edited}<span class="badge">Edited</span>{/if}
     </fieldset>
   </form>
@@ -87,7 +109,7 @@
   /* The last column holds the badge, kept free without one so that every
      row's fields line up. */
   fieldset {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto 3.5rem;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto 3.5rem;
     align-items: end;
   }
   label {

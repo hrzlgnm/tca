@@ -11,3 +11,11 @@ CREATE TABLE learned_contact_edits (
     UNIQUE (calendar_id, learned_address),
     UNIQUE (calendar_id, address)
 ) STRICT;
+
+-- The addresses of the contacts the user deleted: no Event teaches a Calendar
+-- about one again. Inviting someone at the address takes it off the list.
+CREATE TABLE forgotten_contacts (
+    calendar_id INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE,
+    address TEXT NOT NULL COLLATE NOCASE,
+    UNIQUE (calendar_id, address)
+) STRICT;

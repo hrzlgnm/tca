@@ -115,7 +115,7 @@ test('the Learned contacts tab lists them afresh, alone, and locks the tabs whil
   expect(await screen.findByDisplayValue('ann@example.org')).toBeTruthy()
   for (const name of [...PREFERENCES, ...ACCOUNTS]) expect(heading(name)).toBeNull()
 
-  await fireEvent.click(screen.getByRole('button', { name: 'Save ann@example.org' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Save ann@example.org in Work' }))
   await vi.waitFor(() => expect(tab('Accounts').disabled).toBe(true))
   save({ ...aContact, edited: true })
   await vi.waitFor(() => expect(tab('Accounts').disabled).toBe(false))

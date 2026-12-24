@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
-import { expect, test, vi } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import LearnedContacts from './LearnedContacts.svelte'
 import { useFakeCore } from '../accounts/testing'
 import type { LearnedContactView } from '../contract'
 
 const { serve } = useFakeCore()
+
+afterEach(() => vi.restoreAllMocks())
 
 const contact = (over: Partial<LearnedContactView> = {}): LearnedContactView => ({
   calendarId: 1,
@@ -19,10 +21,11 @@ const contact = (over: Partial<LearnedContactView> = {}): LearnedContactView => 
 })
 
 const nameOf = (email: string) =>
-  screen.getByRole('textbox', { name: `Name of ${email}` }) as HTMLInputElement
+  screen.getByRole('textbox', { name: `Name of ${email} in Work` }) as HTMLInputElement
 const emailOf = (email: string) =>
-  screen.getByRole('textbox', { name: `Email address of ${email}` }) as HTMLInputElement
-const saveOf = (email: string) => screen.getByRole('button', { name: `Save ${email}` })
+  screen.getByRole('textbox', { name: `Email address of ${email} in Work` }) as HTMLInputElement
+const saveOf = (email: string) => screen.getByRole('button', { name: `Save ${email} in Work` })
+const deleteOf = (email: string) => screen.getByRole('button', { name: `Delete ${email} in Work` })
 const type = (field: HTMLInputElement, value: string) =>
   fireEvent.input(field, { target: { value } })
 
@@ -119,7 +122,7 @@ test('a refused save shows why, keeps what was typed and can be retried', async 
 test('nothing learned yet says so', async () => {
   serve({ list_learned_contacts: () => [] })
   render(LearnedContacts)
-  expect(await screen.findByText(/no learned contacts yet/i)).toBeTruthy()
+  expect(await screen.findByText(/no learned contacts/i)).toBeTruthy()
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
@@ -131,6 +134,62 @@ test('a failed read is an error, not an empty list', async () => {
   })
   render(LearnedContacts)
   expect((await screen.findByRole('alert')).textContent).toBe('store boom')
-  expect(screen.queryByText(/no learned contacts yet/i)).toBeNull()
+  expect(screen.queryByText(/no learned contacts/i)).toBeNull()
   expect(screen.queryByText(/loading/i)).toBeNull()
+})
+
+test('deleting asks first, then drops only that contact', async () => {
+  const calls = serve({
+    list_learned_contacts: () => [
+      contact(),
+      contact({ email: 'bob@example.org', name: 'Bob' }),
+      contact({ calendarId: 2, calendarName: 'Home' }),
+    ],
+    delete_learned_contact: () => null,
+  })
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true)
+  render(LearnedContacts)
+  await screen.findByDisplayValue('Bob')
+  await type(nameOf('bob@example.org'), 'Bobby')
+
+  await fireEvent.click(deleteOf('ann@example.org'))
+  expect(calls.some(([command]) => command === 'delete_learned_contact')).toBe(false)
+
+  deleteOf('ann@example.org').focus()
+  await fireEvent.click(deleteOf('ann@example.org'))
+  await vi.waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'Delete ann@example.org in Work' })).toBeNull(),
+  )
+  expect(calls).toContainEqual([
+    'delete_learned_contact',
+    { calendarId: 1, email: 'ann@example.org' },
+  ])
+  expect(confirm.mock.calls[0][0]).toMatch(/ann@example.org/)
+  // The next row takes the focus and keeps what is typed in it.
+  await vi.waitFor(() => expect(document.activeElement).toBe(deleteOf('bob@example.org')))
+  expect(nameOf('bob@example.org').value).toBe('Bobby')
+
+  await fireEvent.click(deleteOf('bob@example.org'))
+  await vi.waitFor(() => expect(screen.queryByRole('region', { name: 'Work' })).toBeNull())
+  await fireEvent.click(screen.getByRole('button', { name: 'Delete ann@example.org in Home' }))
+  expect(await screen.findByText(/no learned contacts/i)).toBeTruthy()
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Learned contacts' })),
+  )
+})
+
+test('a failed delete keeps the contact and shows why', async () => {
+  serve({
+    list_learned_contacts: () => [contact()],
+    delete_learned_contact: () => {
+      throw { kind: 'internal', message: 'store boom' }
+    },
+  })
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  render(LearnedContacts)
+  await screen.findByDisplayValue('Ann')
+  deleteOf('ann@example.org').focus()
+  await fireEvent.click(deleteOf('ann@example.org'))
+  expect((await screen.findByRole('alert')).textContent).toBe('store boom')
+  await vi.waitFor(() => expect(document.activeElement).toBe(deleteOf('ann@example.org')))
 })

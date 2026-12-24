@@ -2780,6 +2780,22 @@ pub fn edit_learned_contact(
     }
 }
 
+/// Deletes the contact a Calendar knows by `email`, for good: only the user
+/// inviting that address again brings it back. Purely local, so any
+/// Calendar's contacts may be deleted, a Read-only one's too.
+pub fn delete_learned_contact(
+    store: &Store,
+    calendar_id: i64,
+    email: &str,
+) -> Result<(), ApiError> {
+    if store.delete_learned_contact(CalendarId::from_raw(calendar_id), email)? {
+        return Ok(());
+    }
+    Err(ApiError::not_found(format!(
+        "that Calendar has no learned contact {email}"
+    )))
+}
+
 /// Sets a Category's local display colour, or clears it with `None`. The
 /// colour never reaches the server: it is a display preference only.
 pub fn set_category_color(

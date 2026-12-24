@@ -136,6 +136,18 @@ pub async fn edit_learned_contact(
 }
 
 #[tauri::command]
+pub async fn delete_learned_contact(
+    accounts: Shared<'_>,
+    calendar_id: i64,
+    email: String,
+) -> Result<(), ApiError> {
+    with_store(&accounts, move |store| {
+        contract::delete_learned_contact(store, calendar_id, &email)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn set_category_color(
     app: AppHandle,
     accounts: Shared<'_>,

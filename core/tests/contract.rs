@@ -9260,6 +9260,74 @@ fn an_edited_contact_survives_a_restart_but_not_its_account() {
     assert_eq!(contract::list_learned_contacts(&f.store).unwrap(), []);
 }
 
+#[test]
+fn events_never_bring_a_deleted_contact_back() {
+    let f = fixture();
+    let cal = empty_calendar(&f, "people");
+    let home = empty_calendar(&f, "home");
+    meet(&f, home, "ann", ANN);
+    meet(&f, cal, "ann", ANN);
+    meet(&f, cal, "bob", BOB);
+    edit_contact(&f, cal, "ann@example.org", "new@example.org", Some("Ann")).unwrap();
+    let delete = |email: &str| contract::delete_learned_contact(&f.store, cal.raw(), email);
+    delete("NEW@example.org").unwrap();
+    delete("bob@example.org").unwrap();
+    assert_eq!(contacts_of(&f, cal), []);
+
+    // Neither the address she was learned with nor the edited one returns.
+    store_people(
+        &f,
+        cal,
+        "later",
+        &[
+            "DTSTART:20261201T100000Z",
+            ANN,
+            "ATTENDEE;CN=New:mailto:New@example.org",
+            BOB,
+            "ATTENDEE;CN=Cat:mailto:cat@example.org",
+        ],
+    );
+    assert_eq!(
+        suggested(&f, cal),
+        json!([{ "email": "cat@example.org", "name": "Cat" }])
+    );
+    assert_eq!(contacts_of(&f, cal).len(), 1);
+    // Another Calendar's contact is another contact.
+    assert_eq!(contacts_of(&f, home).len(), 1);
+
+    for (calendar, email) in [(cal.raw(), "bob@example.org"), (9999, "cat@example.org")] {
+        let err = contract::delete_learned_contact(&f.store, calendar, email).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::NotFound);
+    }
+}
+
+#[test]
+fn inviting_a_deleted_contact_learns_it_anew() {
+    let mut f = fixture();
+    let cal = calendar_with_ann_and_bob(&f);
+    contract::delete_learned_contact(&f.store, cal.raw(), "ann@example.org").unwrap();
+    assert_eq!(suggested_now(&f, cal), ["bob@example.org"]);
+    contract::update_event(
+        &mut f.store,
+        &id(cal, "mine", None),
+        &inviting(vec![invited("ann@example.org")]),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    assert_eq!(
+        suggested_now(&f, cal),
+        ["ann@example.org", "bob@example.org"]
+    );
+    // Her old name was forgotten, and Events teach about her again.
+    assert_eq!(contacts_of(&f, cal)[0].name, None);
+    let start = from_now(-24 * 60).strftime("DTSTART:%Y%m%dT%H%M%SZ");
+    store_people(&f, cal, "again", &[&start.to_string(), ANN]);
+    let listed = contacts_of(&f, cal);
+    assert_eq!(listed[0].name.as_deref(), Some("Ann Lee"));
+    assert!(!listed[0].edited);
+}
+
 /// A Calendar on a scheduling server whose people were met before today:
 /// Ann long ago, Bob yesterday.
 fn calendar_with_ann_and_bob(f: &Fixture) -> CalendarId {
