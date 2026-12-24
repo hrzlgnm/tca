@@ -9196,6 +9196,44 @@ fn an_edited_contact_of_a_planned_event_waits_for_its_start() {
 }
 
 #[test]
+fn inviting_an_edited_contact_of_a_planned_event_suggests_it_at_once() {
+    // By the address it is shown with, or by the one it was learned with.
+    for invited_as in ["NEW@example.org", "eve@example.org"] {
+        let mut f = fixture();
+        let cal = calendar_with_ann_and_bob(&f);
+        let eve = "ATTENDEE;CN=Eve:mailto:eve@example.org";
+        let evie = "ATTENDEE;CN=Evie:mailto:eve@example.org";
+        store_people(&f, cal, "plan", &["DTSTART:29990101T100000Z", eve]);
+        store_people(&f, cal, "plan-2", &["DTSTART:29990201T100000Z", evie]);
+        edit_contact(&f, cal, "eve@example.org", "new@example.org", Some("Eva")).unwrap();
+        assert_eq!(
+            suggested_now(&f, cal),
+            ["bob@example.org", "ann@example.org"]
+        );
+        let someone = AttendeeInput {
+            name: Some("Someone".into()),
+            ..invited(invited_as)
+        };
+        contract::update_event(
+            &mut f.store,
+            &id(cal, "mine", None),
+            &inviting(vec![someone]),
+            Scope::All,
+            "UTC",
+        )
+        .unwrap();
+        assert_eq!(
+            suggested_now(&f, cal),
+            ["new@example.org", "bob@example.org", "ann@example.org"],
+            "invited as {invited_as}"
+        );
+        let listed = contacts_of(&f, cal);
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[2].name.as_deref(), Some("Eva"));
+    }
+}
+
+#[test]
 fn a_contact_edited_to_the_users_own_address_is_listed_but_not_suggested() {
     let f = fixture();
     let cal = empty_calendar(&f, "people");

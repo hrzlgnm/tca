@@ -1189,7 +1189,9 @@ impl Store {
         Ok(())
     }
 
-    /// Remembers that the user invited `people` in `calendar` at `now`.
+    /// Remembers that the user invited `people` in `calendar` at `now`. Of a
+    /// contact they edited, that changes only when one known from Events
+    /// still to come is first suggested: now.
     pub fn record_invited(
         &self,
         calendar: CalendarId,
@@ -1207,6 +1209,21 @@ impl Store {
             tx.execute(
                 "DELETE FROM forgotten_contacts WHERE calendar_id = ?1 AND address = ?2",
                 params![calendar.0, person.address],
+            )?;
+            // The contact shown with the address, or else the one learned
+            // with it. One already met keeps its times, and so its place.
+            tx.execute(
+                "WITH pinned AS (
+                     SELECT learned_address FROM learned_contact_edits
+                      WHERE calendar_id = ?1 AND (address = ?2 OR learned_address = ?2)
+                      ORDER BY address = ?2 DESC LIMIT 1)
+                 UPDATE learned_contacts SET first_at = ?3, reached_at = ?3
+                  WHERE calendar_id = ?1
+                    AND address = (SELECT learned_address FROM pinned)
+                    AND (SELECT min(first_at) FROM learned_contacts
+                          WHERE calendar_id = ?1
+                            AND address = (SELECT learned_address FROM pinned)) > ?3",
+                params![calendar.0, person.address, now.as_second()],
             )?;
         }
         note_contacts(&tx, calendar, &people, now.as_second(), now.as_second())?;
