@@ -203,6 +203,7 @@
           anchor={accountsAnchor}
           label="Accounts"
           width="60%"
+          minWidth={960}
           onclose={closeAccounts}
           closeOnOutsidePointer={false}
           modal={true}

@@ -211,12 +211,13 @@
 }
 
 /* Each kind takes an equal share, and its picker fills it: a long chosen
-   label must not squeeze the other picker. */
+   label must not squeeze the other picker. The basis is what the row counts
+   when it wraps: at zero it would squeeze the pickers to slivers instead. */
 :where(.accounts) .reminder-kind {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex: 1;
+  flex: 1 1 14rem;
   min-width: 0;
 }
 :where(.accounts) .reminder-kind .picker {
