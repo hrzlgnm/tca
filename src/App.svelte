@@ -202,7 +202,7 @@
         <Popover
           anchor={accountsAnchor}
           label="Accounts"
-          width="50%"
+          width="60%"
           onclose={closeAccounts}
           closeOnOutsidePointer={false}
           modal={true}
@@ -237,7 +237,7 @@
   }
   .next,
   .startup {
-    max-width: 36rem;
+    max-width: 48rem;
     margin: 0 auto;
     padding: 0 1rem;
   }

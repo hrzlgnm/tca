@@ -148,3 +148,38 @@ test('a failed Calendar list does not discard the Accounts that loaded', async (
   expect(await screen.findByText('Work')).toBeTruthy()
   expect(await screen.findByRole('alert')).toBeTruthy()
 })
+
+test.each([
+  { list: 'no Account', accounts: [] },
+  { list: 'an existing Account', accounts: [oneAccount] },
+])('with $list, the setup form comes before everything it lists', async ({ accounts }) => {
+  serve({ list_accounts: () => accounts })
+  const { container } = render(Accounts)
+  await vi.waitFor(() => expect(screen.queryByText('Loading accounts…')).toBeNull())
+
+  const later = ['Subscriptions', 'Categories', 'Known words', 'Reminders'].map((name) =>
+    screen.getByRole('heading', { name }),
+  )
+  if (accounts.length) {
+    later.unshift(screen.getByText(oneAccount.emailAddress, { selector: '.name' }))
+  }
+  const order = [
+    screen.getByRole('heading', { name: 'Accounts' }),
+    field(/add calendar via email or server/i),
+    ...later,
+  ]
+  const inDocument = [...container.querySelectorAll<HTMLElement>('*')]
+  expect(inDocument.filter((element) => order.includes(element))).toEqual(order)
+})
+
+test('a failed Account list says so above the setup form', async () => {
+  serve({
+    list_accounts: () => {
+      throw { kind: 'store', message: 'the store is busy', tried: [] }
+    },
+  })
+  render(Accounts)
+  const alert = await screen.findByRole('alert')
+  const address = field(/add calendar via email or server/i)
+  expect(alert.compareDocumentPosition(address) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+})

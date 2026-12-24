@@ -130,6 +130,8 @@
     <p class="error" role="alert">{listError.message}</p>
   {/if}
 
+  <AccountSetup {access} />
+
   {#if accounts.length}
     <ul>
       {#each accounts as account (account.id)}
@@ -155,13 +157,11 @@
   <KnownWords bind:working={knownWordsWorking} />
 
   <ReminderSound bind:working={reminderSoundWorking} />
-
-  <AccountSetup {access} />
 </section>
 
 <style>
   .accounts {
-    max-width: 36rem;
+    max-width: 48rem;
     margin: 2rem auto;
     padding: 0 1rem;
   }
