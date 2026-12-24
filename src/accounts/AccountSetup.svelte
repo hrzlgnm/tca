@@ -111,10 +111,3 @@
   {/if}
   {#if access.pending.notice}<p role="status">{access.pending.notice}</p>{/if}
 </form>
-
-<style>
-  /* First under the heading, which already spaces it. */
-  .setup {
-    margin-top: 0;
-  }
-</style>

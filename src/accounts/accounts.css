@@ -34,6 +34,11 @@
 :where(.accounts) .setup {
   margin-top: 1rem;
 }
+/* The Account setup form right under the heading, which already spaces it;
+   below a loading status or an error it keeps its gap. */
+:where(.accounts) > h1 + .setup {
+  margin-top: 0;
+}
 :where(.accounts) fieldset {
   border: 0;
   margin: 0;
