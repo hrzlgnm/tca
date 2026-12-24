@@ -110,7 +110,7 @@
           oninput={(event) => (aliasDraft = event.currentTarget.value)}
         />
         <button type="submit" aria-label={`Save alias email addresses for ${account.emailAddress}`}>
-          Save aliases
+          Save
         </button>
       </div>
       <p class="meta" id={`aliases-help-${account.id}`}>

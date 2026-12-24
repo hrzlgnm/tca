@@ -472,14 +472,18 @@ fn safe_address(address: &str) -> bool {
 }
 
 /// The address the iTIP request names as organizer: the first of the
-/// [`account_addresses`] the request can carry, else the Account's email when that one can.
-/// An address the request cannot carry is skipped, not the whole fallback.
+/// [`account_addresses`] the request can carry. An address it cannot carry is
+/// skipped; when that leaves none of the principal's, the Account's email
+/// address goes before the aliases the user added.
 fn organizer_address(account: &StoredAccount) -> Option<String> {
-    let email_address = &account.account.email_address;
-    account_addresses(account)
-        .into_iter()
+    let known = account_addresses(account);
+    let (principal, rest) = known.split_at(account.user_addresses.len());
+    principal
+        .iter()
+        .chain([&account.account.email_address])
+        .chain(rest)
         .find(|address| safe_address(address))
-        .or_else(|| safe_address(email_address).then(|| email_address.to_owned()))
+        .cloned()
 }
 
 /// One attendee's answer: busy periods, or why nothing is known.
@@ -1201,6 +1205,11 @@ mod tests {
         assert_eq!(
             organizer(&["mailto:first@example.org"], "me@example.org", alias).as_deref(),
             Some("mailto:first@example.org")
+        );
+        // The email address still comes first when the server's can't be used.
+        assert_eq!(
+            organizer(&["urn:uuid:1"], "me@example.org", alias).as_deref(),
+            Some("me@example.org")
         );
     }
 
