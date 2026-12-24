@@ -27,14 +27,15 @@ The webview may only ever display tca itself. WebKitGTK can answer a link droppe
 
 ## Consequences
 
-- **Reopening this is deliberate.** An "open in browser" link goes through a reviewed opener mechanism, never webview navigation. File import by drop, deep links or a second window each need this ADR revisited; opening an `.ics` by argument is handled (it queues an import, never a navigation), and layer 1 stays in every case.
+- **Meeting links open outside tca, from Rust** (issue #639). Join opens an Event's meeting in the system's default browser and Copy puts its link on the clipboard. The webview only names the Occurrence; Rust looks the link up in the Store, and the core returns only `https://` links it recognizes as meetings. This narrows what a script in the page can have opened but does not rule out an address of its choice: it could create an Event with one that passes for a meeting link (any `meet.` server does), then join it. An error is shown when no launcher works or it fails at once; one that fails later goes unnoticed. The notification's Join and Copy never pass through the webview. The clipboard plugin is registered but the webview has no permission for it; the opener plugin is used as a function and not registered at all.
+- **Reopening this is deliberate.** Any other "open in browser" link goes through a reviewed mechanism like that one, never webview navigation. File import by drop, deep links or a second window each need this ADR revisited; opening an `.ics` by argument is handled (it queues an import, never a navigation), and layer 1 stays in every case.
 - **Capabilities stay at `core:default`.** No opener, fs, http or shell permission.
 - **The week view's own drags are unaffected.** They use pointer events, which the guard never sees.
 - **Observed engine behaviour** (WebKitGTK 2.52.6, X11, bundled build, December 2026). Links, text and files dropped from a GTK application onto the page, including during startup, did not navigate even without these layers, so this version does not show the quirk that prompted the decision. Navigation by `location`, link, form and meta refresh did replace tca before this change and no longer does. A dropped file is listed as `text/uri-list` with its value withheld rather than under `Files`, which is how the guard tells it from a link. Dropping text or a link into a text field inserts it; a file does nothing there either. Checked by hand as well on Wayland with WebKitGTK 2.54.3, dragging from Firefox and the GNOME file manager: tca stayed in place. Whether that version navigates without these layers was not tested.
 
 ## Non-goals
 
-- Importing files by dropping them, and opening external links: both need their own design.
+- Importing files by dropping them, and opening external links other than meetings: both need their own design.
 - Fixing WebKitGTK. We defend against the engine rather than depend on a fix.
 - Verifying drops on macOS and Windows, beyond not breaking the build or the app's own gestures.
 - Native dialogs and other windows of the system.

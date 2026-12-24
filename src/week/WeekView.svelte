@@ -2058,6 +2058,18 @@
     if (result) await refreshDetail()
   }
 
+  /** Names the Occurrence only: the shell looks its link up (ADR 0012). */
+  async function runMeetingAction({ id }: OccurrenceView, action: 'join' | 'copy') {
+    const joins = action === 'join'
+    try {
+      await (joins ? commands.joinMeeting(id, zone) : commands.copyMeeting(id, zone))
+      if (!joins) say('Copied the meeting link')
+    } catch (err) {
+      const failed = joins ? 'Could not open the meeting' : 'Could not copy the meeting link'
+      sayError(`${failed}. ${apiError(err).message}`)
+    }
+  }
+
   /** Settles a Conflict; the core's announcement re-reads the week. */
   let settling = $state(false)
   async function settle(changeId: number, how: 'retry' | 'discard') {
@@ -3860,12 +3872,6 @@
       listReminders(() => commands.summaryReminders(id)),
     )
     const stopIcs = onCoreEvent(events.icsOpened, () => void drainOpenedIcs())
-    const stopJoin = onCoreEvent<string>(events.joinMeeting, (url) => {
-      window.open(url, '_blank', 'noopener,noreferrer')
-    })
-    const stopCopy = onCoreEvent<string>(events.copyMeeting, (url) => {
-      void navigator.clipboard?.writeText(url)
-    })
     // The range reload keeps an open popover's occurrence but not its
     // detail: a Reply settled in the background must refresh it too, or it
     // would stay "pending" (and hide Retry) until reopened.
@@ -3988,8 +3994,6 @@
       stopOpen.then((unlisten) => unlisten())
       stopReminders.then((unlisten) => unlisten())
       stopIcs.then((unlisten) => unlisten())
-      stopJoin.then((unlisten) => unlisten())
-      stopCopy.then((unlisten) => unlisten())
       stopCalendar.then((unlisten) => unlisten())
       stopSync.then((unlisten) => unlisten())
       stopOutcome.then((unlisten) => unlisten())
@@ -4776,6 +4780,8 @@
           editing?.occurrence && void dismissChanges(editing.occurrence, shown)}
         {settling}
         onresend={(address) => editing?.occurrence && resend(editing.occurrence, address)}
+        onmeeting={(action) =>
+          editing?.occurrence && void runMeetingAction(editing.occurrence, action)}
       />
     {/key}
   {/if}

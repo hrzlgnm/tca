@@ -115,6 +115,7 @@
     onreply,
     onretry,
     onresend,
+    onmeeting,
     onsettle,
     ondismisschanges,
     settling = false,
@@ -151,6 +152,8 @@
     onretry?: () => void
     /** Sends an attendee's failed Invitation again. */
     onresend?: (address: string) => void
+    /** Opens the meeting in the browser, or copies its link. */
+    onmeeting?: (action: 'join' | 'copy') => void
     /** Settles the Conflict on the Event: sends the change again, or drops it. */
     onsettle?: (changeId: number, how: 'retry' | 'discard') => void
     /** The user has seen what the organizer changed, as listed. */
@@ -1492,16 +1495,9 @@
               : '; Delete removes it. The server may tell the others.'}
       </p>
       {#if detail?.meetingUrl}
-        <div class="actions">
-          <button
-            type="button"
-            onclick={() => window.open(detail.meetingUrl!, '_blank', 'noopener,noreferrer')}
-          >
-            Join
-          </button>
-          <button type="button" onclick={() => navigator.clipboard?.writeText(detail.meetingUrl!)}>
-            Copy
-          </button>
+        <div class="actions" role="group" aria-label="Meeting">
+          <button type="button" onclick={() => onmeeting?.('join')}> Join </button>
+          <button type="button" onclick={() => onmeeting?.('copy')}> Copy </button>
         </div>
       {/if}
       {#if calendarWritable}
@@ -2006,16 +2002,9 @@
         />
       </div>
       {#if detail?.meetingUrl}
-        <div class="actions">
-          <button
-            type="button"
-            onclick={() => window.open(detail.meetingUrl!, '_blank', 'noopener,noreferrer')}
-          >
-            Join
-          </button>
-          <button type="button" onclick={() => navigator.clipboard?.writeText(detail.meetingUrl!)}>
-            Copy
-          </button>
+        <div class="actions" role="group" aria-label="Meeting">
+          <button type="button" onclick={() => onmeeting?.('join')}> Join </button>
+          <button type="button" onclick={() => onmeeting?.('copy')}> Copy </button>
         </div>
       {/if}
       <div class="reminders" role="group" aria-label="Reminders">

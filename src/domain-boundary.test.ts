@@ -28,7 +28,7 @@ const domainOf = (path: string): Domain => {
 const owned: [Domain, RegExp][] = [
   [
     'Calendar',
-    /^(Occurrence|Calendar|Event|Attendee|Series|Reminder|Partstat|Scope|Person|Invitation|NewEvent|MutationResult|Category|Import|Ics|OpenedIcs|OpenOccurrence|OpenReminders|Recurrence|Reply|Conflict|Pending|Subscription|PlannedReminder|StartupReminders|Delivery|JoinMeeting|CopyMeeting|Account|Added|Form$|Preview$|ChangedPart|PlaceChange|RepeatChange|TimeChange|TimeEdit|EffectiveWeekdays|FreeBusy|Busy)/,
+    /^(Occurrence|Calendar|Event|Attendee|Series|Reminder|Partstat|Scope|Person|Invitation|NewEvent|MutationResult|Category|Import|Ics|OpenedIcs|OpenOccurrence|OpenReminders|Recurrence|Reply|Conflict|Pending|Subscription|PlannedReminder|StartupReminders|Delivery|Account|Added|Form$|Preview$|ChangedPart|PlaceChange|RepeatChange|TimeChange|TimeEdit|EffectiveWeekdays|FreeBusy|Busy)/,
   ],
   [
     'Time tracking',

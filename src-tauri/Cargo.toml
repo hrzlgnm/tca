@@ -22,6 +22,8 @@ specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
 tca-core = { path = "../core" }
 tauri-plugin-notification = "2.8.1"
+tauri-plugin-clipboard-manager = "2.5.0"
+tauri-plugin-opener = "2.7.3"
 jiff = "=1.1.1"
 
 [dev-dependencies]

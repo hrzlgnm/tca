@@ -2510,6 +2510,37 @@ test('a Series that becomes someone else’s while Delete asks is asked about ag
   expect(sent[0]).toEqual(['delete_event', { id: mine.id, scope: 'all', displayZone: 'UTC' }])
 })
 
+test.each([
+  ['an Event of my own', {}],
+  ['a Read-only one', { readOnly: true, calendarReadOnly: true }],
+])('Join and Copy on %s name the Occurrence and leave the link to the shell', async (_, extra) => {
+  const online = { ...standup(), ...extra }
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  const sent = serve([online], {
+    get_occurrence: () => aDetail(online, { meetingUrl: 'https://meet.example.org/standup' }),
+    join_meeting: () => {
+      throw { kind: 'internal', message: 'raw', diagnosticId: '4f2a' }
+    },
+    copy_meeting: () => null,
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const meeting = within(await screen.findByRole('group', { name: 'Meeting' }))
+  await fireEvent.click(meeting.getByRole('button', { name: 'Copy' }))
+  await screen.findByText('Copied the meeting link')
+  await fireEvent.click(meeting.getByRole('button', { name: 'Join' }))
+  await screen.findByText('Could not open the meeting. Something went wrong inside tca (ref 4f2a).')
+  const args = { id: online.id, displayZone: 'UTC' }
+  expect(sent).toEqual([
+    ['copy_meeting', args],
+    ['join_meeting', args],
+  ])
+  expect(open).not.toHaveBeenCalled()
+  open.mockRestore()
+})
+
 test('a Meeting someone else organizes in a Read-only Calendar offers no Delete', async () => {
   const hosted = timed('Hosted', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
     readOnly: true,
