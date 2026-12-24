@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     api::ApiError,
     contract::{MutationResult, OccurrenceId, fresh_name},
-    history::{Action, ActionKind, Direction, Domain, History, Obstacle, Refusal, UndoOutcome},
+    history::{
+        Action, ActionKind, Direction, Domain, History, Obstacle, Refusal, Tally, UndoOutcome,
+    },
     ical::{EventResource, Patch},
     intent::{Back, Intent},
     pending::{self, PendingError},
@@ -477,35 +479,23 @@ pub fn turn(
             }
         }
     }
-    let count = |some: usize| u32::try_from(some).unwrap_or(u32::MAX);
-    let (done, kept, waiting) = (
-        count(turned.len()),
-        count(refusals.len()),
-        count(left.len()),
-    );
+    let done = turned.len();
+    // What was turned or refused is told now or never, so an error behind it
+    // only leaves the rest waiting.
+    let told = done + refusals.len();
+    let tally = Tally {
+        turned: done,
+        refusals,
+        waiting: left.len(),
+        obstacle,
+    };
     store.history().turned(direction, &action, left, turned);
     if let Some(err) = error
-        && done == 0
+        && told == 0
     {
         return Err(err);
     }
-    let outcome = match (done, refusals.first(), obstacle) {
-        (0, _, Some(obstacle)) => UndoOutcome::Failed {
-            action: view,
-            obstacle,
-        },
-        (0, Some(reason), None) => UndoOutcome::Refused {
-            action: view,
-            reason: *reason,
-        },
-        (_, None, None) if waiting == 0 => UndoOutcome::Done { action: view },
-        _ => UndoOutcome::Partly {
-            action: view,
-            turned: done,
-            kept,
-            waiting,
-        },
-    };
+    let outcome = tally.outcome(view);
     let changed = (done > 0).then(|| delta(store, &context, &touched, &display));
     Ok(UndoResult { outcome, changed })
 }

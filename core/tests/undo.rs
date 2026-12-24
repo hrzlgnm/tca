@@ -2623,3 +2623,87 @@ fn deleting_the_old_half_of_an_unsent_split_done_again_keeps_the_new_one() {
     assert_eq!(world.on_server().len(), 1);
     assert_eq!(world.days(), left);
 }
+
+#[test]
+fn an_undo_waits_behind_a_move_that_conflicts_half_done() {
+    let world = world();
+    let other = world.other();
+    let id = world.seed("a@tca");
+    let before = world.on_server();
+    world.move_to(&id, other, None);
+    turned_behind_a_half_landed_push(&world, Direction::Undo);
+    let waiting = lock(&world.store).pending_changes().unwrap();
+    assert_eq!(waiting.len(), 2, "both are still queued: {waiting:?}");
+    contract::retry_pending_change(&lock(&world.store), waiting[0].id.raw()).unwrap();
+    world.push_all();
+    assert_eq!(world.homes(), [HOME]);
+    assert_eq!(content(&world.on_server()[0]), content(&before[0]));
+}
+
+#[test]
+fn a_refused_part_is_told_even_if_the_rest_has_to_wait() {
+    let world = world();
+    import(&world);
+    world.push();
+    // One was changed, and the others have a second copy each.
+    let events = lock(&world.shelf.events).clone();
+    for (path, (_, raw)) in &events {
+        if raw.contains("SUMMARY:Two") {
+            world
+                .shelf
+                .put(path, &raw.replace("SUMMARY:Two", "SUMMARY:Theirs"));
+        }
+    }
+    world.sync();
+    for title in ["One", "Three"] {
+        let copy = vevent(&format!("{title}@tca"), &format!("SUMMARY:{title}\r\n"));
+        lock(&world.store)
+            .record_server_copy(
+                world.cal,
+                &format!("/cal/copy-{title}.ics"),
+                None,
+                copy.as_bytes(),
+            )
+            .unwrap();
+    }
+    let outcome = world.try_undo().outcome;
+    assert!(
+        matches!(
+            outcome,
+            UndoOutcome::Partly {
+                turned: 0,
+                kept: 1,
+                waiting: 2,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn parts_already_undone_are_told_even_if_the_store_fails_at_the_next() {
+    let world = world();
+    import(&world);
+    world.push();
+    let mended =
+        world.broken("INSERT ON pending_changes WHEN (SELECT COUNT(*) FROM pending_changes) > 0");
+    let outcome = world.try_undo().outcome;
+    mended();
+    assert!(
+        matches!(
+            outcome,
+            UndoOutcome::Partly {
+                turned: 1,
+                kept: 0,
+                waiting: 2,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    world.undo();
+    world.push();
+    world.settled();
+    assert!(world.on_server().is_empty());
+}

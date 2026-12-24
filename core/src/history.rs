@@ -111,6 +111,39 @@ pub enum UndoOutcome {
     Stale,
 }
 
+/// How turning an action's parts went, for either domain to add up.
+#[derive(Debug, Default)]
+pub struct Tally {
+    pub turned: usize,
+    /// Why the parts refused for good were.
+    pub refusals: Vec<Refusal>,
+    /// The parts to try again.
+    pub waiting: usize,
+    /// Why the first of those waits.
+    pub obstacle: Option<Obstacle>,
+}
+
+impl Tally {
+    pub fn outcome(self, action: UndoAction) -> UndoOutcome {
+        let count = |some: usize| u32::try_from(some).unwrap_or(u32::MAX);
+        match (self.turned, self.refusals.first(), self.obstacle) {
+            (0, None, Some(obstacle)) => UndoOutcome::Failed { action, obstacle },
+            (0, Some(reason), None) => UndoOutcome::Refused {
+                action,
+                reason: *reason,
+            },
+            (_, None, None) if self.waiting == 0 => UndoOutcome::Done { action },
+            // A refused part leaves the action, so it is told now or never.
+            _ => UndoOutcome::Partly {
+                action,
+                turned: count(self.turned),
+                kept: count(self.refusals.len()),
+                waiting: count(self.waiting),
+            },
+        }
+    }
+}
+
 /// Which way an action is turned: taken back, or applied again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
