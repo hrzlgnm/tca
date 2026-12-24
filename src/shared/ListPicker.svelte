@@ -75,10 +75,12 @@
   // The list is as wide as its widest choice, at least its field and at
   // most the window; CSS sizes it, and it shifts left where that width
   // would leave the window.
-  const SIDE = 8
+  const SIDE_MARGIN = 8
   let menu = $state<HTMLUListElement>()
   let menuWidth = $state(0)
-  const left = $derived(Math.max(SIDE, Math.min(place.left, place.maxWidth + SIDE - menuWidth)))
+  const left = $derived(
+    Math.max(SIDE_MARGIN, Math.min(place.left, place.maxWidth + SIDE_MARGIN - menuWidth)),
+  )
   $effect(() => {
     void [choices, place]
     if (menu) menuWidth = menu.offsetWidth
@@ -89,7 +91,7 @@
     const box = trigger.getBoundingClientRect()
     const gap = 4
     const margin = 12
-    const maxWidth = innerWidth - 2 * SIDE
+    const maxWidth = innerWidth - 2 * SIDE_MARGIN
     const roomBelow = innerHeight - box.bottom - gap - margin
     const roomAbove = box.top - gap - margin
     const below = !(roomBelow < 160 && roomAbove > roomBelow)
