@@ -38,6 +38,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": [
       "deb"
     ],
@@ -74,6 +75,16 @@
           "/usr/share/doc/tca/dictionary-en_US.txt": "../src/spell/dictionaries/en_US/license"
         }
       }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/hrzlgnm/tca/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJBN0EzOTAzODM2Mjg2RDEKUldUUmhtS0RBemw2S3NHSXI0S3E3emRVdE5vaTc1bFJqdGFEMnBhcXgrSngvY08xRWErTlptZHgK",
+      "requireSignedVersion": true,
+      "allowDowngrades": false
     }
   }
 }

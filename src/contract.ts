@@ -38,7 +38,7 @@ export const SUBSCRIPTION_KIND_LABELS: Record<SubscriptionKind, string> = {
 export type FrontendLog = {
   level: 'error' | 'warn' | 'info' | 'debug'
   category: 'frontend'
-  operation: 'command' | 'unhandled'
+  operation: 'command' | 'unhandled' | 'update'
   errorKind?: string
   diagnosticId?: string
 }

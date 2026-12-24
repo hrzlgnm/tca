@@ -19,6 +19,7 @@ mod subscriptions;
 mod sync;
 mod time_tracker;
 mod tray;
+mod update;
 
 use std::sync::{Arc, Mutex};
 
@@ -108,6 +109,9 @@ fn main() {
                 .args(["--hidden"])
                 .build(),
         )
+        // The UI asks `can_auto_update` before it uses either (#653).
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(move |app| {
             // The one sink, before the store, workers or UI: everything after
             // this emits into it. A log that cannot open never stops tca.

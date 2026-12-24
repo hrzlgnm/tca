@@ -18,12 +18,16 @@ tauri-plugin-single-instance = "2"
 # Picks the platform keyring (Secret Service on Linux) as keyring-core's default store.
 keyring = "4.2"
 serde = { version = "1", features = ["derive"] }
+# Named by the code Tauri generates for the plugin settings in tauri.conf.json.
+serde_json = "1"
 specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
 tca-core = { path = "../core" }
 tauri-plugin-notification = "2.8.1"
 tauri-plugin-clipboard-manager = "2.5.0"
 tauri-plugin-opener = "2.7.3"
+tauri-plugin-process = "2.4.0"
+tauri-plugin-updater = "2.14.1"
 jiff = "=1.1.1"
 
 [dev-dependencies]

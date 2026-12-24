@@ -518,6 +518,7 @@ pub fn forward(
     let operation = match cap(operation, 16) {
         "command" => Operation::COMMAND,
         "unhandled" => Operation::new("unhandled"),
+        "update" => Operation::new("update"),
         _ => Operation::FRONTEND,
     };
     let reference = diagnostic_id
@@ -903,6 +904,12 @@ mod tests {
         );
         assert_eq!(records[0].operation, Operation::COMMAND);
         assert_eq!(records[0].operation_id, id, "same id as the Rust record");
+    }
+
+    #[test]
+    fn a_failed_update_check_is_told_from_a_failed_command() {
+        let (_, records) = capture(|| forward("warn", "frontend", "update", None, None));
+        assert!(records[0].to_string().contains("frontend update"));
     }
 
     #[test]
