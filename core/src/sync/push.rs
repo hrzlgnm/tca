@@ -819,6 +819,7 @@ impl Sync {
             phase: start_phase,
             base_etag,
             await_create,
+            back,
         } = intent
         else {
             unreachable!("push_move is only called for a Move intent")
@@ -879,6 +880,7 @@ impl Sync {
                 base_etag: etag.clone(),
                 await_create: *await_create,
                 changes: move_changes.clone(),
+                back: back.clone(),
             };
             Ok(lock(store).set_intent_at_revision(
                 change.id,
@@ -995,6 +997,7 @@ impl Sync {
             // after the read: an unreadable source (401, outage) must
             // not trap the move in Attempted.
             let me = lock(store).user_addresses(calendar.id)?;
+            let mut replaced = None;
             let put_raw = match self.read_resource(creds, &source_url) {
                 Ok(Some(fresh)) => {
                     copied_etag = fresh.etag.clone();
@@ -1030,6 +1033,23 @@ impl Sync {
                             return Ok(Outcome::at(OutcomeKind::Conflict(reason.into()), revision));
                         }
                         Ok(mut fresh_event) => {
+                            let was = fresh_event.clone();
+                            let changed = back.as_ref().is_some_and(|back| {
+                                !parse_fresh(back.expected.as_bytes())
+                                    .is_ok_and(|expected| expected.same_content(&was))
+                                    || back.patch.apply(&mut fresh_event).is_err()
+                            });
+                            if changed {
+                                if phase == SplitPhase::Attempted
+                                    && let Some(rev) = release(store, revision)?
+                                {
+                                    revision = rev;
+                                }
+                                return Ok(Outcome::at(
+                                    OutcomeKind::Conflict(pending::UNDO_CLASH.into()),
+                                    revision,
+                                ));
+                            }
                             if let Some(changes) = move_changes
                                 && fresh_event
                                     .try_apply(&crate::ical::Edit::Update(changes.clone()))
@@ -1051,6 +1071,7 @@ impl Sync {
                                     revision,
                                 ));
                             }
+                            replaced = Some(Patch::between(&was, &fresh_event));
                             fresh_event.to_bytes()
                         }
                         Err(_) => {
@@ -1110,6 +1131,16 @@ impl Sync {
                     None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
                 }
             }
+            // What the Move changes along the way, for an Undo of it.
+            let moved = |raw: &[u8]| {
+                replaced.clone().map(|patch| Replaced::Moved {
+                    patch,
+                    after: String::from_utf8_lossy(raw).into_owned(),
+                })
+            };
+            if let Some(moved) = moved(&put_raw) {
+                lock(store).note_replaced(change.id, revision, &moved)?;
+            }
             let confirmed_etag = copied_etag.clone().or_else(|| base_etag.clone());
             wrote.set(true);
             match self.create_resource(creds, &target_url, &put_raw) {
@@ -1144,6 +1175,14 @@ impl Sync {
                         // on the destination while the Move was pending.
                         verified,
                     )?;
+                    let landed = if verified.is_some() {
+                        &stored.raw
+                    } else {
+                        &put_raw
+                    };
+                    if let Some(moved) = moved(landed) {
+                        lock(store).note_landed(change.id, revision, &moved)?;
+                    }
                     match persist(store, revision, SplitPhase::Confirmed, &confirmed_etag)? {
                         Some(rev) => revision = rev,
                         None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
@@ -1172,6 +1211,9 @@ impl Sync {
                                 // queued on the destination.
                                 None,
                             )?;
+                            if let Some(moved) = moved(&stored.raw) {
+                                lock(store).note_landed(change.id, revision, &moved)?;
+                            }
                             match persist(store, revision, SplitPhase::Confirmed, &confirmed_etag)?
                             {
                                 Some(rev) => revision = rev,

@@ -89,6 +89,14 @@ pub enum UndoOutcome {
     Done {
         action: UndoAction,
     },
+    /// Only some of its parts were turned. Those `kept` were refused for
+    /// good; those `waiting` can be tried again.
+    Partly {
+        action: UndoAction,
+        turned: u32,
+        kept: u32,
+        waiting: u32,
+    },
     /// Dropped: the next Undo reaches the action before it.
     Refused {
         action: UndoAction,

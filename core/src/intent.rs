@@ -7,6 +7,7 @@
 //! copy by the push — the same seam logic both ways, so a 412 means replay
 //! again, not Conflict.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::ical::{
@@ -61,6 +62,15 @@ pub enum SplitPhase {
     None,
     Attempted,
     Confirmed,
+}
+
+/// What the Undo of a Move expects and restores.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Back {
+    /// The Event as the Move wrote it.
+    pub expected: String,
+    /// The edits made alongside, reversed.
+    pub patch: Patch,
 }
 
 /// One queued change, as the user made it.
@@ -153,6 +163,9 @@ pub enum Intent {
         /// The edit the move carries, replayed over the freshest source
         /// copy at push time (ADR 0005) before creating in the target.
         changes: Option<Changes>,
+        /// Undo of a Move: goes back only while the Event still reads as
+        /// the Move left it, and takes back the edits made alongside.
+        back: Option<Back>,
     },
 }
 
@@ -231,6 +244,10 @@ impl Intent {
             "truncate" => Self::Truncate { at: text("at")? },
             "move" => Self::Move {
                 calendar_id: intent.get("calendar_id").and_then(Value::as_i64)?,
+                back: match intent.get("back") {
+                    None | Some(Value::Null) => None,
+                    Some(back) => Some(serde_json::from_value(back.clone()).ok()?),
+                },
                 href: text("href")?,
                 uid: text("uid")?,
                 changes: {
@@ -354,10 +371,11 @@ impl Intent {
                 base_etag,
                 await_create,
                 changes,
+                back,
             } => (
                 "move",
                 with_changes(
-                    json!({"calendar_id": calendar_id, "href": href, "uid": uid,
+                    json!({"calendar_id": calendar_id, "href": href, "uid": uid, "back": back,
                     "etag": base_etag, "await_create": await_create,
                     "phase": match phase {
                         SplitPhase::None => "none",

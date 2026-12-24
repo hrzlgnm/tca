@@ -1454,6 +1454,11 @@ export type UndoAction = {
 
 /**  What became of one Undo or Redo. */
 export type UndoOutcome = { outcome: "done"; action: UndoAction } | 
+/**
+ *  Only some of its parts were turned. Those `kept` were refused for
+ *  good; those `waiting` can be tried again.
+ */
+{ outcome: "partly"; action: UndoAction; turned: number; kept: number; waiting: number } | 
 /**  Dropped: the next Undo reaches the action before it. */
 { outcome: "refused"; action: UndoAction; reason: Refusal } | 
 /**  Kept: the same Undo can be tried again. */

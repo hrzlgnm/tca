@@ -84,11 +84,15 @@ impl Shelf {
         version
     }
 
-    fn holder_of(&self, raw: &str) -> Option<String> {
+    fn holder_of(&self, path: &str, raw: &str) -> Option<String> {
         let uid = raw.lines().find(|line| line.starts_with("UID:"))?;
         lock(&self.events)
             .iter()
-            .find(|(_, (_, held))| held.lines().any(|line| line == uid))
+            .find(|(at, (_, held))| {
+                at.rsplit_once('/').map(|(home, _)| home)
+                    == path.rsplit_once('/').map(|(home, _)| home)
+                    && held.lines().any(|line| line == uid)
+            })
             .map(|(path, _)| path.clone())
     }
 }
@@ -164,7 +168,7 @@ fn world() -> World {
                     Reply::new(412, "")
                 } else if *lock(&on.uid_taken)
                     || on
-                        .holder_of(request.body())
+                        .holder_of(&path, request.body())
                         .is_some_and(|holder| holder != path)
                 {
                     Reply::new(409, "")
@@ -206,12 +210,13 @@ fn world() -> World {
                 let query = request.body().contains("calendar-query");
                 let listed: Vec<(String, String)> = events
                     .iter()
-                    .filter(|(_, (_, raw))| {
-                        !query
-                            || raw
-                                .lines()
-                                .filter_map(|line| line.strip_prefix("UID:"))
-                                .any(|uid| request.body().contains(&format!(">{uid}<")))
+                    .filter(|(at, (_, raw))| {
+                        at.starts_with(&path)
+                            && (!query
+                                || raw
+                                    .lines()
+                                    .filter_map(|line| line.strip_prefix("UID:"))
+                                    .any(|uid| request.body().contains(&format!(">{uid}<"))))
                     })
                     .map(|(path, (etag, _))| (path.clone(), etag.to_string()))
                     .collect();
@@ -221,6 +226,11 @@ fn world() -> World {
                     .collect();
                 Reply::new(207, dav::sync_report("token", &listed, &[]))
                     .header("Content-Type", "application/xml")
+            }
+            "PROPFIND" if path == OTHER => {
+                let ctag = on.version.load(Ordering::SeqCst).to_string();
+                let body = dav::multistatus(&dav::collection(OTHER, "Private", &ctag));
+                Reply::new(207, body).header("Content-Type", "application/xml")
             }
             "PROPFIND" => {
                 let ctag = on.version.load(Ordering::SeqCst).to_string();
@@ -413,12 +423,14 @@ impl World {
     fn shown(&self) -> Vec<String> {
         let window = "2026-12-01T00:00:00Z".parse::<Timestamp>().unwrap()
             .."2027-03-01T00:00:00Z".parse::<Timestamp>().unwrap();
-        lock(&self.store)
+        let mut shown: Vec<String> = lock(&self.store)
             .occurrences(window, &TimeZone::UTC)
             .unwrap()
             .into_iter()
             .map(|stored| stored.occurrence.summary)
-            .collect()
+            .collect();
+        shown.sort();
+        shown
     }
 
     fn on_server(&self) -> Vec<String> {
@@ -1088,24 +1100,6 @@ fn a_disabled_calendar_keeps_the_action_for_later() {
         .unwrap();
     world.undo();
     assert_eq!(world.shown(), ["Standup"]);
-}
-
-#[test]
-fn what_cannot_be_undone_is_explained_once_and_not_skipped() {
-    let world = world();
-    let id = world.seed("a@tca");
-    world.retitle(&id, "Review");
-    contract::import_ics(
-        &mut lock(&world.store),
-        world.cal.raw(),
-        vevent("b@tca", "SUMMARY:Imported\r\n").as_bytes(),
-        "UTC",
-    )
-    .unwrap();
-    assert_eq!(world.refused(), Refusal::Unsupported);
-    assert_eq!(world.shown(), ["Imported", "Review"]);
-    world.undo();
-    assert_eq!(world.shown(), ["Imported", "Standup"]);
 }
 
 #[test]
@@ -2055,6 +2049,282 @@ fn a_split_is_not_undone_without_an_etag_to_guard_the_delete() {
     world.push();
     world.settled();
     assert_eq!(world.on_server().len(), 1);
+}
+
+const OTHER: &str = "/other/";
+
+impl World {
+    /// A second Calendar on the same server.
+    fn other(&self) -> CalendarId {
+        lock(&self.store)
+            .add_calendar(self.account, OTHER, "Private")
+            .unwrap()
+    }
+
+    fn move_to(&self, id: &OccurrenceId, calendar: CalendarId, title: Option<&str>) {
+        let fields = EventFields {
+            calendar_id: Some(calendar.raw()),
+            title: title.map(str::to_owned),
+            ..EventFields::default()
+        };
+        self.change(id, Scope::All, &fields);
+    }
+
+    /// The Calendars, by path, the server has Events in.
+    fn homes(&self) -> Vec<String> {
+        lock(&self.shelf.events)
+            .keys()
+            .map(|path| path[..=path.rfind('/').unwrap()].to_owned())
+            .collect()
+    }
+
+    /// Pushes until nothing waits: a chained Move waits for the one before.
+    fn push_all(&self) {
+        for _ in 0..4 {
+            self.push();
+        }
+        self.settled();
+    }
+}
+
+fn move_both_ways(series: bool) {
+    for bits in 0..16_u8 {
+        let world = world();
+        let other = world.other();
+        let (id, original) = if series {
+            world.seed_series();
+            (world.on(14), SERIES.to_owned())
+        } else {
+            (world.seed("a@tca"), vevent("a@tca", PLAIN))
+        };
+        let before = world.days();
+        world.move_to(&id, other, Some("Review"));
+        let after = world.days();
+        assert_ne!(after, before);
+        if bits & 1 > 0 {
+            world.push_all();
+            assert_eq!(world.homes(), [OTHER]);
+        }
+        world.undo();
+        assert_eq!(world.days(), before, "pushes {bits:04b}");
+        if bits & 2 > 0 {
+            world.push_all();
+            assert_eq!(world.homes(), [HOME]);
+            assert_eq!(content(&world.on_server()[0]), content(&original));
+        }
+        world.redo();
+        assert_eq!(world.days(), after);
+        if bits & 4 > 0 {
+            world.push_all();
+            assert_eq!(world.homes(), [OTHER]);
+        }
+        world.undo();
+        if bits & 8 > 0 {
+            world.push();
+        }
+        world.push_all();
+        assert_eq!(world.days(), before);
+        assert_eq!(world.homes(), [HOME]);
+        assert_eq!(content(&world.on_server()[0]), content(&original));
+    }
+}
+
+#[test]
+fn a_move_and_its_edits_are_undone_and_redone() {
+    move_both_ways(false);
+}
+
+#[test]
+fn a_move_of_a_series_is_undone_and_redone() {
+    move_both_ways(true);
+}
+
+#[test]
+fn undoing_a_move_whose_answer_was_lost_brings_the_event_back() {
+    for fault in [Fault::LostAfter, Fault::LostBefore] {
+        for write in 1..=2 {
+            let world = world();
+            let other = world.other();
+            let id = world.seed("a@tca");
+            // The server's title is one tca has not seen.
+            world.elsewhere("LOCATION:Room 1", "LOCATION:Room 2");
+            world.move_to(&id, other, Some("Review"));
+            *lock(&world.shelf.fault_at) = write;
+            world.lose_next(fault);
+            world.push();
+            world.undo();
+            assert_eq!(world.shown(), ["Standup"]);
+            world.back_up();
+            let world = world.restarted();
+            world.push_all();
+            assert_eq!(world.homes(), [HOME]);
+            let server = &world.on_server()[0];
+            assert!(server.contains("SUMMARY:Standup"), "{server}");
+            assert!(server.contains("LOCATION:Room 2"), "{server}");
+        }
+    }
+}
+
+#[test]
+fn a_moved_event_changed_since_stays_where_it_is() {
+    for known_here in [true, false] {
+        let world = world();
+        let other = world.other();
+        let id = world.seed("a@tca");
+        world.move_to(&id, other, None);
+        world.push_all();
+        world.elsewhere("LOCATION:Room 1", "LOCATION:Room 2");
+        if known_here {
+            world.sync();
+            assert_eq!(world.refused(), Refusal::Changed);
+        } else {
+            world.undo();
+            world.push();
+            assert_eq!(world.conflicts(), ["undo-clash"]);
+        }
+        assert_eq!(world.homes(), [OTHER]);
+    }
+}
+
+#[test]
+fn a_move_waits_for_a_disabled_calendar_and_ends_with_a_gone_one() {
+    let world = world();
+    let other = world.other();
+    let id = world.seed("a@tca");
+    world.move_to(&id, other, None);
+    world.push_all();
+    for disabled in [world.cal, other] {
+        lock(&world.store)
+            .set_calendar_disabled(disabled, true)
+            .unwrap();
+        let outcome = world.try_undo().outcome;
+        assert!(matches!(outcome, UndoOutcome::Failed { .. }), "{outcome:?}");
+        lock(&world.store)
+            .set_calendar_disabled(disabled, false)
+            .unwrap();
+    }
+    lock(&world.store)
+        .set_calendar_read_only(world.cal, true)
+        .unwrap();
+    assert_eq!(world.refused(), Refusal::CalendarReadOnly);
+}
+
+/// Three Events in one file.
+fn import(world: &World) {
+    let events: String = ["One", "Two", "Three"]
+        .iter()
+        .map(|title| {
+            let event = vevent(&format!("{title}@tca"), &format!("SUMMARY:{title}\r\n"));
+            let from = event.find("BEGIN:VEVENT").unwrap();
+            event[from..event.find("END:VCALENDAR").unwrap()].to_owned()
+        })
+        .collect();
+    let file = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n{events}END:VCALENDAR\r\n"
+    );
+    contract::import_ics(
+        &mut lock(&world.store),
+        world.cal.raw(),
+        file.as_bytes(),
+        "UTC",
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_import_is_one_action() {
+    at_every_push(import, &[], &["One", "Three", "Two"]);
+}
+
+#[test]
+fn an_import_keeps_the_events_changed_since() {
+    let world = world();
+    let id = world.seed("a@tca");
+    world.retitle(&id, "Before");
+    import(&world);
+    world.push();
+    let (path, raw) = lock(&world.shelf.events)
+        .iter()
+        .find(|(_, (_, raw))| raw.contains("SUMMARY:Two"))
+        .map(|(path, (_, raw))| (path.clone(), raw.clone()))
+        .unwrap();
+    world
+        .shelf
+        .put(&path, &raw.replace("SUMMARY:Two", "SUMMARY:Theirs"));
+    world.sync();
+    let outcome = world.try_undo().outcome;
+    assert!(
+        matches!(
+            outcome,
+            UndoOutcome::Partly {
+                turned: 2,
+                kept: 1,
+                waiting: 0,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(world.shown(), ["Before", "Theirs"]);
+    // What was refused belongs to neither: the next press goes further back.
+    assert_eq!(world.undoable(), Some(ActionKind::Edit));
+    world.redo();
+    assert_eq!(world.shown(), ["Before", "One", "Theirs", "Three"]);
+    world.undo();
+    world.undo();
+    assert_eq!(world.shown(), ["Standup", "Theirs"]);
+    world.push();
+    world.settled();
+    assert_eq!(world.on_server().len(), 2);
+}
+
+#[test]
+fn what_could_not_be_undone_yet_is_all_the_next_undo_tries() {
+    let world = world();
+    import(&world);
+    world.push();
+    // Two copies of one Event: which to take back is not settled.
+    let copy = vevent("Two@tca", "SUMMARY:Two\r\n");
+    lock(&world.store)
+        .record_server_copy(world.cal, "/cal/copy.ics", None, copy.as_bytes())
+        .unwrap();
+    let outcome = world.try_undo().outcome;
+    assert!(
+        matches!(
+            outcome,
+            UndoOutcome::Partly {
+                turned: 2,
+                kept: 0,
+                waiting: 1,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    // The server never had the copy.
+    world.shelf.version.fetch_add(1, Ordering::SeqCst);
+    world.sync();
+    world.undo();
+    assert!(world.shown().is_empty());
+    world.redo();
+    assert_eq!(world.shown(), ["One", "Three", "Two"]);
+    world.push();
+    world.settled();
+    assert_eq!(world.on_server().len(), 3);
+}
+
+#[test]
+fn an_edit_right_behind_a_move_is_not_undone_with_it() {
+    let world = world();
+    let other = world.other();
+    let id = world.seed("a@tca");
+    world.move_to(&id, other, None);
+    *lock(&world.shelf.behind_put) = Some(("SUMMARY:Standup".into(), "SUMMARY:Theirs".into()));
+    world.push_all();
+    world.settled();
+    assert_eq!(world.refused(), Refusal::Changed);
+    world.push_all();
+    assert_eq!(world.shown(), ["Theirs"]);
 }
 
 #[test]

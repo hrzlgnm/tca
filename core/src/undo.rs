@@ -11,10 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     api::ApiError,
-    contract::{ImportedEvent, MutationResult, OccurrenceId, fresh_name},
+    contract::{MutationResult, OccurrenceId, fresh_name},
     history::{Action, ActionKind, Direction, Domain, History, Obstacle, Refusal, UndoOutcome},
     ical::{EventResource, Patch},
-    intent::Intent,
+    intent::{Back, Intent},
     pending::{self, PendingError},
     store::{CalendarId, ChangeId, ChangeState, LocalEvent, PendingChange, Store, StoredCalendar},
     views,
@@ -36,6 +36,8 @@ pub enum Replaced {
         old: String,
         tail: String,
     },
+    /// The edits a Move carried, and the Event as it arrived.
+    Moved { patch: Patch, after: String },
 }
 
 /// What an action did to one Event.
@@ -56,6 +58,12 @@ enum Step {
         head: Patch,
         old: String,
         tail: String,
+    },
+    /// It came here from another Calendar, edited by `patch` on the way.
+    Moved {
+        from: CalendarId,
+        patch: Patch,
+        after: String,
     },
 }
 
@@ -217,19 +225,47 @@ pub(crate) fn irreversible(store: &Store, kind: ActionKind, event: &LocalEvent) 
     record(store, kind, &event.event, event.calendar, None, None);
 }
 
+/// Records the move of `before` to `calendar`, where it now reads `moved`.
+pub(crate) fn moved(
+    store: &Store,
+    before: &LocalEvent,
+    calendar: CalendarId,
+    moved: &EventResource,
+    change: ChangeId,
+) {
+    let step = simple(moved).then(|| Step::Moved {
+        from: before.calendar,
+        patch: Patch::between(&before.event, moved),
+        after: text(moved),
+    });
+    record(store, ActionKind::Move, moved, calendar, step, Some(change));
+}
+
 /// Records an import, one action however many Events it queued.
-pub(crate) fn imported(store: &Store, events: &[ImportedEvent]) {
-    let title = match events {
+pub(crate) fn imported(
+    store: &Store,
+    calendar: CalendarId,
+    events: Vec<(EventResource, ChangeId)>,
+) {
+    let title = match events.as_slice() {
         [] => return,
-        [only] => only.summary.clone(),
+        [(only, _)] => only.summary().unwrap_or_default(),
         _ => String::new(),
     };
-    store.history().record(
-        Domain::Calendar,
-        ActionKind::Import,
-        title,
-        None::<Vec<Part>>,
-    );
+    let parts = events
+        .into_iter()
+        .map(|(event, change)| {
+            simple(&event).then(|| Part {
+                calendar,
+                uid: event.uid().to_owned(),
+                step: Step::Created(text(&event)),
+                change: Some(change),
+            })
+        })
+        .collect::<Option<Vec<Part>>>();
+    store
+        .history()
+        .record(Domain::Calendar, ActionKind::Import, title, parts);
 }
 
 /// Forgets the action a discarded change carried: it never took effect.
@@ -248,13 +284,26 @@ pub(crate) fn settled(
     reversal: Option<ChangeId>,
     replaced: Option<&Replaced>,
 ) {
+    correct(history, change, reversal, replaced);
+    for part in history.parts_mut::<Part>() {
+        if part.change == Some(change) {
+            part.change = None;
+        }
+    }
+}
+
+/// [`settled`], for a change that is not done yet but whose Event is
+/// already kept as the server has it.
+pub(crate) fn correct(
+    history: &mut History,
+    change: ChangeId,
+    reversal: Option<ChangeId>,
+    replaced: Option<&Replaced>,
+) {
     for part in history.parts_mut::<Part>() {
         let itself = part.change == Some(change);
         if !itself && (reversal.is_none() || part.change != reversal) {
             continue;
-        }
-        if itself {
-            part.change = None;
         }
         match (&mut part.step, replaced) {
             (Step::Changed(patch), Some(Replaced::Fields(really))) => {
@@ -280,6 +329,21 @@ pub(crate) fn settled(
                     *old = raw;
                 }
                 tail.clone_from(stands);
+            }
+            (
+                Step::Moved { patch, after, .. },
+                Some(Replaced::Moved {
+                    patch: really,
+                    after: arrived,
+                }),
+            ) => {
+                if itself {
+                    *patch = really.clone();
+                    after.clone_from(arrived);
+                } else if let Some(raw) = taken_back(really, arrived) {
+                    *patch = really.reversed();
+                    *after = raw;
+                }
             }
             (Step::Created(raw) | Step::Removed(raw), Some(Replaced::Event(really))) => {
                 raw.clone_from(really);
@@ -326,6 +390,31 @@ pub(crate) fn corrected(intent: Intent, replaced: &Replaced) -> Option<Intent> {
             tail: tail.clone(),
             split,
         }),
+        (
+            Intent::Move {
+                calendar_id,
+                href,
+                uid,
+                phase,
+                base_etag,
+                await_create,
+                changes,
+                back: Some(_),
+            },
+            Replaced::Moved { patch, after },
+        ) => Some(Intent::Move {
+            calendar_id,
+            href,
+            uid,
+            phase,
+            base_etag,
+            await_create,
+            changes,
+            back: Some(Back {
+                expected: after.clone(),
+                patch: patch.reversed(),
+            }),
+        }),
         _ => None,
     }
 }
@@ -354,45 +443,71 @@ pub fn turn(
         }
         .into());
     };
-    let turned = crate::api::display_zone(display_zone)
-        .map_err(Stop::Error)
-        // Read first: once reversed, a failure would hide that it was.
-        .and_then(|display| Ok((display, views::Context::of(store)?)))
-        .and_then(|(display, context)| {
-            let turned = parts
-                .iter()
-                .map(|part| reverse(store, part))
-                .collect::<Result<Vec<Part>, Stop>>()?;
-            Ok((turned, display, context))
-        });
-    match turned {
-        Ok((turned, display, context)) => {
-            store
-                .history()
-                .turned(direction, &action, Vec::new(), turned);
-            Ok(UndoResult {
-                outcome: UndoOutcome::Done { action: view },
-                changed: Some(delta(store, &context, &parts, &display)),
-            })
-        }
-        Err(Stop::Refused(reason)) => Ok(UndoOutcome::Refused {
-            action: view,
-            reason,
-        }
-        .into()),
-        Err(Stop::Failed(obstacle)) => {
+    // Read first: once reversed, a failure would hide that it was.
+    let read = crate::api::display_zone(display_zone)
+        .and_then(|display| Ok((display, views::Context::of(store)?)));
+    let (display, context) = match read {
+        Ok(read) => read,
+        Err(err) => {
             store.history().keep(direction, action);
-            Ok(UndoOutcome::Failed {
-                action: view,
-                obstacle,
+            return Err(err);
+        }
+    };
+    let (mut turned, mut left) = (Vec::new(), Vec::new());
+    let (mut refusals, mut obstacle, mut error) = (Vec::new(), None, None);
+    let mut touched = Vec::new();
+    for part in parts {
+        if error.is_some() {
+            left.push(part);
+            continue;
+        }
+        match reverse(store, &part) {
+            Ok(back) => {
+                turned.push(back);
+                touched.push(part);
             }
-            .into())
-        }
-        Err(Stop::Error(err)) => {
-            store.history().keep(direction, action);
-            Err(err)
+            Err(Stop::Refused(reason)) => refusals.push(reason),
+            Err(Stop::Failed(why)) => {
+                obstacle.get_or_insert(why);
+                left.push(part);
+            }
+            Err(Stop::Error(err)) => {
+                error = Some(err);
+                left.push(part);
+            }
         }
     }
+    let count = |some: usize| u32::try_from(some).unwrap_or(u32::MAX);
+    let (done, kept, waiting) = (
+        count(turned.len()),
+        count(refusals.len()),
+        count(left.len()),
+    );
+    store.history().turned(direction, &action, left, turned);
+    if let Some(err) = error
+        && done == 0
+    {
+        return Err(err);
+    }
+    let outcome = match (done, refusals.first(), obstacle) {
+        (0, _, Some(obstacle)) => UndoOutcome::Failed {
+            action: view,
+            obstacle,
+        },
+        (0, Some(reason), None) => UndoOutcome::Refused {
+            action: view,
+            reason: *reason,
+        },
+        (_, None, None) if waiting == 0 => UndoOutcome::Done { action: view },
+        _ => UndoOutcome::Partly {
+            action: view,
+            turned: done,
+            kept,
+            waiting,
+        },
+    };
+    let changed = (done > 0).then(|| delta(store, &context, &touched, &display));
+    Ok(UndoResult { outcome, changed })
 }
 
 fn uid_of(raw: &str) -> Option<String> {
@@ -414,17 +529,23 @@ fn delta(
         undo: None,
     };
     for part in parts {
-        let tail = match &part.step {
-            Step::Split { tail, .. } | Step::Joined { tail, .. } => uid_of(tail),
+        let other = match &part.step {
+            Step::Split { tail, .. } | Step::Joined { tail, .. } => {
+                uid_of(tail).map(|uid| (part.calendar, uid))
+            }
+            Step::Moved { from, .. } => Some((*from, part.uid.clone())),
             _ => None,
         };
-        for uid in [Some(part.uid.clone()), tail].into_iter().flatten() {
+        for (calendar, uid) in [Some((part.calendar, part.uid.clone())), other]
+            .into_iter()
+            .flatten()
+        {
             let id = OccurrenceId {
-                calendar_id: part.calendar.raw(),
+                calendar_id: calendar.raw(),
                 uid,
                 recurrence_id: None,
             };
-            match store.local_event(part.calendar, &id.uid) {
+            match store.local_event(calendar, &id.uid) {
                 Ok(Some(local)) if local.event.is_series() => {
                     let around = jiff::Timestamp::now().as_second();
                     result
@@ -450,19 +571,10 @@ fn fresh_href(calendar: &StoredCalendar) -> String {
     )
 }
 
-/// Takes `part` back. The answer is the part that takes that back in turn.
-fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
-    let changes = store.pending_changes()?;
-    let original = part
-        .change
-        .and_then(|id| changes.iter().find(|change| change.id == id));
-    // Told before the Calendar's own state: that it became read-only is why
-    // the change never got there.
-    if original.is_some_and(|change| change.state == ChangeState::Reverted) {
-        return Err(Stop::Refused(Refusal::NeverReached));
-    }
+/// The Calendar, if an Undo can change it now.
+fn usable(store: &Store, id: CalendarId) -> Result<StoredCalendar, Stop> {
     let calendar = store
-        .calendar(part.calendar)?
+        .calendar(id)?
         .ok_or(Stop::Refused(Refusal::CalendarGone))?;
     if calendar.gone {
         return Err(Stop::Refused(Refusal::CalendarGone));
@@ -475,7 +587,28 @@ fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
             name: calendar.display_name,
         }));
     }
+    Ok(calendar)
+}
+
+/// Takes `part` back. The answer is the part that takes that back in turn.
+fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
+    let changes = store.pending_changes()?;
+    let original = part
+        .change
+        .and_then(|id| changes.iter().find(|change| change.id == id));
+    // Told before the Calendar's own state: that it became read-only is why
+    // the change never got there.
+    if original.is_some_and(|change| change.state == ChangeState::Reverted) {
+        return Err(Stop::Refused(Refusal::NeverReached));
+    }
+    let calendar = usable(store, part.calendar)?;
+    // A Move changes both Calendars.
+    let home = match &part.step {
+        Step::Moved { from, .. } => Some(usable(store, *from)?),
+        _ => None,
+    };
     let turned = |change: Option<ChangeId>| Part {
+        calendar: home.as_ref().map_or(part.calendar, |home| home.id),
         step: match &part.step {
             Step::Changed(patch) => Step::Changed(patch.reversed()),
             Step::Created(raw) => Step::Removed(raw.clone()),
@@ -489,6 +622,11 @@ fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
                 head: head.reversed(),
                 old: taken_back(head, old).unwrap_or_default(),
                 tail: tail.clone(),
+            },
+            Step::Moved { patch, after, .. } => Step::Moved {
+                from: part.calendar,
+                patch: patch.reversed(),
+                after: taken_back(patch, after).unwrap_or_default(),
             },
         },
         change,
@@ -571,6 +709,39 @@ fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
                 reverses,
             )
             .map_err(pending_error)?
+        }
+        (Step::Moved { patch, after, .. }, Some(local)) => {
+            let home = home.as_ref().expect("a Move names both Calendars");
+            if store.local_event(home.id, &part.uid)?.is_some() {
+                return Err(Stop::Refused(Refusal::AlreadyBack));
+            }
+            let unchanged = EventResource::parse(after.as_bytes())
+                .is_ok_and(|arrived| arrived.same_content(&local.event));
+            let patch = patch.reversed();
+            let mut restored = local.event.clone();
+            if !unchanged || patch.apply(&mut restored).is_err() {
+                return Err(Stop::Refused(Refusal::Changed));
+            }
+            let back = Back {
+                expected: after.clone(),
+                patch,
+            };
+            store
+                .atomically(|store| {
+                    let change = pending::queue_move_guarded(
+                        store,
+                        &crate::contract::whole(&local),
+                        home.id,
+                        &fresh_href(home),
+                        &restored.to_bytes(),
+                        &local.event.to_bytes(),
+                        None,
+                        Some(back),
+                    )?;
+                    store.set_reverses(change, reverses)?;
+                    Ok(change)
+                })
+                .map_err(pending_error)?
         }
         (Step::Changed(patch), Some(local)) => {
             let patch = patch.reversed();

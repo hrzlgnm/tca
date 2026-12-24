@@ -52,6 +52,20 @@ export function outcomeText(
         message: `${verb === 'undo' ? 'Undid' : 'Redid'} ${actionName(outcome.action)}`,
         refused: false,
       }
+    case 'partly': {
+      const { turned, kept, waiting } = outcome
+      const all = turned + kept + waiting
+      const did = verb === 'undo' ? 'Removed' : 'Brought back'
+      const rest = [
+        kept &&
+          `${kept} ${kept === 1 ? 'was' : 'were'} changed since and ${kept === 1 ? 'was' : 'were'} kept.`,
+        waiting && `${waiting} can't be reached now: ${verb} again to retry.`,
+      ].filter(Boolean)
+      return {
+        message: `${did} ${turned} of ${all} imported Events. ${rest.join(' ')}`,
+        refused: false,
+      }
+    }
     case 'refused': {
       const why =
         outcome.reason === 'unsupported'

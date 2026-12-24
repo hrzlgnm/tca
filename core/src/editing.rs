@@ -549,7 +549,7 @@ fn move_event(
     moved
         .try_apply(&Edit::Update(changes.clone()))
         .map_err(|err| ApiError::validation(err.to_string()))?;
-    pending::queue_move(
+    let change = pending::queue_move(
         store,
         &whole(local),
         target_calendar,
@@ -559,7 +559,7 @@ fn move_event(
         Some(changes.clone()),
     )
     .map_err(pending_error)?;
-    undo::irreversible(store, ActionKind::Move, local);
+    undo::moved(store, local, target_calendar, &moved, change);
     let target_id = OccurrenceId {
         calendar_id: target_calendar_id,
         uid: id.uid.clone(),
