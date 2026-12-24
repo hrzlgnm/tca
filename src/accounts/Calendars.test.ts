@@ -1010,3 +1010,20 @@ test('a refused custom Reminder marks only its own fields, until a save succeeds
   expect(marks()).toEqual([false, false, false])
   expect(screen.queryByRole('alert')).toBeNull()
 })
+
+test('the custom All-day fields read "day before" for one day', async () => {
+  serve({ list_accounts: () => [oneAccount], list_calendars: () => remindingRows(360) })
+  render(Accounts)
+  await screen.findByLabelText('Reminder for All-day Events in Work')
+  const wording = () => customDays('Work').parentElement?.textContent
+  expect(wording()).toContain('day before, at')
+  for (const [days, text] of [
+    ['2', 'days before, at'],
+    ['1', 'day before, at'],
+    ['0', 'days before, at'],
+    ['', 'days before, at'],
+  ]) {
+    await fireEvent.input(customDays('Work'), { target: { value: days } })
+    expect(wording()?.trim().startsWith(text)).toBe(true)
+  }
+})

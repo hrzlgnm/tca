@@ -39,7 +39,7 @@
     aria-describedby={errorId}
     {onkeydown}
   />
-  <span aria-hidden="true">days before, at</span>
+  <span aria-hidden="true">{Number(days) === 1 ? 'day' : 'days'} before, at</span>
   <!-- Text, not `type="time"`: WebKitGTK shows that one in the locale's
        clock, so with AM/PM under en_US, and `lang` does not change it.
        Nor `TimeField`, whose quarter-hour menu cannot take any minute.
