@@ -93,3 +93,34 @@
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+
+/* The button of a dialog's or prompt's own actions (ADR 0013); `primary` marks
+   the one it is there for. */
+.action {
+  box-sizing: border-box;
+  min-height: 32px;
+  padding: 6px 12px;
+  border: 1px solid var(--muted);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.action:hover {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--muted));
+}
+.action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.action:disabled {
+  /* The palette's softened foreground: 0.55 blends below AA (ADR 0014). */
+  opacity: 0.75;
+  cursor: not-allowed;
+}
+.action.primary {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}

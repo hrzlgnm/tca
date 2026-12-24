@@ -211,6 +211,8 @@ export const commands = {
 	importIcs: (calendarId: number, content: number[], displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<ImportReport>("import_ics", { calendarId, content, displayZone }, options),
 	/** Drains the files opened since the frontend last asked. */
 	takeOpenedIcs: (options?: InvokeOptions) => __TAURI_INVOKE<OpenedIcs[]>("take_opened_ics", undefined, options),
+	/** Whether the UI may look for a newer tca and offer to install it. */
+	canAutoUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("can_auto_update", undefined, options),
 	/**
 	 * Forwards one frontend record into the same sink. The payload is
 	 * untrusted: every field is validated against a closed set in the core.

@@ -5,6 +5,7 @@
   import TimeTracker from './time-tracking/TimeTracker.svelte'
   import { commands, displayZone, events, onCoreEvent } from './contract'
   import Popover from './shared/Popover.svelte'
+  import UpdatePrompt from './update/UpdatePrompt.svelte'
   import WeekView from './week/WeekView.svelte'
   import { settingsChord } from './keys'
 
@@ -164,60 +165,75 @@
 <svelte:window onfocus={checkZone} onkeydown={openAccountsOnSettingsChord} />
 
 <main>
-  {#if screen === 'loading'}
-    <div class="startup">
-      <AccountsLoading label="Loading accounts and reminders…" />
-    </div>
-  {:else if screen === 'setup'}
-    <!-- The same config surface as the Accounts popover, so its controls
+  <div inert={accountsOpen}>
+    <UpdatePrompt />
+  </div>
+  <div class="screen">
+    {#if screen === 'loading'}
+      <div class="startup">
+        <AccountsLoading label="Loading accounts and reminders…" />
+      </div>
+    {:else if screen === 'setup'}
+      <!-- The same config surface as the Accounts popover, so its controls
          wear the same field style. -->
-    <div class="config">
-      <Accounts bind:working={accountsWorking} />
-      <p class="next">Clockodo alone is enough: the calendar is optional.</p>
-      <TimeTracker bind:working={trackerWorking} />
-      <p class="next">
-        <button onclick={openWeek} disabled={accountsWorking || trackerWorking}>
-          Open the week view
-        </button>
-      </p>
-    </div>
-  {:else if screen === 'week'}
-    <div class="calendar" inert={accountsOpen} bind:this={calendar}>
-      <WeekView
-        {zone}
-        paused={accountsOpen}
-        onaccounts={(anchor, focus) => {
-          accountsAnchor = anchor
-          accountsFocus = focus ?? null
-          accountsOpen = true
-        }}
-      />
-    </div>
-    {#if accountsOpen}
-      <Popover
-        anchor={accountsAnchor}
-        label="Accounts"
-        width="50%"
-        onclose={closeAccounts}
-        closeOnOutsidePointer={false}
-        modal={true}
-        initialFocus={true}
-        onkeydown={dialogKeys}
-        className="config"
-      >
-        <button class="back" onclick={closeAccounts} disabled={accountsWorking || trackerWorking}>
-          Back to the calendar
-        </button>
-        <Accounts bind:working={accountsWorking} compact={true} focus={accountsFocus} />
-        <TimeTracker bind:working={trackerWorking} compact={true} />
-      </Popover>
+      <div class="config">
+        <Accounts bind:working={accountsWorking} />
+        <p class="next">Clockodo alone is enough: the calendar is optional.</p>
+        <TimeTracker bind:working={trackerWorking} />
+        <p class="next">
+          <button onclick={openWeek} disabled={accountsWorking || trackerWorking}>
+            Open the week view
+          </button>
+        </p>
+      </div>
+    {:else if screen === 'week'}
+      <div class="calendar" inert={accountsOpen} bind:this={calendar}>
+        <WeekView
+          {zone}
+          paused={accountsOpen}
+          onaccounts={(anchor, focus) => {
+            accountsAnchor = anchor
+            accountsFocus = focus ?? null
+            accountsOpen = true
+          }}
+        />
+      </div>
+      {#if accountsOpen}
+        <Popover
+          anchor={accountsAnchor}
+          label="Accounts"
+          width="50%"
+          onclose={closeAccounts}
+          closeOnOutsidePointer={false}
+          modal={true}
+          initialFocus={true}
+          onkeydown={dialogKeys}
+          className="config"
+        >
+          <button class="back" onclick={closeAccounts} disabled={accountsWorking || trackerWorking}>
+            Back to the calendar
+          </button>
+          <Accounts bind:working={accountsWorking} compact={true} focus={accountsFocus} />
+          <TimeTracker bind:working={trackerWorking} compact={true} />
+        </Popover>
+      {/if}
     {/if}
-  {/if}
+  </div>
 </main>
 
 <style>
   main {
+    display: flex;
+    flex-direction: column;
     height: 100vh;
+  }
+  /* What the update prompt leaves of the window, which the Week view fills. */
+  .screen {
+    flex: 1;
+    min-height: 0;
+  }
+  .calendar {
+    height: 100%;
   }
   .next,
   .startup {

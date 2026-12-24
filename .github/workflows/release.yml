@@ -170,10 +170,13 @@ jobs:
             target/**/release/tca
           sbom-path: sbom.spdx.json
 
+      # Signs the .deb for the in-app updater (.deb.sig) and uploads latest.json.
       - name: 📦 Build and publish bundles
         uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
         with:
           tagName: ${{ needs.release-please.outputs.tag_name }}
           releaseName: "tca ${{ needs.release-please.outputs.tag_name }}"
@@ -194,7 +197,10 @@ jobs:
       actions: read # to access workflow run information and secrets
     name: 🔢 Generate Source Checksums
     uses: ./.github/workflows/source-checksums-reusable.yml
-    secrets: inherit
+    # Only these: the updater's signing key is none of its business.
+    secrets:
+      AUR_GPG_SIGNING_KEY: ${{ secrets.AUR_GPG_SIGNING_KEY }}
+      AUR_GPG_PASSPHRASE: ${{ secrets.AUR_GPG_PASSPHRASE }}
     with:
       tagName: ${{ needs.release-please.outputs.tag_name }}
 

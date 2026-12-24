@@ -19,6 +19,7 @@ mod subscriptions;
 mod sync;
 mod time_tracker;
 mod tray;
+mod update;
 
 use std::sync::{Arc, Mutex};
 
@@ -83,6 +84,8 @@ fn main() {
         // Managed before any plugin runs: the single-instance callback can
         // queue an .ics file during setup, before the app's own setup code.
         .manage(import::IcsQueue::default())
+        // Managed before Tauri's own, which then leaves this one in place.
+        .manage(update::restart_env(tauri::Env::default()))
         // Must be registered first: a second launch focuses the running instance and exits.
         .plugin(
             tauri_plugin_single_instance::Builder::new()
@@ -120,6 +123,13 @@ fn main() {
                 .field(Field::Text("arch", std::env::consts::ARCH))
                 .field(Field::Flag("debug_build", cfg!(debug_assertions)))
                 .emit();
+            // Only where tca may update itself (#653): elsewhere the page's
+            // permission for these two reaches nothing.
+            if update::can_auto_update() {
+                app.handle()
+                    .plugin(tauri_plugin_updater::Builder::new().build())?;
+                app.handle().plugin(tauri_plugin_process::init())?;
+            }
             // Before anything can emit: typed events resolve their names here.
             bindings.mount_events(app)?;
             // A store that can't be opened (no data folder, corrupt, or from
