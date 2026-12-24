@@ -4679,7 +4679,7 @@ dependencies = [
 
 [[package]]
 name = "tca"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "jiff",
  "keyring",
@@ -4703,7 +4703,7 @@ dependencies = [
 
 [[package]]
 name = "tca-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "hocon-parser",
  "ical-rs",
