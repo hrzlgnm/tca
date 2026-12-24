@@ -10,7 +10,12 @@ export default defineConfig({
   plugins: [svelte(), svelteTesting()],
   clearScreen: false,
   server: { port: 1420, strictPort: true },
-  build: { target: 'safari16' },
+  build: {
+    target: 'safari16',
+    // In kB. The bundled spelling dictionaries (ADR 0009) alone are 1700, and
+    // the webview loads them from the app itself, not over a network.
+    chunkSizeWarningLimit: 2500,
+  },
   test: {
     environment: 'jsdom',
     css: true,
