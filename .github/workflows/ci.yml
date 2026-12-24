@@ -101,6 +101,9 @@ jobs:
       matrix:
         check: [lint, test]
     runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      checks: write # Needed for the JUnit report's check run
     # Reused from mdns-browser: Ubuntu 26.04 with libwebkit2gtk-4.1-dev and
     # librsvg2-dev preinstalled, so no slow apt-get step here. Digest pinned;
     # renovate bumps it. The Radicale rig below runs natively (no Docker in-container).
@@ -127,6 +130,10 @@ jobs:
           shared-key: stable-ubuntu-26.04-${{ matrix.check }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: matrix.check == 'test'
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-nextest@0.9.154
+      - if: matrix.check == 'test'
         uses: ./.github/actions/radicale-rig
       # tauri::generate_context! embeds the frontend, so dist/ must exist for the app crate to compile.
       - run: mkdir -p dist
@@ -135,14 +142,27 @@ jobs:
       - if: matrix.check == 'lint'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - if: matrix.check == 'test'
-        run: cargo test --workspace --locked
+        run: cargo nextest run --workspace --locked --profile ci
+      # Before the bindings check: its nextest run overwrites the report.
+      - name: JUnit report
+        if: ${{ !cancelled() && matrix.check == 'test' }}
+        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6
+        with:
+          report_paths: target/nextest/ci/junit.xml
+          fail_on_parse_error: true
+          require_tests: true
+          include_passed: true
+          check_name: Rust JUnit Report
+      # nextest doesn't run doctests.
+      - if: matrix.check == 'test'
+        run: cargo test --workspace --doc --locked
       # The TS contract is generated from Rust (ADR 0023) and committed, so a
       # Rust DTO or command change without a regenerated file fails here.
       - name: Bindings are not stale
         if: matrix.check == 'test'
         run: |
           cp src/bindings.ts /tmp/bindings.ts
-          cargo test -p tca --bin tca export_typescript -- --ignored
+          cargo nextest run -p tca --bin tca --locked --profile ci --run-ignored only -E 'test(=bindings::tests::export_typescript)'
           diff -u /tmp/bindings.ts src/bindings.ts
       - name: sccache stats
         if: always()

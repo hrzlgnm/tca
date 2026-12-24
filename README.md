@@ -55,7 +55,7 @@ pnpm tauri dev                          # run the app
 pnpm check && pnpm test                 # type-check and Vitest
 pnpm format                             # Prettier (CI runs pnpm format:check)
 docker compose up -d --wait radicale    # Radicale rig with seeded fixtures, on 127.0.0.1:5233
-cargo test --workspace                  # needs the rig; rebuild it with --build after changing fixtures
+cargo nextest run --workspace           # needs the rig; rebuild it with --build after changing fixtures
 ```
 
 ## Logs
