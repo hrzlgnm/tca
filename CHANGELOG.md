@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/hrzlgnm/tca/compare/v0.2.0...v0.2.1) (2026-12-24)
+
+
+### Build System
+
+* shrink the release binary ([#642](https://github.com/hrzlgnm/tca/issues/642)) ([0c7be61](https://github.com/hrzlgnm/tca/commit/0c7be6188183a697de3058f4d7958e581dd84657))
+
 ## [0.2.0](https://github.com/hrzlgnm/tca/compare/v0.1.0...v0.2.0) (2026-12-24)
 
 
