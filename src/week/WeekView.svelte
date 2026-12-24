@@ -175,7 +175,7 @@
   import TrackDialog from '../time-tracking/TrackDialog.svelte'
   import { currentTheme, toggleTheme } from '../theme'
   import { keyPress, settingsChord, undoChord } from '../keys'
-  import { actionName, outcomeText } from './undo-text'
+  import { STILL_RUNNING, actionName, outcomeText } from './undo-text'
 
   let {
     zone,
@@ -2054,7 +2054,10 @@
   /** Reverses `action`, or with none named, whatever is newest once every
    * move already made has been sent. */
   async function undo(action?: number) {
-    if (undoing) return
+    if (undoing) {
+      sayError(STILL_RUNNING)
+      return
+    }
     undoing = true
     const focused = document.activeElement
     try {
@@ -3878,6 +3881,8 @@
     }
     if (undoChord.match(event)) {
       event.preventDefault()
+      // The mini-month is a dialog, as those above.
+      if (picking) return
       // A move still being nudged was never made: this takes it back.
       if (staged) {
         if (stagedTimer) clearTimeout(stagedTimer)

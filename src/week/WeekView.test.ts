@@ -2193,6 +2193,24 @@ test('Ctrl+Z undoes the newest action, but not from a text field or a dialog', a
   expect(core!.calls('undo')).toHaveLength(1)
 })
 
+test('a press while an Undo still runs says so, and the mini-month takes no Ctrl+Z', async () => {
+  let finish = (_: unknown) => {}
+  serveUndo(() => new Promise((resolve) => (finish = resolve)))
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'm' })
+  await ctrlZ()
+  expect(core!.calls('undo')).toEqual([])
+  await fireEvent.keyDown(window, { key: 'Escape' })
+  await ctrlZ()
+  await vi.waitFor(() => expect(core!.calls('undo')).toHaveLength(1))
+  await ctrlZ()
+  await screen.findByText('The last Undo is still running.')
+  expect(core!.calls('undo')).toHaveLength(1)
+  finish(undone())
+  await screen.findByText('Undid delete “Standup”')
+})
+
 test('the palette undoes the action it names, and names none when there is none', async () => {
   let state: unknown = undoDelete
   serve(() => [standup()], { get_undo_state: () => ({ undo: state }), undo: undone })

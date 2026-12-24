@@ -4465,7 +4465,6 @@ fn insert_local_row_tx(
     learn_contacts(tx, calendar, raw)
 }
 
-/// Inserts one Pending change row inside the caller's transaction.
 /// Tells the queued Undo of a settled change what that change really
 /// replaced, in the transaction that settles it: from then on the server no
 /// longer says.
@@ -4516,6 +4515,7 @@ fn correct_reversal_tx(
     Ok(())
 }
 
+/// Inserts one Pending change row inside the caller's transaction.
 fn insert_change_tx(
     tx: &Transaction<'_>,
     target: &Target,

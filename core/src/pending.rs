@@ -44,8 +44,6 @@ fn queued<T>(
 
 /// A Conflict's machine-readable reason, stored beside the row and mapped
 /// to the actions the UI offers: what the user can still decide.
-/// What an Undo would restore or remove was changed on the server since.
-pub const UNDO_CLASH: &str = "undo-clash";
 pub const EVENT_GONE: &str = "event-gone";
 pub const OCCURRENCE_GONE: &str = "occurrence-gone";
 pub const ATTENDEE_GONE: &str = "attendee-gone";
@@ -76,6 +74,8 @@ pub const SCHEDULING_REFUSED: &str = "scheduling-refused";
 /// server reported a failure, ignored `SCHEDULE-FORCE-SEND` or wrote no
 /// status, so the Reply cannot be confirmed as resent.
 pub const REPLY_NOT_RESENT: &str = "reply-not-resent";
+/// What an Undo would restore or remove was changed on the server since.
+pub const UNDO_CLASH: &str = "undo-clash";
 
 /// As [`REPLY_NOT_RESENT`], for an attendee's Invitation the user asked to
 /// have sent again.

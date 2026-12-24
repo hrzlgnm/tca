@@ -38,6 +38,9 @@ function unsupported(kind: ActionKind): string {
   }
 }
 
+/** For a press while the one before it has not finished. */
+export const STILL_RUNNING = 'The last Undo is still running.'
+
 /** What to tell the user about an Undo, and whether it is a refusal. */
 export function outcomeText(outcome: UndoOutcome): { message: string; refused: boolean } {
   switch (outcome.outcome) {
