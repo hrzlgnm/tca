@@ -21,7 +21,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use crate::{
     account::account_addresses,
-    attendees::is_email_address,
+    attendees::{is_contact_name, is_email_address},
     ical::{
         CalendarReminder, ClockedReminder, EventResource, Occurrence, ParseError, When,
         bare_address, wall_seconds,
@@ -36,6 +36,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/baseline.sql"),
     include_str!("store/learned_contacts.sql"),
     include_str!("store/alias_addresses.sql"),
+    include_str!("store/learned_contact_edits.sql"),
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -1001,14 +1002,18 @@ impl Store {
                              END AS named_at
                    FROM learned_contacts
                   WHERE calendar_id = ?1 AND first_at <= ?2)
-             SELECT address,
-                    (SELECT name FROM met AS named
-                      WHERE named.address = met.address AND named_at IS NOT NULL
-                      ORDER BY named_at DESC LIMIT 1) AS latest_name
+             SELECT ifnull(edit.address, met.address) AS shown_address,
+                    CASE WHEN edit.address IS NOT NULL THEN edit.name
+                         ELSE (SELECT name FROM met AS named
+                                WHERE named.address = met.address AND named_at IS NOT NULL
+                                ORDER BY named_at DESC LIMIT 1) END AS shown_name
                FROM met
-              GROUP BY address
+               LEFT JOIN learned_contact_edits AS edit
+                 ON edit.calendar_id = ?1 AND edit.learned_address = met.address
+              GROUP BY met.address
               ORDER BY max(max(seen_at, ifnull(named_at, seen_at))) DESC,
-                       ifnull(latest_name, address) COLLATE NOCASE, address",
+                       ifnull(shown_name, shown_address) COLLATE NOCASE,
+                       shown_address COLLATE NOCASE",
         )?;
         let rows = stmt.query_map(params![calendar.0, now.as_second()], |row| {
             Ok(LearnedContact {
@@ -1022,6 +1027,106 @@ impl Store {
                 .any(|mine| bare_address(mine.trim()).eq_ignore_ascii_case(address))
         });
         Ok(found)
+    }
+
+    /// Every learned contact of every Calendar as the user sees it, those
+    /// only an Event still to come names and the user included, by Calendar
+    /// and then by name. An unedited one has the latest name given by `now`,
+    /// or else the latest a planned Event gives.
+    pub fn learned_contacts(&self, now: Timestamp) -> Result<Vec<ShownContact>, StoreError> {
+        let mut found = vec![];
+        let mut stmt = self.conn.prepare(
+            "WITH known AS (
+                 SELECT address, name, named_last_at,
+                        CASE WHEN named_last_at <= ?2 THEN named_last_at
+                             WHEN named_reached_at <= ?2 THEN named_reached_at
+                             WHEN named_first_at <= ?2 THEN named_first_at
+                             END AS named_at
+                   FROM learned_contacts
+                  WHERE calendar_id = ?1)
+             SELECT ifnull(edit.address, known.address) AS shown_address,
+                    CASE WHEN edit.address IS NOT NULL THEN edit.name
+                         ELSE (SELECT name FROM known AS named
+                                WHERE named.address = known.address
+                                ORDER BY named_at DESC, named_last_at DESC
+                                LIMIT 1) END AS shown_name,
+                    edit.address IS NOT NULL
+               FROM known
+               LEFT JOIN learned_contact_edits AS edit
+                 ON edit.calendar_id = ?1 AND edit.learned_address = known.address
+              GROUP BY known.address
+              ORDER BY ifnull(shown_name, shown_address) COLLATE NOCASE,
+                       shown_address COLLATE NOCASE",
+        )?;
+        for calendar in self.all_calendars()? {
+            self.fill_contacts(calendar.id)?;
+            let rows = stmt.query_map(params![calendar.id.0, now.as_second()], |row| {
+                Ok(ShownContact {
+                    calendar: calendar.id,
+                    calendar_name: calendar.effective_name().to_owned(),
+                    address: row.get(0)?,
+                    name: row.get(1)?,
+                    edited: row.get(2)?,
+                })
+            })?;
+            for row in rows {
+                found.push(row?);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Shows the contact `calendar` knows by `address`, the shown one or
+    /// else the one it was learned with, as `edited` from now on, and pins it
+    /// against learning. `edited` is taken as valid.
+    pub fn edit_learned_contact(
+        &self,
+        calendar: CalendarId,
+        address: &str,
+        edited: &LearnedContact,
+    ) -> Result<ContactEdit, StoreError> {
+        self.fill_contacts(calendar)?;
+        // The write lock first: nothing may be learned between the checks
+        // and the edit.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let learned: Option<String> = tx.query_row(
+            "SELECT ifnull(
+                 (SELECT learned_address FROM learned_contact_edits
+                   WHERE calendar_id = ?1 AND address = ?2),
+                 (SELECT address FROM learned_contacts
+                   WHERE calendar_id = ?1 AND address = ?2))",
+            params![calendar.0, address],
+            |row| row.get(0),
+        )?;
+        let Some(learned) = learned else {
+            return Ok(ContactEdit::UnknownContact);
+        };
+        let taken: bool = tx.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM learned_contact_edits
+                  WHERE calendar_id = ?1 AND address = ?2 AND learned_address <> ?3)
+                 OR EXISTS (
+                 SELECT 1 FROM learned_contacts AS other
+                  WHERE calendar_id = ?1 AND address = ?2 AND address <> ?3
+                    AND NOT EXISTS (
+                        SELECT 1 FROM learned_contact_edits AS edit
+                         WHERE edit.calendar_id = ?1
+                           AND edit.learned_address = other.address))",
+            params![calendar.0, edited.address, learned],
+            |row| row.get(0),
+        )?;
+        if taken {
+            return Ok(ContactEdit::AddressTaken);
+        }
+        tx.execute(
+            "INSERT INTO learned_contact_edits (calendar_id, learned_address, address, name)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (calendar_id, learned_address)
+             DO UPDATE SET address = excluded.address, name = excluded.name",
+            params![calendar.0, learned, edited.address, edited.name],
+        )?;
+        tx.commit()?;
+        Ok(ContactEdit::Saved)
     }
 
     /// Learns, once per Calendar, from the resources stored before contacts
@@ -3746,6 +3851,26 @@ pub struct LearnedContact {
     pub name: Option<String>,
 }
 
+/// A learned contact as the user sees it: with their edit, if they made one.
+pub struct ShownContact {
+    pub calendar: CalendarId,
+    /// The Calendar's effective name.
+    pub calendar_name: String,
+    pub address: String,
+    pub name: Option<String>,
+    pub edited: bool,
+}
+
+/// What became of an edit of a learned contact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContactEdit {
+    Saved,
+    /// The Calendar has no such contact.
+    UnknownContact,
+    /// Another contact of the Calendar is shown with the new address.
+    AddressTaken,
+}
+
 /// Learns the people an Event resource names as its Calendar's contacts;
 /// called wherever a resource is stored, in the same transaction. One no
 /// parser reads, or without an Occurrence, teaches nothing.
@@ -3787,13 +3912,7 @@ fn learnable_people(people: impl Iterator<Item = (String, Option<String>)>) -> V
         let name = name
             .as_deref()
             .map(str::trim)
-            // A replacement character marks a name some other program garbled,
-            // and some write the address as the name.
-            .filter(|name| {
-                !name.is_empty()
-                    && !name.contains(|c: char| c.is_control() || c == char::REPLACEMENT_CHARACTER)
-                    && !name.eq_ignore_ascii_case(address)
-            })
+            .filter(|name| !name.is_empty() && is_contact_name(name, address))
             .map(str::to_owned);
         match found
             .iter_mut()
@@ -3810,7 +3929,9 @@ fn learnable_people(people: impl Iterator<Item = (String, Option<String>)>) -> V
 }
 
 /// Notes that `calendar` met or invited `people`, as [`learnable_people`]
-/// gives them, at `at`; `now` tells whether that is still to come.
+/// gives them, at `at`; `now` tells whether that is still to come. The one
+/// way anybody is learned, so the one place that leaves out a contact the
+/// user edited, by the address it was learned with and by the one it has now.
 fn note_contacts(
     conn: &Connection,
     calendar: CalendarId,
@@ -3832,7 +3953,14 @@ fn note_contacts(
               named_first_at, named_reached_at, named_last_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
+    let mut pinned = conn.prepare_cached(
+        "SELECT 1 FROM learned_contact_edits
+          WHERE calendar_id = ?1 AND (learned_address = ?2 OR address = ?2)",
+    )?;
     for LearnedContact { address, name } in people {
+        if pinned.exists(params![calendar.0, address])? {
+            continue;
+        }
         // Every row of a person keeps the first spelling of the address.
         let mut spelling = address.clone();
         let mut known: Vec<ContactRow> = vec![];
@@ -5229,6 +5357,155 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             })
             .count();
         assert_eq!(backups, 1);
+    }
+
+    /// Edits the contact at `address` to `new_address` and `name`.
+    fn edit(store: &Store, cal: CalendarId, address: &str, new_address: &str, name: Option<&str>) {
+        let edited = LearnedContact {
+            address: new_address.to_owned(),
+            name: name.map(str::to_owned),
+        };
+        let done = store.edit_learned_contact(cal, address, &edited).unwrap();
+        assert_eq!(done, ContactEdit::Saved);
+    }
+
+    /// The contacts as the user sees them, as `(address, name, edited)`.
+    fn shown(store: &Store) -> Vec<(String, Option<String>, bool)> {
+        let found = store.learned_contacts(Timestamp::now()).unwrap();
+        let contacts = found.into_iter();
+        contacts
+            .map(|one| (one.address, one.name, one.edited))
+            .collect()
+    }
+
+    #[test]
+    fn contacts_of_version_3_are_kept_as_not_edited() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        let store = Store::open_with(&path, &MIGRATIONS[..3]).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO learned_contacts
+                     (calendar_id, address, name, first_at, reached_at, last_at,
+                      named_first_at, named_reached_at, named_last_at)
+                 VALUES (?1, 'ann@example.org', 'Ann', 1, 1, 1, 1, 1, 1)",
+                [cal.0],
+            )
+            .unwrap();
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        let ann = ("ann@example.org".to_owned(), Some("Ann".to_owned()), false);
+        assert_eq!(shown(&store), [ann]);
+        let backups = fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                !name.to_string_lossy().starts_with("tca.db-") && name != "tca.db"
+            })
+            .count();
+        assert_eq!(backups, 1);
+    }
+
+    #[test]
+    fn an_edit_outlives_its_event_a_restart_and_another_fill() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        let store = Store::open(&path).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+        let ann = "ATTENDEE;CN=Ann:mailto:ann@example.org";
+        meet(&store, cal, "a", "20260301T100000Z", ann);
+        edit(&store, cal, "ann@example.org", "new@example.org", None);
+        store.conn.execute("DELETE FROM resources", []).unwrap();
+        // Behind the store's back, so only the fill finds them.
+        for (uid, who) in [("old", "ann"), ("new", "new"), ("bob", "bob")] {
+            let attendee = format!("ATTENDEE;CN=Filled:mailto:{who}@example.org");
+            let raw = meeting(uid, "20260601T100000Z", &attendee);
+            store
+                .conn
+                .execute(
+                    "INSERT INTO resources (calendar_id, href, uid, raw) VALUES (?1, ?2, ?2, ?3)",
+                    params![cal.0, uid, raw.as_bytes()],
+                )
+                .unwrap();
+        }
+        store
+            .conn
+            .execute("UPDATE calendars SET contacts_filled = 0", [])
+            .unwrap();
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            suggested(&store, cal, "2026-12-14T12:00:00Z"),
+            [
+                person("bob@example.org", Some("Filled")),
+                person("new@example.org", None),
+            ]
+        );
+        assert_eq!(
+            learned(&store, cal),
+            [
+                person("ann@example.org", Some("Ann")),
+                person("bob@example.org", Some("Filled")),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_schema_refuses_a_second_edit_and_a_shown_address_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+        let other = store.add_calendar(account, "/other/", "Other").unwrap();
+        let insert = |cal: CalendarId, learned: &str, address: &str, name: &str| {
+            store.conn.execute(
+                "INSERT INTO learned_contact_edits (calendar_id, learned_address, address, name)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![cal.0, learned, address, name],
+            )
+        };
+        insert(cal, "ann@example.org", "new@example.org", "Ann").unwrap();
+        insert(other, "ann@example.org", "new@example.org", "Ann").unwrap();
+        assert!(insert(cal, "ANN@example.org", "cat@example.org", "Ann").is_err());
+        assert!(insert(cal, "bob@example.org", "NEW@example.org", "Bob").is_err());
+        assert!(insert(cal, "bob@example.org", "rob@example.org", "Rob@example.org").is_err());
+    }
+
+    #[test]
+    fn edits_go_with_their_calendar_or_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let ann = "ATTENDEE;CN=Ann:mailto:ann@example.org";
+        let mut kept = vec![];
+        for who in ["one", "two"] {
+            let account = add_account_at(&store, &format!("{who}@example.org"));
+            let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+            meet(&store, cal, who, "20260301T100000Z", ann);
+            edit(&store, cal, "ann@example.org", "new@example.org", None);
+            kept.push((account, cal));
+        }
+        let edits = |store: &Store| -> Vec<i64> {
+            let mut stmt = store
+                .conn
+                .prepare("SELECT calendar_id FROM learned_contact_edits")
+                .unwrap();
+            let rows = stmt.query_map([], |row| row.get(0)).unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
+        };
+        store.remove_account(kept[0].0).unwrap();
+        assert_eq!(edits(&store), [kept[1].1.0]);
+        store
+            .conn
+            .execute("DELETE FROM calendars WHERE id = ?1", [kept[1].1.0])
+            .unwrap();
+        assert_eq!(edits(&store), Vec::<i64>::new());
+        assert_eq!(shown(&store), []);
     }
 
     #[test]

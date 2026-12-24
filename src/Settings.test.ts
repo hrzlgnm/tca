@@ -5,6 +5,7 @@ import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { expect, test, vi } from 'vitest'
 import Settings from './Settings.svelte'
 import { oneAccount, useFakeCore } from './accounts/testing'
+import type { LearnedContactView } from './contract'
 
 const { serve } = useFakeCore()
 
@@ -16,15 +17,24 @@ const selected = () =>
     .map((one) => one.textContent?.trim())
 const heading = (name: string) => screen.queryByRole('heading', { name })
 
+const aContact: LearnedContactView = {
+  calendarId: 1,
+  calendarName: 'Work',
+  email: 'ann@example.org',
+  name: 'Ann',
+  edited: false,
+}
+
 const PREFERENCES = ['Categories', 'Known words', 'Reminders']
 const ACCOUNTS = ['Accounts', 'Subscriptions', 'Time tracker']
 
-test('Settings opens on Preferences, the first of its two tabs', async () => {
+test('Settings opens on Preferences, the first of its three tabs', async () => {
   serve({ list_accounts: () => [oneAccount] })
   render(Settings)
   expect(screen.getAllByRole('tab').map((one) => one.textContent?.trim())).toEqual([
     'Preferences',
     'Accounts',
+    'Learned contacts',
   ])
   expect(selected()).toEqual(['Preferences'])
   for (const name of PREFERENCES) expect(heading(name)).toBeTruthy()
@@ -45,14 +55,14 @@ test('the Accounts tab shows Accounts, Subscriptions, setup and the Time tracker
 test('each tab names the panel it controls', async () => {
   serve({})
   render(Settings)
-  for (const name of ['Preferences', 'Accounts']) {
+  for (const name of ['Preferences', 'Accounts', 'Learned contacts']) {
     await fireEvent.click(tab(name))
     const panel = screen.getByRole('tabpanel', { name })
     expect(tab(name).getAttribute('aria-controls')).toBe(panel.id)
   }
   expect(
     within(screen.getByRole('tablist', { name: 'Settings' })).getAllByRole('tab'),
-  ).toHaveLength(2)
+  ).toHaveLength(3)
 })
 
 test('arrows, Home and End move between the tabs, which are one Tab stop', async () => {
@@ -61,10 +71,12 @@ test('arrows, Home and End move between the tabs, which are one Tab stop', async
   tab('Preferences').focus()
   for (const [key, name] of [
     ['ArrowRight', 'Accounts'],
+    ['ArrowRight', 'Learned contacts'],
     ['ArrowRight', 'Preferences'],
+    ['ArrowLeft', 'Learned contacts'],
     ['ArrowLeft', 'Accounts'],
     ['Home', 'Preferences'],
-    ['End', 'Accounts'],
+    ['End', 'Learned contacts'],
   ]) {
     await fireEvent.keyDown(document.activeElement!, { key })
     expect(selected()).toEqual([name])
@@ -89,6 +101,30 @@ test('the tabs lock while a save runs, so its answer is not lost', async () => {
   fail({ kind: 'internal', message: 'colour boom' })
   expect(await screen.findByText('colour boom')).toBeTruthy()
   await vi.waitFor(() => expect(tab('Accounts').disabled).toBe(false))
+})
+
+test('the Learned contacts tab lists them afresh, alone, and locks the tabs while saving', async () => {
+  let contacts = [aContact]
+  let save: (contact: LearnedContactView) => void = () => {}
+  serve({
+    list_learned_contacts: () => contacts,
+    edit_learned_contact: () => new Promise((resolve) => (save = resolve)),
+  })
+  render(Settings)
+  await fireEvent.click(tab('Learned contacts'))
+  expect(await screen.findByDisplayValue('ann@example.org')).toBeTruthy()
+  for (const name of [...PREFERENCES, ...ACCOUNTS]) expect(heading(name)).toBeNull()
+
+  await fireEvent.click(screen.getByRole('button', { name: 'Save ann@example.org' }))
+  await vi.waitFor(() => expect(tab('Accounts').disabled).toBe(true))
+  save({ ...aContact, edited: true })
+  await vi.waitFor(() => expect(tab('Accounts').disabled).toBe(false))
+
+  await fireEvent.click(tab('Accounts'))
+  contacts = [{ ...aContact, email: 'bob@example.org' }]
+  await fireEvent.click(tab('Learned contacts'))
+  expect(await screen.findByDisplayValue('bob@example.org')).toBeTruthy()
+  expect(screen.queryByDisplayValue('ann@example.org')).toBeNull()
 })
 
 test('reading the Reminder sound does not lock the tabs', async () => {

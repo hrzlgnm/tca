@@ -226,6 +226,39 @@ pub(crate) fn is_email_address(address: &str) -> bool {
         && !address.contains(|c: char| c.is_whitespace() || c.is_control() || "/<>\",;".contains(c))
 }
 
+/// Whether `name` can name the contact at `address`: a replacement character
+/// marks a name some other program garbled, and some write the address as the
+/// name. The one rule for learning a name and for editing it.
+pub(crate) fn is_contact_name(name: &str, address: &str) -> bool {
+    !name.contains(|c: char| c.is_control() || c == char::REPLACEMENT_CHARACTER)
+        && !same(name, address)
+}
+
+/// A learned contact as the user edited it: trimmed, the address bare and a
+/// blank name none.
+pub(crate) fn edited_contact(
+    address: &str,
+    name: Option<&str>,
+) -> Result<LearnedContact, ApiError> {
+    let address = bare_address(address.trim()).trim();
+    if !is_email_address(address) {
+        return Err(ApiError::validation(format!(
+            "{address:?} is not an email address"
+        )));
+    }
+    let name = name.map(str::trim).filter(|name| !name.is_empty());
+    if name.is_some_and(|name| !is_contact_name(name, address)) {
+        return Err(ApiError::validation(
+            "a contact's name can't be its email address or contain control or \
+             replacement characters",
+        ));
+    }
+    Ok(LearnedContact {
+        address: address.to_owned(),
+        name: name.map(str::to_owned),
+    })
+}
+
 /// Refuses someone who can't be invited. Only for those the user adds: a
 /// room another client wrote by its URN may stay.
 fn check(one: &AttendeeInput) -> Result<(), ApiError> {

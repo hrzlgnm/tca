@@ -33,8 +33,8 @@ use crate::{
     pending::{self, PendingError},
     preferences,
     store::{
-        CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoredAccount, StoredCalendar,
-        StoredReminderAction, StoredReminderFiring, Target,
+        CalendarId, ChangeState, ContactEdit, LocalEvent, PendingChange, Store, StoredAccount,
+        StoredCalendar, StoredReminderAction, StoredReminderFiring, Target,
     },
     views,
 };
@@ -590,6 +590,20 @@ pub struct PersonSuggestion {
     /// The address without its `mailto:`.
     pub email: String,
     pub name: Option<String>,
+}
+
+/// A person a Calendar learned from its Events and the user's invitations, as
+/// Settings lists them.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LearnedContactView {
+    pub calendar_id: i64,
+    pub calendar_name: String,
+    /// The address without its `mailto:`.
+    pub email: String,
+    pub name: Option<String>,
+    /// Whether the user edited it, so that nothing is learned about it.
+    pub edited: bool,
 }
 
 /// One Category's local display colour, as Accounts lists it.
@@ -2713,6 +2727,57 @@ pub fn list_attendee_suggestions(
             name: person.name,
         })
         .collect())
+}
+
+/// Every learned contact of every Calendar, also those only an Event still to
+/// come names, by Calendar and then by name.
+pub fn list_learned_contacts(store: &Store) -> Result<Vec<LearnedContactView>, ApiError> {
+    Ok(store
+        .learned_contacts(Timestamp::now())?
+        .into_iter()
+        .map(|contact| LearnedContactView {
+            calendar_id: contact.calendar.raw(),
+            calendar_name: contact.calendar_name,
+            email: contact.address,
+            name: contact.name,
+            edited: contact.edited,
+        })
+        .collect())
+}
+
+/// Corrects the address and name of the contact a Calendar knows by `email`,
+/// and pins it: nothing learned later changes it. A blank or `null` `name`
+/// leaves it without one. Purely local, so any Calendar's contacts may be
+/// edited, a Read-only one's too. Returns the contact as it is now.
+pub fn edit_learned_contact(
+    store: &Store,
+    calendar_id: i64,
+    email: &str,
+    new_email: &str,
+    name: Option<&str>,
+) -> Result<LearnedContactView, ApiError> {
+    let calendar = store
+        .calendar(CalendarId::from_raw(calendar_id))?
+        .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
+    let edited = attendees::edited_contact(new_email, name)?;
+    match store.edit_learned_contact(calendar.id, email, &edited)? {
+        ContactEdit::Saved => Ok(LearnedContactView {
+            calendar_id,
+            calendar_name: calendar.effective_name().to_owned(),
+            email: edited.address,
+            name: edited.name,
+            edited: true,
+        }),
+        ContactEdit::UnknownContact => Err(ApiError::not_found(format!(
+            "{} has no learned contact {email}",
+            calendar.effective_name()
+        ))),
+        ContactEdit::AddressTaken => Err(ApiError::validation(format!(
+            "{} already has a learned contact {}",
+            calendar.effective_name(),
+            edited.address
+        ))),
+    }
 }
 
 /// Sets a Category's local display colour, or clears it with `None`. The

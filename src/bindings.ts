@@ -38,6 +38,8 @@ export const commands = {
 	getCategoryColors: (options?: InvokeOptions) => __TAURI_INVOKE<CategoryColorView[]>("get_category_colors", undefined, options),
 	listKnownCategories: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_known_categories", undefined, options),
 	listAttendeeSuggestions: (calendarId: number, now: string, options?: InvokeOptions) => __TAURI_INVOKE<PersonSuggestion[]>("list_attendee_suggestions", { calendarId, now }, options),
+	listLearnedContacts: (options?: InvokeOptions) => __TAURI_INVOKE<LearnedContactView[]>("list_learned_contacts", undefined, options),
+	editLearnedContact: (calendarId: number, email: string, newEmail: string, name: string | null, options?: InvokeOptions) => __TAURI_INVOKE<LearnedContactView>("edit_learned_contact", { calendarId, email, newEmail, name }, options),
 	setCategoryColor: (name: string, color: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_category_color", { name, color }, options),
 	setCalendarHidden: (calendarId: number, hidden: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_calendar_hidden", { calendarId, hidden }, options),
 	setCalendarDefault: (calendarId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_calendar_default", { calendarId }, options),
@@ -781,6 +783,20 @@ export type InvitationChange = {
 	time?: TimeChange | null,
 	location?: PlaceChange | null,
 	repeat?: RepeatChange | null,
+};
+
+/**
+ *  A person a Calendar learned from its Events and the user's invitations, as
+ *  Settings lists them.
+ */
+export type LearnedContactView = {
+	calendarId: number,
+	calendarName: string,
+	/**  The address without its `mailto:`. */
+	email: string,
+	name?: string | null,
+	/**  Whether the user edited it, so that nothing is learned about it. */
+	edited: boolean,
 };
 
 /**
