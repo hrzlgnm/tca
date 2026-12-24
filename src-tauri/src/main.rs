@@ -84,6 +84,8 @@ fn main() {
         // Managed before any plugin runs: the single-instance callback can
         // queue an .ics file during setup, before the app's own setup code.
         .manage(import::IcsQueue::default())
+        // Managed before Tauri's own, which then leaves this one in place.
+        .manage(update::restart_env(tauri::Env::default()))
         // Must be registered first: a second launch focuses the running instance and exits.
         .plugin(
             tauri_plugin_single_instance::Builder::new()

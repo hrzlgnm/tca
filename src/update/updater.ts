@@ -23,9 +23,13 @@ export async function findUpdate(): Promise<Update | null> {
   }
 }
 
+/** How long the download may take, in ms: long enough for a slow line, but a
+ * stalled one fails in the end and can be tried again. */
+const DOWNLOAD_TIMEOUT = 10 * 60_000
+
 /** Installs the update and restarts into it. The update stays open when that
  * fails, so it can be tried again. */
 export async function installUpdate(update: Update): Promise<void> {
-  await update.downloadAndInstall()
+  await update.downloadAndInstall(undefined, { timeout: DOWNLOAD_TIMEOUT })
   await relaunch()
 }

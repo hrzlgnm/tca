@@ -12,6 +12,14 @@ fn updates_itself(bundle: Option<BundleType>) -> bool {
     !matches!(bundle, None | Some(BundleType::Pacman))
 }
 
+/// The environment a restart uses: without this launch's arguments, so tca
+/// comes back from an update in its window even when autostart began it in
+/// the tray (`--hidden`), and opens no `.ics` file a second time.
+pub fn restart_env(mut env: tauri::Env) -> tauri::Env {
+    env.args_os.truncate(1);
+    env
+}
+
 /// Whether the UI may look for a newer tca and offer to install it.
 #[tauri::command]
 pub fn can_auto_update() -> bool {
@@ -21,6 +29,13 @@ pub fn can_auto_update() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restart_drops_the_launch_arguments() {
+        let mut env = tauri::Env::default();
+        env.args_os = vec!["tca".into(), "--hidden".into(), "event.ics".into()];
+        assert_eq!(restart_env(env).args_os, ["tca"]);
+    }
 
     #[test]
     fn unbundled_builds_never_update_themselves() {

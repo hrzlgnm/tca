@@ -169,7 +169,7 @@
     {#if file.problem}
       <p class="problem" role="alert">{file.problem}</p>
       <div class="actions">
-        <button onclick={close}>Close</button>
+        <button class="action" onclick={close}>Close</button>
       </div>
     {:else if report}
       <section class="part">
@@ -198,12 +198,12 @@
         </section>
       {/if}
       <div class="actions">
-        <button onclick={close}>Close</button>
+        <button class="action" onclick={close}>Close</button>
       </div>
     {:else if previewError}
       <p class="problem" role="alert">{previewError}</p>
       <div class="actions">
-        <button onclick={close}>Close</button>
+        <button class="action" onclick={close}>Close</button>
       </div>
     {:else if preview && preview.events.length === 0}
       <p>Nothing in this file can be imported.</p>
@@ -218,7 +218,7 @@
         </ul>
       {/if}
       <div class="actions">
-        <button onclick={close}>Close</button>
+        <button class="action" onclick={close}>Close</button>
       </div>
     {:else if preview}
       <ul class="rows">
@@ -254,8 +254,8 @@
       </div>
       {#if importError}<p class="problem" role="alert">{importError}</p>{/if}
       <div class="actions">
-        <button onclick={close} disabled={busy}>Cancel</button>
-        <button class="primary" onclick={runImport} disabled={busy || choices.length === 0}>
+        <button class="action" onclick={close} disabled={busy}>Cancel</button>
+        <button class="action primary" onclick={runImport} disabled={busy || choices.length === 0}>
           {#if busy}<Spinner />{/if}
           Import
         </button>
@@ -263,7 +263,7 @@
     {:else}
       <p role="status"><Spinner /> Reading the file…</p>
       <div class="actions">
-        <button onclick={close}>Cancel</button>
+        <button class="action" onclick={close}>Cancel</button>
       </div>
     {/if}
   </div>
@@ -353,33 +353,5 @@
     display: flex;
     justify-content: flex-end;
     gap: 8px;
-  }
-  button {
-    box-sizing: border-box;
-    min-height: 32px;
-    padding: 6px 12px;
-    border: 1px solid var(--muted);
-    border-radius: 8px;
-    background: transparent;
-    color: var(--fg);
-    font: inherit;
-    font-size: 12.5px;
-    cursor: pointer;
-  }
-  button:hover {
-    border-color: color-mix(in srgb, var(--accent) 40%, var(--muted));
-  }
-  button:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
-  }
-  button:disabled {
-    /* The palette's softened foreground: 0.55 blends below AA (ADR 0014). */
-    opacity: 0.75;
-    cursor: not-allowed;
-  }
-  button.primary {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
 </style>

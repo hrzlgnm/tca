@@ -2,13 +2,14 @@
 <!-- SPDX-License-Identifier: MIT -->
 
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import { findUpdate, installUpdate, type Update } from './updater'
 
   // Raw: a proxy would hide the plugin's private fields from its methods.
   let update = $state.raw<Update | null>(null)
   let installing = $state(false)
   let error = $state('')
+  let installButton = $state<HTMLButtonElement>()
 
   // One look per launch; "Later" lasts until the next one.
   onMount(async () => {
@@ -17,14 +18,19 @@
 
   async function install() {
     if (!update || installing) return
+    const focused = document.activeElement === installButton
     installing = true
     error = ''
     try {
+      // Still installing once this resolves: tca is about to restart.
       await installUpdate(update)
     } catch (err) {
       error = `The update failed: ${err instanceof Error ? err.message : String(err)}`
-    } finally {
       installing = false
+      // Disabling the button dropped its focus: back to it, for the retry,
+      // unless the user has moved on.
+      await tick()
+      if (focused && document.activeElement === document.body) installButton?.focus()
     }
   }
 
@@ -35,22 +41,38 @@
   }
 </script>
 
-{#if update}
-  <section aria-label="Update">
-    <p role="status">tca {update.version} is available.</p>
-    <button class="primary" disabled={installing} onclick={install} onkeydown={keepKeys}>
+<!-- Always mounted, so the live region announces the offer reliably. -->
+<div
+  class={{ offered: update }}
+  role={update ? 'region' : undefined}
+  aria-label={update ? 'Update' : undefined}
+>
+  <p aria-live="polite">{update ? `tca ${update.version} is available.` : ''}</p>
+  {#if update}
+    <button
+      class="action primary"
+      disabled={installing}
+      onclick={install}
+      onkeydown={keepKeys}
+      bind:this={installButton}
+    >
       {installing ? 'Installing update…' : 'Install update'}
     </button>
     <!-- Not while installing: it would hide how that ends. -->
-    <button disabled={installing} onclick={() => (update = null)} onkeydown={keepKeys}>
+    <button
+      class="action"
+      disabled={installing}
+      onclick={() => (update = null)}
+      onkeydown={keepKeys}
+    >
       Later
     </button>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
-  </section>
-{/if}
+  {/if}
+</div>
 
 <style>
-  section {
+  .offered {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -65,33 +87,5 @@
   .error {
     color: var(--danger);
     overflow-wrap: anywhere;
-  }
-  button {
-    box-sizing: border-box;
-    min-height: 32px;
-    padding: 6px 12px;
-    border: 1px solid var(--muted);
-    border-radius: 8px;
-    background: transparent;
-    color: var(--fg);
-    font: inherit;
-    font-size: 12.5px;
-    cursor: pointer;
-  }
-  button:hover {
-    border-color: color-mix(in srgb, var(--accent) 40%, var(--muted));
-  }
-  button:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
-  }
-  button:disabled {
-    /* The palette's softened foreground: 0.55 blends below AA (ADR 0014). */
-    opacity: 0.75;
-    cursor: not-allowed;
-  }
-  .primary {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
 </style>

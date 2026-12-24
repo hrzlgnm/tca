@@ -3753,9 +3753,9 @@
     const onCommands = (event.target as Element | null)?.closest?.('button.cmd')
     // Tab moves on into the header/notice instead of stepping the grid.
     if (onCommands && ['Enter', ' ', 'Tab'].includes(event.key)) return
-    // The header's first button lets Tab go too: back from it is the update
-    // prompt above the Week view (#653).
-    if (event.key === 'Tab' && !picking && event.target === monthButton) return
+    // The header's first button lets Shift+Tab go too: back from it is the
+    // update prompt above the Week view (#653).
+    if (event.key === 'Tab' && event.shiftKey && !picking && event.target === monthButton) return
     // Absence buttons keep their native keys too: Enter opens the Absence
     // (or the form), never the selected Event (#128 review).
     const onAbsence = (event.target as Element | null)?.closest?.(

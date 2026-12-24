@@ -38,7 +38,7 @@ function start(overrides: Record<string, unknown> = {}) {
 }
 
 /** Offers tca 0.3.0, installed by `downloadAndInstall`. */
-function offer(downloadAndInstall: () => Promise<void> = async () => {}) {
+function offer(downloadAndInstall: Update['downloadAndInstall'] = async () => {}) {
   const install = vi.fn(downloadAndInstall)
   vi.mocked(check).mockResolvedValue({
     version: '0.3.0',
@@ -112,7 +112,7 @@ test('a newer tca is offered, and nothing is installed unasked', async () => {
   const install = offer()
   start()
   const region = await prompt()
-  expect(within(region).getByRole('status').textContent).toBe('tca 0.3.0 is available.')
+  expect(within(region).getByText('tca 0.3.0 is available.')).toBeTruthy()
   expect(within(region).getByRole('button', { name: 'Install update' })).toBeTruthy()
   expect(within(region).getByRole('button', { name: 'Later' })).toBeTruthy()
   // Beside the Week view, whose controls stay reachable, without the focus.
@@ -124,6 +124,18 @@ test('a newer tca is offered, and nothing is installed unasked', async () => {
   expect(check).toHaveBeenCalledOnce()
   expect(install).not.toHaveBeenCalled()
   expect(relaunch).not.toHaveBeenCalled()
+})
+
+test('the offer is announced by a live region that was there before it', async () => {
+  let found = (_: Update | null) => {}
+  vi.mocked(check).mockReturnValue(new Promise((resolve) => (found = resolve)))
+  start()
+  await weekView()
+  await vi.waitFor(() => expect(check).toHaveBeenCalledOnce())
+  const regions = [...document.querySelectorAll('[aria-live="polite"]')]
+  found({ version: '0.3.0' } as Update)
+  const text = await screen.findByText('tca 0.3.0 is available.')
+  expect(regions).toContain(text)
 })
 
 test('the offer shows during account setup too', async () => {
@@ -160,6 +172,31 @@ test('Install update installs once, then restarts tca', async () => {
   installed()
   await vi.waitFor(() => expect(relaunch).toHaveBeenCalledOnce())
   expect(install).toHaveBeenCalledOnce()
+  // tca is on its way out: nothing to press again.
+  await flush()
+  expect(button('Installing update…').disabled).toBe(true)
+})
+
+test('a download that stalls gives up in the end', async () => {
+  const install = offer()
+  start()
+  await prompt()
+  await fireEvent.click(button('Install update'))
+  expect(install).toHaveBeenCalledWith(undefined, { timeout: 600_000 })
+})
+
+test('after a failed install the keyboard is back on Install update', async () => {
+  let fail = (_: unknown) => {}
+  offer(() => new Promise((_, reject) => (fail = reject)))
+  start()
+  await prompt()
+  button('Install update').focus()
+  await fireEvent.click(button('Install update'))
+  // A browser drops the focus of a disabled button; jsdom has to be told.
+  button('Installing update…').blur()
+  fail('offline')
+  await screen.findByRole('alert')
+  await vi.waitFor(() => expect(document.activeElement).toBe(button('Install update')))
 })
 
 test('a failed install says so, keeps tca running and can be retried', async () => {
