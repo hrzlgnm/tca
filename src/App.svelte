@@ -2,6 +2,7 @@
   import { tick } from 'svelte'
   import Accounts, { type AccountsFocus } from './Accounts.svelte'
   import AccountsLoading from './AccountsLoading.svelte'
+  import Settings, { type SettingsTab } from './Settings.svelte'
   import TimeTracker from './time-tracking/TimeTracker.svelte'
   import { commands, displayZone, events, onCoreEvent } from './contract'
   import Popover from './shared/Popover.svelte'
@@ -11,16 +12,22 @@
 
   // Setup is the first screen until there is something to show: an Account
   // or a connected Time tracker. Then the week view owns the window, and
-  // Accounts open over it from the palette.
+  // Settings opens over it, from the palette or its chord.
   let screen = $state<'loading' | 'setup' | 'week'>('loading')
-  let accountsOpen = $state(false)
-  // Something in Accounts is still running: leaving would hide its answer.
+  let settingsOpen = $state(false)
+  // Counts openings: one during the closing transition revives the dialog
+  // still fading out, whose Settings must start over.
+  let settingsOpenings = $state(0)
+  // Something in Settings is still running: leaving would hide its answer.
+  let settingsWorking = $state(false)
+  // The same for the two parts of first-run setup.
   let accountsWorking = $state(false)
   let trackerWorking = $state(false)
-  let accountsAnchor = $state<Element | null>(null)
-  // Where the keyboard lands when Accounts opens: the Subscription form
+  let settingsAnchor = $state<Element | null>(null)
+  let settingsTab = $state<SettingsTab>('preferences')
+  // Where the keyboard lands when Settings opens: the Subscription form
   // when the user asked to subscribe.
-  let accountsFocus = $state<AccountsFocus | null>(null)
+  let settingsFocus = $state<AccountsFocus | null>(null)
 
   // The Display zone is the system's, which can change while tca is open
   // (travel, a manual change): looked at again on focus and every minute.
@@ -113,38 +120,43 @@
 
   let calendar = $state<HTMLElement>()
 
-  async function closeAccounts() {
-    if (accountsWorking || trackerWorking) return
-    accountsOpen = false
-    accountsAnchor = null
-    // Back on a control that stays: whatever opened Accounts (the palette)
+  function openSettings(anchor: Element | null, tab: SettingsTab, focus?: AccountsFocus) {
+    settingsAnchor = anchor
+    settingsTab = tab
+    settingsFocus = focus ?? null
+    settingsOpenings++
+    settingsOpen = true
+  }
+
+  async function closeSettings() {
+    if (settingsWorking) return
+    settingsOpen = false
+    settingsAnchor = null
+    // Back on a control that stays: whatever opened Settings (the palette)
     // is gone. Once the calendar is no longer inert.
     await tick()
     calendar?.querySelector<HTMLElement>('.cmd')?.focus()
   }
 
   const STOPS =
-    'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
+    'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"], :disabled)'
 
-  /** The platform's settings chord (Ctrl+, / Cmd+,) opens Accounts: never
+  /** The platform's settings chord (Ctrl+, / Cmd+,) opens Settings: never
    * closes it, and never stacks it on a dialog that already has the keyboard
    * (the palette, an editor, a Track dialog), as Ctrl+K waits there too. */
-  function openAccountsOnSettingsChord(event: KeyboardEvent) {
+  function openOnSettingsChord(event: KeyboardEvent) {
     if (!settingsChord.match(event)) return
-    if (screen !== 'week' || accountsOpen) return
+    if (screen !== 'week' || settingsOpen) return
     if (document.querySelector('[role="dialog"]')) return
     event.preventDefault()
-    // The same spot the palette's Accounts command points at.
-    accountsAnchor = calendar?.querySelector('.cmd') ?? null
-    // A plain opening: no section asked for focus this time.
-    accountsFocus = null
-    accountsOpen = true
+    // The same spot the palette's Settings command points at.
+    openSettings(calendar?.querySelector('.cmd') ?? null, 'preferences')
   }
 
   /** Escape closes; Tab wraps around inside the dialog. */
   function dialogKeys(event: KeyboardEvent) {
     if (event.key === 'Escape') {
-      closeAccounts()
+      closeSettings()
       return
     }
     if (event.key !== 'Tab') return
@@ -162,10 +174,10 @@
   }
 </script>
 
-<svelte:window onfocus={checkZone} onkeydown={openAccountsOnSettingsChord} />
+<svelte:window onfocus={checkZone} onkeydown={openOnSettingsChord} />
 
 <main>
-  <div inert={accountsOpen}>
+  <div inert={settingsOpen}>
     <UpdatePrompt />
   </div>
   <div class="screen">
@@ -174,7 +186,7 @@
         <AccountsLoading label="Loading accounts and reminders…" />
       </div>
     {:else if screen === 'setup'}
-      <!-- The same config surface as the Accounts popover, so its controls
+      <!-- The same config surface as the Settings dialog, so its controls
          wear the same field style. -->
       <div class="config">
         <Accounts bind:working={accountsWorking} />
@@ -187,35 +199,28 @@
         </p>
       </div>
     {:else if screen === 'week'}
-      <div class="calendar" inert={accountsOpen} bind:this={calendar}>
-        <WeekView
-          {zone}
-          paused={accountsOpen}
-          onaccounts={(anchor, focus) => {
-            accountsAnchor = anchor
-            accountsFocus = focus ?? null
-            accountsOpen = true
-          }}
-        />
+      <div class="calendar" inert={settingsOpen} bind:this={calendar}>
+        <WeekView {zone} paused={settingsOpen} onsettings={openSettings} />
       </div>
-      {#if accountsOpen}
+      {#if settingsOpen}
         <Popover
-          anchor={accountsAnchor}
-          label="Accounts"
+          anchor={settingsAnchor}
+          label="Settings"
           width="60%"
           minWidth={960}
-          onclose={closeAccounts}
+          onclose={closeSettings}
           closeOnOutsidePointer={false}
           modal={true}
           initialFocus={true}
           onkeydown={dialogKeys}
           className="config"
         >
-          <button class="back" onclick={closeAccounts} disabled={accountsWorking || trackerWorking}>
+          <button class="back" onclick={closeSettings} disabled={settingsWorking}>
             Back to the calendar
           </button>
-          <Accounts bind:working={accountsWorking} compact={true} focus={accountsFocus} />
-          <TimeTracker bind:working={trackerWorking} compact={true} />
+          {#key settingsOpenings}
+            <Settings tab={settingsTab} focus={settingsFocus} bind:working={settingsWorking} />
+          {/key}
         </Popover>
       {/if}
     {/if}

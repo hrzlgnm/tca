@@ -25,11 +25,12 @@
   let busy = $state(false)
   let colorsLoading = $state(false)
   let savingColor = $state(false)
-  /** Busy connecting or disconnecting: the sheet holding this stays open. */
+  let savingPreference = $state(false)
+  /** Connecting, disconnecting or saving: the sheet holding this stays open. */
   let { working = $bindable(false), compact = false }: { working?: boolean; compact?: boolean } =
     $props()
   $effect(() => {
-    working = busy
+    working = busy || savingPreference
   })
   /** A failed connect or disconnect. */
   let error = $state('')
@@ -129,6 +130,7 @@
       colorBusy={busy}
       colorStatusError={statusError}
       onChooseCustomerColor={chooseCustomerColor}
+      bind:saving={savingPreference}
     />
     {#if tracker.needsLogin}
       <form

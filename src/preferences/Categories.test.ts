@@ -3,18 +3,17 @@
 
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { expect, test, vi } from 'vitest'
-import Accounts from '../Accounts.svelte'
-import { oneAccount, useFakeCore, type Args } from './testing'
+import Preferences from './Preferences.svelte'
+import { useFakeCore, type Args } from '../accounts/testing'
 
 const { serve } = useFakeCore()
 
 test('the Categories section lists Events and configured colours once, sorted', async () => {
   serve({
-    list_accounts: () => [oneAccount],
     get_category_colors: () => [{ name: 'work', color: '#6e56cf' }],
     list_known_categories: () => ['Private', 'Work'],
   })
-  render(Accounts)
+  render(Preferences)
   await screen.findByRole('group', { name: 'Colour of Private' })
   // `Work` and `work` are one Category: one row, the first spelling kept.
   expect(
@@ -27,7 +26,6 @@ test('the Categories section lists Events and configured colours once, sorted', 
 test('a Category swatch saves at once, and None clears it', async () => {
   let colors = [{ name: 'Work', color: '#6e56cf' }]
   const calls = serve({
-    list_accounts: () => [oneAccount],
     get_category_colors: () => colors,
     list_known_categories: () => ['Work'],
     set_category_color: (args: Args) => {
@@ -36,7 +34,7 @@ test('a Category swatch saves at once, and None clears it', async () => {
       return null
     },
   })
-  render(Accounts)
+  render(Preferences)
 
   const group = await screen.findByRole('group', { name: 'Colour of Work' })
   expect(
@@ -70,7 +68,6 @@ test('a Category swatch saves at once, and None clears it', async () => {
 test('a custom Category colour saves on commit, releases None, and None clears it', async () => {
   let colors: { name: string; color: string }[] = []
   const calls = serve({
-    list_accounts: () => [oneAccount],
     get_category_colors: () => colors,
     list_known_categories: () => ['Work'],
     set_category_color: (args: Args) => {
@@ -79,7 +76,7 @@ test('a custom Category colour saves on commit, releases None, and None clears i
       return null
     },
   })
-  render(Accounts)
+  render(Preferences)
 
   const group = await screen.findByRole('group', { name: 'Colour of Work' })
   const custom = () =>
@@ -113,14 +110,13 @@ test('a custom Category colour saves on commit, releases None, and None clears i
 
 test('a failed custom Category colour falls back to the stored colour', async () => {
   serve({
-    list_accounts: () => [oneAccount],
     get_category_colors: () => [{ name: 'Work', color: '#6e56cf' }],
     list_known_categories: () => ['Work'],
     set_category_color: () => {
       throw { kind: 'internal', message: 'category colour boom' }
     },
   })
-  render(Accounts)
+  render(Preferences)
 
   await screen.findByRole('group', { name: 'Colour of Work' })
   const custom = () =>
@@ -136,7 +132,6 @@ test('a failed custom Category colour falls back to the stored colour', async ()
 test('a failed None save restores the stored colour even when the refresh fails', async () => {
   let reads = 0
   serve({
-    list_accounts: () => [oneAccount],
     get_category_colors: () => {
       reads++
       if (reads > 1) throw new Error('colors boom')
@@ -147,7 +142,7 @@ test('a failed None save restores the stored colour even when the refresh fails'
       throw { kind: 'internal', message: 'none boom' }
     },
   })
-  render(Accounts)
+  render(Preferences)
 
   const none = () =>
     within(screen.getByRole('group', { name: 'Colour of Work' })).getByRole('button', {
@@ -161,7 +156,7 @@ test('a failed None save restores the stored colour even when the refresh fails'
 })
 
 test('the Categories section hints when there is nothing to colour', async () => {
-  serve({ list_accounts: () => [oneAccount] })
-  render(Accounts)
+  serve({})
+  render(Preferences)
   expect(await screen.findByText(/Categories on your Events/)).toBeTruthy()
 })

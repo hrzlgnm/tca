@@ -69,7 +69,7 @@ The first Category an Event carries, in written order. It decides the Event's Tr
 _Avoid_: Primary Category (Primary is a Series' defining component), main Category
 
 **Category colour**:
-A local display preference mapping a Category to a colour: one of the Calendar colour swatches, or any custom opaque hex value picked in Accounts. Never written to the server, and global across Accounts and Calendars, so the same Category looks the same everywhere.
+A local display preference mapping a Category to a colour: one of the Calendar colour swatches, or any custom opaque hex value picked in Preferences (under Settings). Never written to the server, and global across Accounts and Calendars, so the same Category looks the same everywhere.
 _Avoid_: Tag colour, label colour
 
 **Series**:
@@ -137,7 +137,7 @@ An alert the user asked to receive at a set time relative to an Occurrence's sta
 _Avoid_: Alarm, notification
 
 **Reminder sound**:
-Whether a Reminder notification asks the desktop to play a sound: a local preference of this installation, shown as the switch in Accounts. The notification server owns playback and theming; muting only omits the request.
+Whether a Reminder notification asks the desktop to play a sound: a local preference of this installation, shown as the switch in Preferences (under Settings). The notification server owns playback and theming; muting only omits the request.
 _Avoid_: Alarm sound, notification sound
 
 **Meeting**:
@@ -215,3 +215,11 @@ _Avoid_: Break, coffee entry
 **Diagnostic log**:
 The redacted, shareable record of what tca did: structured records only, kept in one size-bounded rotating file. It never contains Event, Account, Calendar or Time tracker content, at any verbosity, so it can be attached to a report as is. A failure the user cannot act on carries a short **Diagnostic reference** into it.
 _Avoid_: Debug log, trace, dump
+
+**Settings**:
+The dialog that configures tca, in two tabs: **Preferences**, and Accounts, which manages Accounts, Subscriptions, each Calendar's own settings and the Time tracker.
+_Avoid_: Options, configuration
+
+**Preferences**:
+The tab of **Settings** for what belongs to this installation rather than to an Account, Subscription or Calendar: **Category colours**, the spell checker's **Known words** and the **Reminder sound**. Stored locally, never synced.
+_Avoid_: General settings

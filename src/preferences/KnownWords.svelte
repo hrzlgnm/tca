@@ -8,7 +8,7 @@
   // Clear is its one bulk removal.
   import { tick } from 'svelte'
   import { commands } from '../contract'
-  import { createPending } from './pending.svelte'
+  import { createPending } from '../shared/pending.svelte'
   import {
     clearKnownWords,
     knownWords,

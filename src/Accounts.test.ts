@@ -157,9 +157,11 @@ test.each([
   const { container } = render(Accounts)
   await vi.waitFor(() => expect(screen.queryByText('Loading accounts…')).toBeNull())
 
-  const later = ['Subscriptions', 'Categories', 'Known words', 'Reminders'].map((name) =>
-    screen.getByRole('heading', { name }),
-  )
+  // Preferences are not Accounts' to show.
+  for (const name of ['Categories', 'Known words', 'Reminders']) {
+    expect(screen.queryByRole('heading', { name })).toBeNull()
+  }
+  const later = [screen.getByRole('heading', { name: 'Subscriptions' })]
   if (accounts.length) {
     later.unshift(screen.getByText(oneAccount.emailAddress, { selector: '.name' }))
   }

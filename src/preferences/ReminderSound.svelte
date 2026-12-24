@@ -4,7 +4,7 @@
   // data; the notification server owns playback and theming.
   import { onMount } from 'svelte'
   import { commands } from '../contract'
-  import { createPending } from './pending.svelte'
+  import { createPending } from '../shared/pending.svelte'
 
   let { working = $bindable(false) }: { working?: boolean } = $props()
 
@@ -20,8 +20,10 @@
   let saving = $state<boolean | null>(null)
   let switchInput = $state<HTMLInputElement>()
   const pending = createPending()
+  // Only a save counts: leaving during the first read hides no answer, and
+  // locking the dialog as it opens would drop the keyboard's focus.
   $effect(() => {
-    working = pending.working
+    working = ready && pending.working
   })
   // Until the stored value is known (and after a failed read), the switch
   // shows mixed rather than claiming a definite on.

@@ -15,6 +15,7 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import type { AccountsFocus } from '../Accounts.svelte'
+  import type { SettingsTab } from '../Settings.svelte'
   import { backOut, cubicOut } from 'svelte/easing'
   import { fade, fly, scale } from 'svelte/transition'
   import {
@@ -176,15 +177,15 @@
   let {
     zone,
     paused = false,
-    onaccounts,
+    onsettings,
     localeRule = localeWeekRule(),
   }: {
     zone: string
-    /** Another screen (Accounts) is on top: keys are its own. */
+    /** Another screen (Settings) is on top: keys are its own. */
     paused?: boolean
-    /** Opens Account setup, from the palette; `subscribe` lands on the
+    /** Opens Settings on a tab, from the palette; `subscribe` lands on the
      * Subscription form. */
-    onaccounts?: (anchor: Element | null, focus?: AccountsFocus) => void
+    onsettings?: (anchor: Element | null, tab: SettingsTab, focus?: AccountsFocus) => void
     /** The locale's week rule; tests pin one instead of the WebView locale. */
     localeRule?: WeekRule
   } = $props()
@@ -414,7 +415,7 @@
       kind === 'full' ? commands.getClockodoPickers() : commands.getClockodoBookingPickers(),
     preferences: () => commands.getCustomerBookingPreferences(),
   })
-  // The Accounts popover can change Customer booking preferences or the
+  // The Settings dialog can change Customer booking preferences or the
   // login itself: coming back to the calendar drops the cached choices.
   let wasPaused = untrack(() => paused)
   $effect(() => {
@@ -3505,18 +3506,23 @@
             run: () => void commands.syncNow(),
           },
         ]),
-    ...(onaccounts
+    ...(onsettings
       ? [
           {
-            label: 'Accounts…',
+            label: 'Settings…',
             icon: mdiCog,
             shortcut: settingsChord,
-            run: () => onaccounts?.(commandsButton ?? null),
+            run: () => onsettings?.(commandsButton ?? null, 'preferences'),
+          },
+          {
+            label: 'Accounts…',
+            icon: mdiAccountMultiple,
+            run: () => onsettings?.(commandsButton ?? null, 'accounts'),
           },
           {
             label: 'Subscribe to a public calendar…',
             icon: mdiCalendarPlus,
-            run: () => onaccounts?.(commandsButton ?? null, 'subscribe'),
+            run: () => onsettings?.(commandsButton ?? null, 'accounts', 'subscribe'),
           },
         ]
       : []),
@@ -4199,15 +4205,17 @@
   {#if noCalendars}
     <p class="allhidden">
       No Calendars
-      {#if onaccounts}
-        <button onclick={() => onaccounts?.(commandsButton ?? null)}>Add an Account</button>
-        <button onclick={() => onaccounts?.(commandsButton ?? null, 'subscribe')}>
+      {#if onsettings}
+        <button onclick={() => onsettings?.(commandsButton ?? null, 'accounts')}>
+          Add an Account
+        </button>
+        <button onclick={() => onsettings?.(commandsButton ?? null, 'accounts', 'subscribe')}>
           Subscribe to a public calendar
         </button>
       {/if}
     </p>
   {:else if allDisabled}
-    <p class="allhidden">All Calendars disabled — enable one in Accounts</p>
+    <p class="allhidden">All Calendars disabled — enable one in Settings → Accounts</p>
   {:else if allHidden}
     <p class="allhidden">
       All Calendars hidden <button onclick={showAll}>Show all</button>

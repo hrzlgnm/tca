@@ -36,6 +36,7 @@
     colorBusy,
     colorStatusError,
     onChooseCustomerColor,
+    saving = $bindable(false),
   }: {
     customerColors: TimeCustomerColorView[]
     colorsLoading: boolean
@@ -43,6 +44,8 @@
     colorBusy: boolean
     colorStatusError: string
     onChooseCustomerColor: (customerId: number, code: number | null) => Promise<void>
+    /** Set while a booking preference is written, not while it is read back. */
+    saving?: boolean
   } = $props()
 
   let preferences = $state<CustomerBookingPreference[]>([])
@@ -178,13 +181,16 @@
     if (savingCustomer !== null) return
     savingCustomer = customerId
     error = ''
+    saving = true
     try {
       await update()
+      saving = false
       await refresh()
     } catch (err) {
       rollback()
       error = apiError(err).message
     } finally {
+      saving = false
       savingCustomer = null
     }
   }

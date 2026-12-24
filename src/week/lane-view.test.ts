@@ -1065,7 +1065,7 @@ test('with no Calendar the chrome says so, hides calendar-only actions, and they
   const opened: unknown[] = []
   render(WeekView, {
     zone: 'UTC',
-    onaccounts: (anchor: Element | null, focus?: string) => opened.push(focus ?? 'accounts'),
+    onsettings: (_: Element | null, tab: string, focus?: string) => opened.push([tab, focus]),
   })
 
   // The stored Calendar view falls back to the Time entries, unstored-wise.
@@ -1080,7 +1080,10 @@ test('with no Calendar the chrome says so, hides calendar-only actions, and they
   await fireEvent.click(screen.getByRole('button', { name: 'Add an Account' }))
   // A public calendar needs no Account: subscribing is offered beside it.
   await fireEvent.click(screen.getByRole('button', { name: 'Subscribe to a public calendar' }))
-  expect(opened).toEqual(['accounts', 'subscribe'])
+  expect(opened).toEqual([
+    ['accounts', undefined],
+    ['accounts', 'subscribe'],
+  ])
   // The legend stays empty instead of claiming placeholder Calendars.
   expect(screen.getByRole('list', { name: 'Calendars' }).children).toHaveLength(0)
 
@@ -1172,7 +1175,7 @@ test('a failed range read still retires the Occurrences of Calendars no longer l
 
 test('Tab leaves Commands and the No Calendars action for the next control', async () => {
   serve({ tracker: ada, calendars: [] })
-  render(WeekView, { zone: 'UTC', onaccounts: () => {} })
+  render(WeekView, { zone: 'UTC', onsettings: () => {} })
   await screen.findByText(/No Calendars/)
 
   const tabLeaves = (element: Element) => {
@@ -1190,7 +1193,7 @@ test('with only Subscriptions the week shows and New Event says no writable Cale
     { id: 7, accountId: null, name: 'Holidays', gone: false, readOnly: true, color: '#0b8fd6' },
   ] as unknown as typeof calendars
   serve({ tracker: null, entries: [], calendars: subscriptionOnly } as unknown as Served)
-  render(WeekView, { zone: 'UTC', onaccounts: () => {} })
+  render(WeekView, { zone: 'UTC', onsettings: () => {} })
   expect(await screen.findByRole('list', { name: 'Calendars' })).toBeTruthy()
   await vi.waitFor(() => expect(screen.queryByText(/No Calendars/)).toBeNull())
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
