@@ -13,6 +13,11 @@ on:
         description: The semver of release to publish for
         type: string
         required: false
+    secrets:
+      AUR_GPG_SIGNING_KEY:
+        required: true
+      AUR_GPG_PASSPHRASE:
+        required: false
 
 permissions:
   contents: write # Needed to upload checksums and publish release assets

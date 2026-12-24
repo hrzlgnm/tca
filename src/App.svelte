@@ -165,7 +165,9 @@
 <svelte:window onfocus={checkZone} onkeydown={openAccountsOnSettingsChord} />
 
 <main>
-  <UpdatePrompt />
+  <div inert={accountsOpen}>
+    <UpdatePrompt />
+  </div>
   <div class="screen">
     {#if screen === 'loading'}
       <div class="startup">

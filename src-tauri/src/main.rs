@@ -111,9 +111,6 @@ fn main() {
                 .args(["--hidden"])
                 .build(),
         )
-        // The UI asks `can_auto_update` before it uses either (#653).
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
         .setup(move |app| {
             // The one sink, before the store, workers or UI: everything after
             // this emits into it. A log that cannot open never stops tca.
@@ -126,6 +123,13 @@ fn main() {
                 .field(Field::Text("arch", std::env::consts::ARCH))
                 .field(Field::Flag("debug_build", cfg!(debug_assertions)))
                 .emit();
+            // Only where tca may update itself (#653): elsewhere the page's
+            // permission for these two reaches nothing.
+            if update::can_auto_update() {
+                app.handle()
+                    .plugin(tauri_plugin_updater::Builder::new().build())?;
+                app.handle().plugin(tauri_plugin_process::init())?;
+            }
             // Before anything can emit: typed events resolve their names here.
             bindings.mount_events(app)?;
             // A store that can't be opened (no data folder, corrupt, or from

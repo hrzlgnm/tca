@@ -41,7 +41,7 @@ tca runs on 64-bit x86 Linux.
 How tca is updated depends on how it was installed:
 
 - **`.deb`:** on startup, tca checks GitHub Releases for a newer version and offers to install it. Nothing is installed until you click **Install update**; the download's signature is verified first, and your system asks for your password. The check is a plain request to GitHub and sends no user data. Version 0.2.1 and older do not check: install the next `.deb` by hand once.
-- **AUR:** pacman updates tca along with your other AUR packages. tca never checks for updates or updates itself.
+- **AUR:** update tca like any other AUR package, with your AUR helper or by rebuilding it; `pacman -Syu` alone does not. tca never checks for updates or updates itself.
 
 Going back to an older version is not supported.
 

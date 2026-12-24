@@ -197,7 +197,10 @@ jobs:
       actions: read # to access workflow run information and secrets
     name: 🔢 Generate Source Checksums
     uses: ./.github/workflows/source-checksums-reusable.yml
-    secrets: inherit
+    # Only these: the updater's signing key is none of its business.
+    secrets:
+      AUR_GPG_SIGNING_KEY: ${{ secrets.AUR_GPG_SIGNING_KEY }}
+      AUR_GPG_PASSPHRASE: ${{ secrets.AUR_GPG_PASSPHRASE }}
     with:
       tagName: ${{ needs.release-please.outputs.tag_name }}
 

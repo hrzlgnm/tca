@@ -61,6 +61,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup()
+  vi.useRealTimers()
   await flush()
   core?.close()
   core = undefined
@@ -143,6 +144,20 @@ test('the offer shows during account setup too', async () => {
   start({ list_accounts: [], list_calendars: [] })
   expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
   expect(await prompt()).toBeTruthy()
+})
+
+test('the offer waits behind the open Accounts dialog, like the Week view', async () => {
+  offer()
+  start()
+  const region = await prompt()
+  await weekView()
+  await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
+  expect(await screen.findByRole('dialog', { name: 'Accounts' })).toBeTruthy()
+  // jsdom keeps `inert` as a property, without the attribute.
+  const inert = () => (region.parentElement as HTMLElement).inert
+  expect(inert()).toBe(true)
+  await fireEvent.click(button('Back to the calendar'))
+  await vi.waitFor(() => expect(inert()).toBe(false))
 })
 
 test('Later hides the offer and installs nothing', async () => {
@@ -231,12 +246,12 @@ test('a failed restart is shown the same way', async () => {
 
 test('the keyboard works the offer, whatever the Week view has selected', async () => {
   offer()
-  // Today, so the Event is on the week the view opens on.
-  const today = new Date().toISOString().slice(0, 10)
+  // A Wednesday: the Event is on the week the view opens on, in any zone.
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-16T10:30:00Z') })
   const event = anOccurrence({
     title: 'Standup',
-    start: { local: '', zoneId: 'UTC', instantUtc: `${today}T12:00:00Z` },
-    end: { local: '', zoneId: 'UTC', instantUtc: `${today}T13:00:00Z` },
+    start: { local: '', zoneId: 'UTC', instantUtc: '2026-12-16T12:00:00Z' },
+    end: { local: '', zoneId: 'UTC', instantUtc: '2026-12-16T13:00:00Z' },
   })
   start({ get_calendar_range: { occurrences: [event] } })
   await prompt()
