@@ -467,6 +467,48 @@ pub fn queue_restore(
     queued(Operation::new("restore"), result, |id| Some(id.raw()))
 }
 
+/// Queues the Undo of a Split: the target Series gets back what `patch`
+/// says and the new Series `tail` at `href` goes, in one change. With
+/// `split` it is the Redo, which does the reverse.
+#[allow(clippy::too_many_arguments)]
+pub fn queue_rejoin(
+    store: &mut Store,
+    target: &Target,
+    uid: &str,
+    patch: Patch,
+    href: &str,
+    tail: &str,
+    split: bool,
+    reverses: Option<ChangeId>,
+) -> Result<ChangeId, PendingError> {
+    let intent = Intent::Rejoin {
+        uid: uid.into(),
+        patch,
+        href: href.into(),
+        tail: tail.into(),
+        split,
+    };
+    let (kind, payload) = intent.to_stored();
+    let result = store
+        .atomically(|store| {
+            let id = if split {
+                store.queue_local_row(
+                    target.calendar,
+                    href,
+                    tail.as_bytes(),
+                    target,
+                    kind,
+                    &payload,
+                )?
+            } else {
+                store.queue_hiding(target, kind, &payload, href)?
+            };
+            store.set_reverses(id, reverses).map(|()| id)
+        })
+        .map_err(PendingError::from);
+    queued(Operation::new("rejoin"), result, |id| Some(id.raw()))
+}
+
 /// Queues the Undo of a create: a delete of the Event that still reads as
 /// `written`.
 pub fn queue_guarded_delete(
@@ -516,12 +558,9 @@ pub(crate) fn never_sent(store: &Store, change: &PendingChange, all: &[PendingCh
         && !change.may_have_landed()
         && change.attempts == 0
         && !store.is_in_flight(change.id)
-        && !all.iter().any(|other| {
-            other.reverses == Some(change.id)
-                || (other.id > change.id
-                    && other.target.calendar == change.target.calendar
-                    && other.target.href == change.target.href)
-        })
+        && !all
+            .iter()
+            .any(|other| other.reverses == Some(change.id) || other.builds_on(change))
 }
 
 /// Drops `change`, which ended in Conflict with nothing of it on the
@@ -536,11 +575,7 @@ pub(crate) fn drop_with_reversal(
         return Ok(false);
     };
     // Another change waits on what the Undo restored: it needs the row.
-    let built_on = all.iter().any(|other| {
-        other.id > reversal.id
-            && other.target.calendar == reversal.target.calendar
-            && other.target.href == reversal.target.href
-    });
+    let built_on = all.iter().any(|other| other.builds_on(reversal));
     if built_on || reversal.may_have_landed() || reversal.state != ChangeState::Pending {
         return Ok(false);
     }
@@ -746,6 +781,25 @@ fn discard_change_inner(store: &mut Store, change: ChangeId) -> Result<(), Pendi
             let mut delete_rows = drops;
             delete_rows.push(found.target.href.clone());
             store.apply_cancellation(found.target.calendar, &delete_rows, &creates, None)?;
+        }
+        Some(Intent::Rejoin {
+            href, split: false, ..
+        }) => store.cancel_delete(change, found.target.calendar, &href)?,
+        // The new Series already stands on the server: the next pull says
+        // what became of it.
+        Some(Intent::Rejoin { href, .. })
+            if store
+                .server_copy(found.target.calendar, &href)?
+                .is_none_or(|row| !row.local) =>
+        {
+            store.remove_change(change)?;
+        }
+        Some(Intent::Rejoin { href, .. }) => {
+            let all = store.pending_changes()?;
+            let (creates, mut drops) =
+                split_descendants(store, found.target.calendar, &href, &all)?;
+            drops.push(href);
+            store.apply_cancellation(found.target.calendar, &drops, &creates, Some(change))?;
         }
         Some(Intent::Split { href, phase, .. }) => {
             if phase != crate::intent::SplitPhase::None && !calendar_gone {

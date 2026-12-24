@@ -16,7 +16,7 @@ use crate::{
     ical::{EventResource, Patch},
     intent::Intent,
     pending::{self, PendingError},
-    store::{CalendarId, ChangeId, ChangeState, LocalEvent, PendingChange, Store},
+    store::{CalendarId, ChangeId, ChangeState, LocalEvent, PendingChange, Store, StoredCalendar},
     views,
 };
 
@@ -29,6 +29,8 @@ pub enum Replaced {
     Fields(Patch),
     /// The whole Event a create wrote or a delete removed.
     Event(String),
+    /// Both sides of a Split: what the old Series lost, and the new one.
+    Split { head: Patch, tail: String },
 }
 
 /// What an action did to one Event.
@@ -37,6 +39,16 @@ enum Step {
     Changed(Patch),
     Created(String),
     Removed(String),
+    /// A Split took `head` off the Event and made the Series `tail` of it.
+    Split {
+        head: Patch,
+        tail: String,
+    },
+    /// An Undo joined the two again.
+    Joined {
+        head: Patch,
+        tail: String,
+    },
 }
 
 /// One Event an action changed, as Calendar keeps it. It is named by its UID, not its
@@ -89,9 +101,9 @@ fn text(event: &EventResource) -> String {
     String::from_utf8_lossy(&event.to_bytes()).into_owned()
 }
 
-/// Whether Undo covers `event` yet: a one-off Event that is no Meeting.
+/// Whether Undo covers `event` yet: one that is no Meeting.
 fn simple(event: &EventResource) -> bool {
-    !event.is_series() && event.organizers().is_empty()
+    event.organizers().is_empty()
 }
 
 fn record(
@@ -133,21 +145,46 @@ pub(crate) fn created(store: &Store, calendar: CalendarId, raw: &[u8], change: C
     }
 }
 
-/// Records an edit in place. One that changed nothing is no action.
-pub(crate) fn edited(store: &Store, before: &LocalEvent, after: &EventResource, change: ChangeId) {
-    let patch = Patch::between(&before.event, after);
-    if patch.is_empty() {
+/// Records a change to the Event itself, in whichever scope. One that
+/// changed nothing is no action. It is queued by now, so a failed read must
+/// not report it as failed too, only leave it an action Undo can't reverse.
+pub(crate) fn changed(store: &Store, kind: ActionKind, before: &LocalEvent, change: ChangeId) {
+    let Ok(Some(after)) = store.local_event(before.calendar, before.event.uid()) else {
+        irreversible(store, kind, before);
         return;
+    };
+    let patch = Patch::between(&before.event, &after.event);
+    if !patch.is_empty() {
+        let covered = patch.only_reminders() || (simple(&before.event) && simple(&after.event));
+        record(
+            store,
+            kind,
+            &after.event,
+            before.calendar,
+            covered.then_some(Step::Changed(patch)),
+            Some(change),
+        );
     }
-    let covered = !before.event.is_series()
-        && !after.is_series()
-        && (patch.only_reminders() || (simple(&before.event) && simple(after)));
+}
+
+/// Records a Split of `before` that made the Series `tail_uid`. A failed
+/// read is as for [`changed`].
+pub(crate) fn split(store: &Store, before: &LocalEvent, tail_uid: &str, change: ChangeId) {
+    let read = |uid| store.local_event(before.calendar, uid).ok().flatten();
+    let head = read(before.event.uid());
+    let tail = read(tail_uid);
+    let step = head.zip(tail).and_then(|(head, tail)| {
+        (simple(&before.event) && simple(&tail.event)).then(|| Step::Split {
+            head: Patch::between(&before.event, &head.event),
+            tail: text(&tail.event),
+        })
+    });
     record(
         store,
         ActionKind::Edit,
-        after,
+        &before.event,
         before.calendar,
-        covered.then_some(Step::Changed(patch)),
+        step,
         Some(change),
     );
 }
@@ -218,6 +255,20 @@ pub(crate) fn settled(
                     really.reversed()
                 };
             }
+            (
+                Step::Split { head, tail } | Step::Joined { head, tail },
+                Some(Replaced::Split {
+                    head: really,
+                    tail: stands,
+                }),
+            ) => {
+                *head = if itself {
+                    really.clone()
+                } else {
+                    really.reversed()
+                };
+                tail.clone_from(stands);
+            }
             (Step::Created(raw) | Step::Removed(raw), Some(Replaced::Event(really))) => {
                 raw.clone_from(really);
             }
@@ -249,6 +300,18 @@ pub(crate) fn corrected(intent: Intent, replaced: &Replaced) -> Option<Intent> {
             await_create,
             theirs,
             expected: Some(really.clone()),
+        }),
+        (
+            Intent::Rejoin {
+                uid, href, split, ..
+            },
+            Replaced::Split { head, tail },
+        ) => Some(Intent::Rejoin {
+            uid,
+            patch: head.reversed(),
+            href,
+            tail: tail.clone(),
+            split,
         }),
         _ => None,
     }
@@ -312,6 +375,12 @@ pub fn turn(
     }
 }
 
+fn uid_of(raw: &str) -> Option<String> {
+    EventResource::parse(raw.as_bytes())
+        .ok()
+        .map(|event| event.uid().to_owned())
+}
+
 /// The parts' Events as they are now.
 fn delta(
     store: &Store,
@@ -325,18 +394,40 @@ fn delta(
         undo: None,
     };
     for part in parts {
-        let id = OccurrenceId {
-            calendar_id: part.calendar.raw(),
-            uid: part.uid.clone(),
-            recurrence_id: None,
+        let tail = match &part.step {
+            Step::Split { tail, .. } | Step::Joined { tail, .. } => uid_of(tail),
+            _ => None,
         };
-
-        result
-            .upserted
-            .extend(views::upserted(store, context, &id, display));
-        result.removed.push(id);
+        for uid in [Some(part.uid.clone()), tail].into_iter().flatten() {
+            let id = OccurrenceId {
+                calendar_id: part.calendar.raw(),
+                uid,
+                recurrence_id: None,
+            };
+            match store.local_event(part.calendar, &id.uid) {
+                Ok(Some(local)) if local.event.is_series() => {
+                    let around = jiff::Timestamp::now().as_second();
+                    result
+                        .upserted
+                        .extend(views::upserted_window(context, &local, display, around));
+                }
+                _ => result
+                    .upserted
+                    .extend(views::upserted(store, context, &id, display)),
+            }
+            result.removed.push(id);
+        }
     }
     result
+}
+
+/// An address nothing in `calendar` had before.
+fn fresh_href(calendar: &StoredCalendar) -> String {
+    format!(
+        "{}/{}.ics",
+        calendar.href.trim_end_matches('/'),
+        fresh_name()
+    )
 }
 
 /// Takes `part` back. The answer is the part that takes that back in turn.
@@ -369,6 +460,14 @@ fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
             Step::Changed(patch) => Step::Changed(patch.reversed()),
             Step::Created(raw) => Step::Removed(raw.clone()),
             Step::Removed(raw) => Step::Created(raw.clone()),
+            Step::Split { head, tail } => Step::Joined {
+                head: head.reversed(),
+                tail: tail.clone(),
+            },
+            Step::Joined { head, tail } => Step::Split {
+                head: head.reversed(),
+                tail: tail.clone(),
+            },
         },
         change,
         ..part.clone()
@@ -406,11 +505,7 @@ fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
     let change = match (&part.step, local) {
         (Step::Removed(_), Some(_)) => return Err(Stop::Refused(Refusal::AlreadyBack)),
         (Step::Removed(raw), None) => {
-            let href = format!(
-                "{}/{}.ics",
-                calendar.href.trim_end_matches('/'),
-                fresh_name()
-            );
+            let href = fresh_href(&calendar);
             pending::queue_restore_event(store, part.calendar, &href, raw.as_bytes(), reverses)
                 .map_err(pending_error)?
         }
@@ -423,6 +518,34 @@ fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
             }
             pending::queue_guarded_delete(store, &crate::contract::whole(&local), raw, reverses)
                 .map_err(pending_error)?
+        }
+        (Step::Split { head, tail } | Step::Joined { head, tail }, Some(local)) => {
+            let split = matches!(part.step, Step::Joined { .. });
+            let patch = head.reversed();
+            let wanted =
+                EventResource::parse(tail.as_bytes()).map_err(|err| pending_error(err.into()))?;
+            let new_series = store.local_event(part.calendar, wanted.uid())?;
+            let href = match &new_series {
+                Some(_) if split => return Err(Stop::Refused(Refusal::AlreadyBack)),
+                Some(there) if there.event.same_content(&wanted) => there.href.clone(),
+                Some(_) => return Err(Stop::Refused(Refusal::Changed)),
+                None if split => fresh_href(&calendar),
+                None => return Err(Stop::Refused(Refusal::Gone)),
+            };
+            if patch.apply(&mut local.event.clone()).is_err() {
+                return Err(Stop::Refused(Refusal::Changed));
+            }
+            pending::queue_rejoin(
+                store,
+                &crate::contract::whole(&local),
+                &part.uid,
+                patch,
+                &href,
+                tail,
+                split,
+                reverses,
+            )
+            .map_err(pending_error)?
         }
         (Step::Changed(patch), Some(local)) => {
             let patch = patch.reversed();

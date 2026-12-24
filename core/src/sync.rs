@@ -1386,6 +1386,17 @@ fn revert_calendar(store: &Mutex<Store>, calendar: CalendarId) -> Result<u32, Sy
                 let _ = crate::pending::discard_change(&mut lock(store), change.id);
                 continue;
             }
+            Some(Intent::Rejoin { href, split, .. }) => {
+                let mut store = lock(store);
+                let local = store
+                    .server_copy(calendar, &href)?
+                    .is_some_and(|row| row.local);
+                if !split {
+                    let _ = store.untombstone(calendar, &href);
+                } else if local {
+                    let _ = store.tombstone(calendar, &href);
+                }
+            }
             Some(Intent::Delete { .. }) => {
                 let _ = lock(store).untombstone(calendar, &change.target.href);
             }

@@ -8,7 +8,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{EventResource, IcalCst, IcalItem, is_component, is_vevent};
+use super::{
+    Clock, EventResource, IcalCst, IcalItem, IcalLine, TZID, has_recurrence_id, identity_of,
+    is_component, is_vevent, prop_line,
+};
 
 /// Fields the server or the scheduling rules maintain: a change to one is
 /// no change the user would call one.
@@ -17,18 +20,26 @@ const MAINTAINED: [&str; 4] = ["DTSTAMP", "CREATED", "LAST-MODIFIED", "SEQUENCE"
 /// Times, zone, all-day state and the repeat rule are one field: restoring
 /// only some of them could make an Event nobody made.
 const WHEN: &str = "when";
+/// Each excluded Occurrence is a field of its own, named by its whole line:
+/// excluding one says nothing about the others.
+const EXCLUDED: &str = "EXDATE";
+/// An Override that only exists on one side of the change, as a whole.
+const OVERRIDE: &str = "override";
 const PEOPLE: &str = "people";
 const REMINDERS: &str = "reminders";
 
 /// One field's value before and after an action, as its content lines.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Field {
+    /// The Override it is in, by its RECURRENCE-ID line; the Primary if none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
     name: String,
     before: Vec<String>,
     after: Vec<String>,
 }
 
-/// What an action changed in an Event's Primary.
+/// What an action changed in an Event: its Primary and its Overrides.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Patch {
     fields: Vec<Field>,
@@ -41,27 +52,23 @@ pub struct Clash;
 impl Patch {
     /// What turned `before` into `after`.
     pub fn between(before: &EventResource, after: &EventResource) -> Self {
-        let (before, after) = (fields_of(before), fields_of(after));
-        let value = |fields: &[(String, Vec<String>)], name: &str| {
-            fields
-                .iter()
-                .find(|(field, _)| field == name)
-                .map(|(_, lines)| lines.clone())
-                .unwrap_or_default()
-        };
-        let mut names: Vec<&String> = before.iter().map(|(name, _)| name).collect();
-        names.extend(after.iter().map(|(name, _)| name));
-        let mut fields: Vec<Field> = Vec::new();
-        for name in names {
-            if fields.iter().any(|field| &field.name == name) {
-                continue;
+        let mut fields = changed(None, before.edited(), after.edited());
+        let mut keys: Vec<String> = Vec::new();
+        for key in before.override_keys().chain(after.override_keys()) {
+            if !keys.contains(&key) {
+                keys.push(key);
             }
-            let (was, is) = (value(&before, name), value(&after, name));
-            if !same(&was, &is) {
+        }
+        for key in keys {
+            let (was, is) = (before.override_at(&key), after.override_at(&key));
+            if was.is_some() && is.is_some() {
+                fields.extend(changed(Some(key), was, is));
+            } else {
                 fields.push(Field {
-                    name: name.clone(),
-                    before: was,
-                    after: is,
+                    at: Some(key),
+                    name: OVERRIDE.into(),
+                    before: was.map(all_lines).unwrap_or_default(),
+                    after: is.map(all_lines).unwrap_or_default(),
                 });
             }
         }
@@ -79,6 +86,7 @@ impl Patch {
                 .fields
                 .iter()
                 .map(|field| Field {
+                    at: field.at.clone(),
                     name: field.name.clone(),
                     before: field.after.clone(),
                     after: field.before.clone(),
@@ -88,21 +96,16 @@ impl Patch {
     }
 
     /// The same fields with what `event` holds now as their value after:
-    /// a server may rewrite what it is sent.
+    /// a server may rewrite what it is sent. One it spells so differently
+    /// that it can't be found again stays as it was written.
     pub fn landed_as(&self, event: &EventResource) -> Self {
-        self.with(event, |field, now| field.after = now)
-    }
-
-    /// The same fields with what `event` holds now as their value before.
-    pub fn starting_from(&self, event: &EventResource) -> Self {
-        self.with(event, |field, now| field.before = now)
-    }
-
-    fn with(&self, event: &EventResource, set: impl Fn(&mut Field, Vec<String>)) -> Self {
-        let mut patch = self.clone();
+        let mut patch = self.respelled(event).unwrap_or_else(|Clash| self.clone());
         for field in &mut patch.fields {
-            let now = value_in(event, &field.name);
-            set(field, now);
+            let named = field.name == OVERRIDE || field.name.starts_with(EXCLUDED);
+            match value_in(event, field) {
+                Some(now) if !(named && now.is_empty()) => field.after = now,
+                _ => {}
+            }
         }
         patch
     }
@@ -112,14 +115,20 @@ impl Patch {
     /// A field that still holds what the earlier one wrote keeps the value
     /// from before that; any other was written by somebody else since.
     pub fn resuming(&self, earlier: &Self, now: &EventResource) -> Self {
+        let earlier = earlier
+            .respelled(now)
+            .unwrap_or_else(|Clash| earlier.clone());
         let mut fields: Vec<Field> = earlier
             .fields
             .iter()
-            .filter(|field| same(&value_in(now, &field.name), &field.after))
+            .filter(|field| value_in(now, field).is_some_and(|now| same(&now, &field.after)))
             .cloned()
             .collect();
         for field in &self.fields {
-            match fields.iter_mut().find(|kept| kept.name == field.name) {
+            match fields
+                .iter_mut()
+                .find(|kept| kept.name == field.name && kept.at == field.at)
+            {
                 Some(kept) => kept.after.clone_from(&field.after),
                 None => fields.push(field.clone()),
             }
@@ -141,9 +150,38 @@ impl Patch {
 
     /// Whether `event` already holds every value this patch writes.
     pub fn stands_in(&self, event: &EventResource) -> bool {
-        self.fields
-            .iter()
-            .all(|field| same(&value_in(event, &field.name), &field.after))
+        self.respelled(event).is_ok_and(|patch| {
+            patch
+                .fields
+                .iter()
+                .all(|field| value_in(event, field).is_some_and(|now| same(&now, &field.after)))
+        })
+    }
+
+    /// The same patch with each excluded Occurrence spelled as `event` has it:
+    /// a server may write its time in another zone. A clash if one to bring
+    /// back is not found, while `event` excludes a time that can't be read.
+    fn respelled(&self, event: &EventResource) -> Result<Self, Clash> {
+        let mut patch = self.clone();
+        for field in &mut patch.fields {
+            if field.at.is_some() || !field.name.starts_with(EXCLUDED) {
+                continue;
+            }
+            match event.excluded_as(&field.name) {
+                Ok(Some(now)) => {
+                    for side in [&mut field.before, &mut field.after] {
+                        if !side.is_empty() {
+                            *side = vec![now.clone()];
+                        }
+                    }
+                    field.name = now;
+                }
+                Ok(None) => {}
+                Err(Clash) if field.after.is_empty() => return Err(Clash),
+                Err(Clash) => {}
+            }
+        }
+        Ok(patch)
     }
 
     /// Whether this touches the Reminders and nothing else: those are the
@@ -155,9 +193,10 @@ impl Patch {
     /// Writes every field, or none: one that holds neither the value
     /// expected nor the one to write was changed by somebody else.
     pub(crate) fn apply(&self, event: &mut EventResource) -> Result<(), Clash> {
+        let patch = self.respelled(event)?;
         let mut missing = Vec::new();
-        for field in &self.fields {
-            let now = value_in(event, &field.name);
+        for field in &patch.fields {
+            let now = value_in(event, field).ok_or(Clash)?;
             if same(&now, &field.after) {
                 continue;
             }
@@ -166,19 +205,123 @@ impl Patch {
             }
             missing.push(field);
         }
+        if missing.iter().any(|field| field.moves_the_start()) && !patch.names_all_in(event) {
+            return Err(Clash);
+        }
         // All read before the first is written: one that can't be read must
-        // not leave the others behind.
-        let lines = missing
+        // not leave the others behind. The Override of a value that was just
+        // read is there.
+        let items = missing
             .iter()
             .map(|field| parsed(&field.after).ok_or(Clash))
             .collect::<Result<Vec<_>, _>>()?;
-        for (field, lines) in missing.iter().zip(lines) {
-            write_field(event.primary_mut(), &field.name, lines);
+        for (field, items) in missing.iter().zip(items) {
+            match &field.at {
+                Some(key) if field.name == OVERRIDE => event.write_override(key, items),
+                Some(key) => write_field(event.override_mut(key).ok_or(Clash)?, &field.name, items),
+                None => write_field(event.primary_mut(), &field.name, items),
+            }
         }
-        if missing.iter().any(|field| field.name == WHEN) {
+        if missing
+            .iter()
+            .any(|field| [WHEN, OVERRIDE].contains(&field.name.as_str()))
+        {
             event.define_zones();
         }
         Ok(())
+    }
+
+    /// Whether every Override and excluded Occurrence of `event` is one this
+    /// patch knows. Moving the Series under one it does not would leave that
+    /// naming an Occurrence that no longer exists.
+    fn names_all_in(&self, event: &EventResource) -> bool {
+        let excluded = event
+            .edited()
+            .map(component_fields)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| name.starts_with(EXCLUDED));
+        event.override_keys().all(|key| {
+            self.fields
+                .iter()
+                .any(|field| field.at.as_ref() == Some(&key))
+        }) && excluded
+            .into_iter()
+            .all(|name| self.fields.iter().any(|field| field.name == name))
+    }
+}
+
+impl Field {
+    /// Whether it changes the start that Overrides are counted from.
+    fn moves_the_start(&self) -> bool {
+        let start = |lines: &[String]| {
+            lines
+                .iter()
+                .find(|line| line.starts_with("DTSTART"))
+                .cloned()
+        };
+        self.at.is_none() && self.name == WHEN && start(&self.before) != start(&self.after)
+    }
+}
+
+/// The RECURRENCE-ID line an Override is told by.
+fn key_of(component: &IcalCst<'static>) -> Option<String> {
+    prop_line(component, "RECURRENCE-ID").map(written)
+}
+
+impl EventResource {
+    /// The Overrides beside the Event's Primary.
+    fn overrides(&self) -> impl Iterator<Item = &IcalCst<'static>> {
+        let primary = self.edited().map(std::ptr::from_ref);
+        self.vevents().filter(move |component| {
+            has_recurrence_id(component) && primary != Some(std::ptr::from_ref(*component))
+        })
+    }
+
+    fn override_keys(&self) -> impl Iterator<Item = String> {
+        self.overrides().filter_map(key_of)
+    }
+
+    fn override_at(&self, key: &str) -> Option<&IcalCst<'static>> {
+        self.overrides()
+            .find(|component| key_of(component).as_deref() == Some(key))
+    }
+
+    fn override_mut(&mut self, key: &str) -> Option<&mut IcalCst<'static>> {
+        self.cst.items.iter_mut().find_map(|item| match item {
+            IcalItem::Component(child)
+                if is_vevent(child) && key_of(child).as_deref() == Some(key) =>
+            {
+                Some(&mut **child)
+            }
+            _ => None,
+        })
+    }
+
+    /// Puts an Override's lines in, or takes it out when there are none.
+    fn write_override(&mut self, key: &str, mut items: Vec<IcalItem<'static>>) {
+        if items.is_empty() {
+            self.cst.items.retain(|item| {
+                !matches!(item, IcalItem::Component(child)
+                    if is_vevent(child) && key_of(child).as_deref() == Some(key))
+            });
+            return;
+        }
+        // Every VEVENT needs a DTSTAMP, and no patch carries one.
+        let mut component = self.primary_mut().clone();
+        let stamp = prop_line(&component, "DTSTAMP").cloned();
+        items.splice(0..0, stamp.map(IcalItem::Prop));
+        component.items = items;
+        let last = self
+            .cst
+            .items
+            .iter()
+            .rposition(|item| matches!(item, IcalItem::Component(child) if is_vevent(child)))
+            .map_or(self.cst.items.len(), |at| at + 1);
+        self.cst
+            .items
+            .insert(last, IcalItem::Component(component.into()));
     }
 }
 
@@ -206,16 +349,59 @@ fn whole(event: &EventResource) -> Vec<Vec<(String, Vec<String>)>> {
     all
 }
 
-fn fields_of(event: &EventResource) -> Vec<(String, Vec<String>)> {
-    event.edited().map(component_fields).unwrap_or_default()
+/// The fields that differ between two states of one component.
+fn changed(
+    at: Option<String>,
+    before: Option<&IcalCst<'static>>,
+    after: Option<&IcalCst<'static>>,
+) -> Vec<Field> {
+    let before = before.map(component_fields).unwrap_or_default();
+    let after = after.map(component_fields).unwrap_or_default();
+    let mut fields: Vec<Field> = Vec::new();
+    for (name, _) in before.iter().chain(&after) {
+        if fields.iter().any(|field| field.name == *name) {
+            continue;
+        }
+        let (was, is) = (value(&before, name), value(&after, name));
+        if !same(&was, &is) {
+            fields.push(Field {
+                at: at.clone(),
+                name: name.clone(),
+                before: was,
+                after: is,
+            });
+        }
+    }
+    fields
 }
 
-fn value_in(event: &EventResource, name: &str) -> Vec<String> {
-    fields_of(event)
-        .into_iter()
+fn value(fields: &[(String, Vec<String>)], name: &str) -> Vec<String> {
+    fields
+        .iter()
         .find(|(field, _)| field == name)
-        .map(|(_, lines)| lines)
+        .map(|(_, lines)| lines.clone())
         .unwrap_or_default()
+}
+
+/// Every line of a component that is content of the user's.
+fn all_lines(component: &IcalCst<'static>) -> Vec<String> {
+    component_fields(component)
+        .into_iter()
+        .flat_map(|(_, lines)| lines)
+        .collect()
+}
+
+/// What `event` holds for `field`, or `None` when the Override it is in is
+/// not there.
+fn value_in(event: &EventResource, field: &Field) -> Option<Vec<String>> {
+    let component = match &field.at {
+        None => event.edited(),
+        Some(key) if field.name == OVERRIDE => {
+            return Some(event.override_at(key).map(all_lines).unwrap_or_default());
+        }
+        Some(key) => event.override_at(key),
+    }?;
+    Some(value(&component_fields(component), &field.name))
 }
 
 /// Whether two values are the same whatever order their lines are in.
@@ -236,7 +422,7 @@ fn field_name(property: &str) -> Option<String> {
         return None;
     }
     Some(match name.as_str() {
-        "DTSTART" | "DTEND" | "DURATION" | "RRULE" | "RDATE" | "EXDATE" => WHEN.into(),
+        "DTSTART" | "DTEND" | "DURATION" | "RRULE" | "RDATE" => WHEN.into(),
         "ORGANIZER" | "ATTENDEE" => PEOPLE.into(),
         _ => name,
     })
@@ -252,7 +438,11 @@ fn component_fields(component: &IcalCst<'static>) -> Vec<(String, Vec<String>)> 
     for item in &component.items {
         match item {
             IcalItem::Prop(line) => {
-                if let Some(name) = field_name(line.name.get()) {
+                if line.name.get().eq_ignore_ascii_case(EXCLUDED) {
+                    for one in excluded_in(line) {
+                        add(one.clone(), one);
+                    }
+                } else if let Some(name) = field_name(line.name.get()) {
                     add(name, written(line));
                 }
             }
@@ -278,7 +468,7 @@ fn component_fields(component: &IcalCst<'static>) -> Vec<(String, Vec<String>)> 
 /// A property as one unfolded line, its parameters in a fixed order and
 /// without the server's delivery marks. A plain TRANSP or CLASS default
 /// stays as written: tca writes and removes those lines itself.
-fn written(line: &super::IcalLine<'_>) -> String {
+fn written(line: &IcalLine<'_>) -> String {
     let mut params: Vec<String> = line
         .params
         .iter()
@@ -296,8 +486,73 @@ fn written(line: &super::IcalLine<'_>) -> String {
         text.push_str(param.trim_start_matches(';'));
     }
     text.push(':');
-    text.push_str(&unfolded(&line.raw_value_str()));
+    let value = unfolded(&line.raw_value_str());
+    if line.name.get().eq_ignore_ascii_case("RRULE") {
+        // Servers reorder a rule's parts, which means nothing. Old readers
+        // want FREQ first (RFC 5545 3.3.10).
+        let mut parts: Vec<String> = value.split(';').map(str::to_ascii_uppercase).collect();
+        parts.sort_by_key(|part| (!part.starts_with("FREQ="), part.clone()));
+        text.push_str(&parts.join(";"));
+    } else {
+        text.push_str(&value);
+    }
     text
+}
+
+impl EventResource {
+    /// The line that excludes the Occurrence `line` does, if it is another
+    /// one. A clash if there is none and one of them can't be read.
+    fn excluded_as(&self, line: &str) -> Result<Option<String>, Clash> {
+        let there: Vec<String> = self
+            .primary()
+            .into_iter()
+            .flat_map(|primary| &primary.items)
+            .filter_map(|item| match item {
+                IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case(EXCLUDED) => {
+                    Some(excluded_in(line))
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        if there.is_empty() || there.iter().any(|one| one == line) {
+            return Ok(None);
+        }
+        let at = line.rsplit(':').next().unwrap_or_default();
+        let clock = self.clock_for(at).map_err(|_| Clash)?;
+        let identity = |line: &str| excluded_identity(line, &clock);
+        let want = identity(line).ok_or(Clash)?;
+        if let Some(same) = there.iter().find(|one| identity(one) == Some(want)) {
+            return Ok(Some(same.clone()));
+        }
+        if there.iter().any(|one| identity(one).is_none()) {
+            return Err(Clash);
+        }
+        Ok(None)
+    }
+}
+
+/// Which Occurrence an EXDATE line with one value excludes.
+fn excluded_identity(line: &str, clock: &Clock) -> Option<super::IcalRecurDateTime> {
+    parsed(&[line.to_owned()])?
+        .iter()
+        .find_map(|item| match item {
+            IcalItem::Prop(line) => {
+                let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
+                identity_of(line.raw_value_str().trim(), tzid.as_deref(), clock)
+            }
+            _ => None,
+        })
+}
+
+/// An EXDATE as one line for each Occurrence it excludes.
+fn excluded_in(line: &IcalLine<'_>) -> Vec<String> {
+    let text = written(line);
+    let (name, values) = text.split_once(':').unwrap_or((&text, ""));
+    values
+        .split(',')
+        .map(|one| format!("{name}:{}", one.trim()))
+        .collect()
 }
 
 /// A nested component as one string of its unfolded lines.
@@ -353,17 +608,45 @@ fn parsed(lines: &[String]) -> Option<Vec<IcalItem<'static>>> {
 /// Replaces a field's lines where the first of them stood, or before the
 /// first nested component when it had none.
 fn write_field(component: &mut IcalCst<'static>, name: &str, lines: Vec<IcalItem<'static>>) {
-    let belongs = |item: &IcalItem<'static>| match item {
-        IcalItem::Prop(line) => field_name(line.name.get()).is_some_and(|field| field == name),
-        IcalItem::Component(child) => {
-            if is_component(child, "VALARM") {
-                name == REMINDERS
-            } else {
-                is_component(child, name)
-            }
-        }
-        IcalItem::Opaque(_) => false,
-    };
+    if name.starts_with(EXCLUDED) {
+        let kept: Vec<String> = component
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case(EXCLUDED) => {
+                    Some(excluded_in(line))
+                }
+                _ => None,
+            })
+            .flatten()
+            .filter(|one| one != name)
+            .collect();
+        let mut items = parsed(&kept).unwrap_or_default();
+        items.extend(lines);
+        let excludes = |item: &IcalItem<'static>| {
+            matches!(item, IcalItem::Prop(line)
+            if line.name.get().eq_ignore_ascii_case(EXCLUDED))
+        };
+        return write_items(component, excludes, items);
+    }
+    write_items(
+        component,
+        |item| match item {
+            IcalItem::Prop(line) => field_name(line.name.get()).is_some_and(|field| field == name),
+            IcalItem::Component(child) if is_component(child, "VALARM") => name == REMINDERS,
+            IcalItem::Component(child) => is_component(child, name),
+            IcalItem::Opaque(_) => false,
+        },
+        lines,
+    );
+}
+
+/// Replaces the items that belong with `items`.
+fn write_items(
+    component: &mut IcalCst<'static>,
+    belongs: impl Fn(&IcalItem<'static>) -> bool,
+    items: Vec<IcalItem<'static>>,
+) {
     let nested_from = component
         .items
         .iter()
@@ -372,11 +655,11 @@ fn write_field(component: &mut IcalCst<'static>, name: &str, lines: Vec<IcalItem
     let at = component
         .items
         .iter()
-        .position(belongs)
+        .position(&belongs)
         .unwrap_or(nested_from);
     component.items.retain(|item| !belongs(item));
     let at = at.min(component.items.len());
-    component.items.splice(at..at, lines);
+    component.items.splice(at..at, items);
 }
 
 #[cfg(test)]
@@ -509,5 +792,86 @@ mod tests {
         );
         assert!(Patch::between(&a, &b).is_empty());
         assert!(a.same_content(&b));
+    }
+
+    /// A daily Series in Berlin with `lines` in its Primary and `others`
+    /// behind it.
+    fn daily(lines: &str, others: &str) -> EventResource {
+        event(&format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\nBEGIN:VEVENT\r\n\
+             UID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART;TZID=Europe/Berlin:20261214T090000\r\n\
+             DTEND;TZID=Europe/Berlin:20261214T100000\r\nRRULE:FREQ=DAILY\r\n\
+             SUMMARY:Standup\r\n{lines}END:VEVENT\r\n{others}END:VCALENDAR\r\n"
+        ))
+    }
+
+    fn text(event: &EventResource) -> String {
+        String::from_utf8(event.to_bytes()).unwrap()
+    }
+
+    const DROPPED: &str = "EXDATE;TZID=Europe/Berlin:20261216T090000\r\n";
+
+    #[test]
+    fn an_exclusion_the_server_wrote_on_another_clock_is_taken_back() {
+        let drop = Patch::between(&daily("", ""), &daily(DROPPED, ""));
+        // With another one that stays, in one line.
+        let server = daily("EXDATE:20261216T080000Z,20261217T080000Z\r\n", "");
+        for undo in [drop.reversed(), drop.landed_as(&server).reversed()] {
+            assert!(drop.stands_in(&server) && !undo.stands_in(&server));
+            let mut now = server.clone();
+            undo.apply(&mut now).unwrap();
+            let now = text(&now);
+            assert!(!now.contains("20261216T"), "{now}");
+            assert!(now.contains("20261217T080000Z"), "{now}");
+        }
+    }
+
+    #[test]
+    fn an_exclusion_is_not_said_to_be_gone_if_one_there_cannot_be_read() {
+        let undo = Patch::between(&daily("", ""), &daily(DROPPED, "")).reversed();
+        let mut now = daily("EXDATE;TZID=Nowhere:20261216T030000\r\n", "");
+        assert_eq!(undo.apply(&mut now), Err(Clash));
+        // One that reads as another Occurrence is no obstacle.
+        let mut now = daily("EXDATE:20261217T080000Z\r\n", "");
+        undo.apply(&mut now).unwrap();
+    }
+
+    #[test]
+    fn an_all_day_exclusion_is_found_by_its_day() {
+        let all_day = |lines: &str| {
+            event(&format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:d@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+                 DTSTART;VALUE=DATE:20261214\r\nDTEND;VALUE=DATE:20261215\r\n\
+                 RRULE:FREQ=DAILY\r\n{lines}END:VEVENT\r\nEND:VCALENDAR\r\n"
+            ))
+        };
+        let undo =
+            Patch::between(&all_day(""), &all_day("EXDATE;VALUE=DATE:20261216\r\n")).reversed();
+        let mut now = all_day("EXDATE:20261216,20261217\r\n");
+        undo.apply(&mut now).unwrap();
+        let now = text(&now);
+        assert!(
+            !now.contains("20261216") && now.contains("20261217"),
+            "{now}"
+        );
+    }
+
+    #[test]
+    fn a_restored_override_brings_the_definition_of_its_zone() {
+        let other = "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            RECURRENCE-ID;TZID=Europe/Berlin:20261216T090000\r\n\
+            DTSTART;TZID=America/New_York:20261216T110000\r\n\
+            DTEND;TZID=America/New_York:20261216T120000\r\n\
+            SUMMARY:Standup\r\nEND:VEVENT\r\n";
+        let mut now = daily(DROPPED, "");
+        Patch::between(&daily("", other), &now)
+            .reversed()
+            .apply(&mut now)
+            .unwrap();
+        let now = text(&now);
+        assert_eq!(now.matches("TZID:America/New_York").count(), 1, "{now}");
+        assert_eq!(now.matches("TZID:Europe/Berlin").count(), 1, "{now}");
     }
 }

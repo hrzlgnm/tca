@@ -18,6 +18,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use tca_core::{
     contract::{self, EventFields, NewEvent, OccurrenceId, Scope},
     history::{ActionKind, Direction, Obstacle, Refusal, UndoOutcome},
+    ical::{RecurrenceChange, When},
     mutex::lock,
     store::{AccountId, CalendarId, ChangeState, NewAccount, Store},
     sync::{Credentials, PushReport, Sync},
@@ -44,6 +45,8 @@ enum Fault {
 struct Shelf {
     events: Mutex<BTreeMap<String, (u32, String)>>,
     fault: Mutex<Option<Fault>>,
+    /// Which write from now on the fault hits.
+    fault_at: Mutex<u32>,
     down: Mutex<bool>,
     hold_writes: Mutex<bool>,
     /// Another client's edit, from and to, right behind the next PUT.
@@ -97,7 +100,17 @@ fn world() -> World {
         if writes && *lock(&on.hold_writes) {
             exchange.hold();
         }
-        let fault = if writes { lock(&on.fault).take() } else { None };
+        let fault = if writes && lock(&on.fault).is_some() {
+            let mut at = lock(&on.fault_at);
+            *at = at.saturating_sub(1);
+            if *at == 0 {
+                lock(&on.fault).take()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         if fault.is_some() {
             *lock(&on.down) = true;
         }
@@ -1411,4 +1424,385 @@ fn only_the_latest_undo_is_redone_and_a_new_action_ends_it() {
     assert_eq!(world.shown(), ["One"]);
     world.create("New");
     assert_eq!(lock(&world.store).history().state().redo, None);
+}
+
+/// Six days from the 14th at 09:00: the 16th is an Override at 11:00, the
+/// 17th is excluded.
+const SERIES: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+    BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+    DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\n\
+    RRULE:FREQ=DAILY;COUNT=6\r\nEXDATE:20261217T090000Z\r\n\
+    SUMMARY:Standup\r\nX-KEEP:yes\r\nEND:VEVENT\r\n\
+    BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+    RECURRENCE-ID:20261216T090000Z\r\n\
+    DTSTART:20261216T110000Z\r\nDTEND:20261216T120000Z\r\n\
+    SUMMARY:Special\r\nLOCATION:Hall\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+const SERIES_DAYS: [&str; 5] = [
+    "14 09 Standup",
+    "15 09 Standup",
+    "16 11 Special",
+    "18 09 Standup",
+    "19 09 Standup",
+];
+
+impl World {
+    fn seed_series(&self) {
+        let etag = self.shelf.put("/cal/s.ics", SERIES);
+        lock(&self.store)
+            .record_server_copy(
+                self.cal,
+                "/cal/s.ics",
+                Some(&format!("\"{etag}\"")),
+                SERIES.as_bytes(),
+            )
+            .unwrap();
+    }
+
+    /// The Occurrence that was planned for `day` at 09:00.
+    fn on(&self, day: u32) -> OccurrenceId {
+        OccurrenceId {
+            recurrence_id: Some(format!("202612{day}T090000Z")),
+            ..self.id("s@tca")
+        }
+    }
+
+    /// Every Occurrence shown, as day, hour and title.
+    fn days(&self) -> Vec<String> {
+        let window = "2026-12-01T00:00:00Z".parse::<Timestamp>().unwrap()
+            .."2027-03-01T00:00:00Z".parse::<Timestamp>().unwrap();
+        let mut days: Vec<String> = lock(&self.store)
+            .occurrences(window, &TimeZone::UTC)
+            .unwrap()
+            .into_iter()
+            .map(|stored| {
+                let When::Timed { start, .. } = stored.occurrence.when else {
+                    panic!("a timed Event")
+                };
+                format!(
+                    "{} {}",
+                    TimeZone::UTC.to_datetime(start).strftime("%d %H"),
+                    stored.occurrence.summary
+                )
+            })
+            .collect();
+        days.sort();
+        days
+    }
+
+    /// What the server holds, whatever the addresses and new UIDs are.
+    fn contents(&self) -> Vec<Vec<String>> {
+        let mut contents: Vec<Vec<String>> = self
+            .on_server()
+            .iter()
+            .map(|raw| {
+                content(raw)
+                    .into_iter()
+                    .filter(|line| !line.starts_with("UID:") || line == "UID:s@tca")
+                    .collect()
+            })
+            .collect();
+        contents.sort();
+        contents
+    }
+
+    fn change(&self, id: &OccurrenceId, scope: Scope, fields: &EventFields) {
+        contract::update_event(&mut lock(&self.store), id, fields, scope, "UTC").unwrap();
+    }
+
+    fn drop_from(&self, id: &OccurrenceId, scope: Scope) {
+        contract::delete_event(&mut lock(&self.store), id, scope, "UTC").unwrap();
+    }
+}
+
+fn titled(title: &str) -> EventFields {
+    EventFields {
+        title: Some(title.into()),
+        ..EventFields::default()
+    }
+}
+
+/// Undoes and redoes `act` on the Series with pushes at every point, and
+/// checks what is shown and what the server ends up with, both ways.
+fn series_both_ways(act: impl Fn(&World)) {
+    for bits in 0..16_u8 {
+        let world = world();
+        world.seed_series();
+        act(&world);
+        let after = world.days();
+        assert_ne!(after, SERIES_DAYS);
+        let pushes = |bit: u8| bits & bit > 0;
+        if pushes(1) {
+            world.push();
+        }
+        world.undo();
+        assert_eq!(world.days(), SERIES_DAYS, "undone, pushes {bits:04b}");
+        if pushes(2) {
+            world.push();
+            world.settled();
+            assert_eq!(world.contents(), [content(SERIES)], "pushes {bits:04b}");
+        }
+        world.redo();
+        assert_eq!(world.days(), after, "redone, pushes {bits:04b}");
+        if pushes(4) {
+            world.push();
+            world.settled();
+            assert_eq!(world.days(), after);
+        }
+        world.undo();
+        if pushes(8) {
+            world.push();
+        }
+        assert_eq!(world.days(), SERIES_DAYS);
+        world.push();
+        world.settled();
+        world.sync();
+        assert_eq!(world.days(), SERIES_DAYS);
+        assert_eq!(world.contents(), [content(SERIES)], "pushes {bits:04b}");
+    }
+}
+
+#[test]
+fn an_edit_of_the_whole_series_is_undone_and_redone() {
+    series_both_ways(|world| world.change(&world.on(14), Scope::All, &titled("Daily")));
+}
+
+#[test]
+fn a_shift_of_the_whole_series_is_undone_and_redone() {
+    series_both_ways(|world| {
+        let fields = EventFields {
+            start: Some("2026-12-14T13:00".into()),
+            end: Some("2026-12-14T14:00".into()),
+            ..EventFields::default()
+        };
+        world.change(&world.on(14), Scope::All, &fields);
+    });
+}
+
+#[test]
+fn ending_the_repeat_is_undone_and_redone() {
+    series_both_ways(|world| {
+        let fields = EventFields {
+            recurrence: Some(RecurrenceChange::Remove),
+            ..EventFields::default()
+        };
+        world.change(&world.on(14), Scope::All, &fields);
+    });
+}
+
+#[test]
+fn deleting_the_whole_series_is_undone_and_redone() {
+    series_both_ways(|world| world.drop_from(&world.on(14), Scope::All));
+}
+
+#[test]
+fn an_edit_of_one_occurrence_is_undone_and_redone() {
+    series_both_ways(|world| world.change(&world.on(15), Scope::ThisOne, &titled("Once")));
+}
+
+#[test]
+fn an_edit_of_an_override_is_undone_and_redone() {
+    series_both_ways(|world| world.change(&world.on(16), Scope::ThisOne, &titled("Once")));
+}
+
+#[test]
+fn deleting_one_occurrence_is_undone_and_redone() {
+    series_both_ways(|world| world.drop_from(&world.on(15), Scope::ThisOne));
+}
+
+#[test]
+fn deleting_an_override_is_undone_and_redone() {
+    series_both_ways(|world| world.drop_from(&world.on(16), Scope::ThisOne));
+}
+
+#[test]
+fn deleting_this_and_following_is_undone_and_redone() {
+    series_both_ways(|world| world.drop_from(&world.on(16), Scope::ThisAndFollowing));
+}
+
+#[test]
+fn a_split_is_undone_and_redone() {
+    series_both_ways(|world| {
+        world.change(&world.on(15), Scope::ThisAndFollowing, &titled("Later"));
+    });
+}
+
+fn split_world() -> World {
+    let world = world();
+    world.seed_series();
+    world.change(&world.on(15), Scope::ThisAndFollowing, &titled("Later"));
+    world
+}
+
+#[test]
+fn a_split_is_not_undone_once_either_series_changed() {
+    for (path_of, from, to) in [
+        ("SUMMARY:Later", "SUMMARY:Later", "SUMMARY:Theirs"),
+        ("UID:s@tca", "RRULE:", "RRULE:INTERVAL=1;"),
+    ] {
+        for known_here in [true, false] {
+            let world = split_world();
+            world.push();
+            world.settled();
+            let (path, raw) = lock(&world.shelf.events)
+                .iter()
+                .find(|(_, (_, raw))| raw.contains(path_of))
+                .map(|(path, (_, raw))| (path.clone(), raw.clone()))
+                .unwrap();
+            world.shelf.put(&path, &raw.replace(from, to));
+            if known_here {
+                world.sync();
+                assert_eq!(world.refused(), Refusal::Changed);
+                world.settled();
+            } else {
+                world.undo();
+                world.push();
+                assert_eq!(world.conflicts(), ["undo-clash"]);
+            }
+            assert_eq!(world.on_server().len(), 2);
+        }
+    }
+}
+
+#[test]
+fn a_rejoin_interrupted_at_either_write_loses_no_occurrence() {
+    for fault in [Fault::LostAfter, Fault::LostBefore] {
+        for write in 1..=2 {
+            for redo in [false, true] {
+                let world = split_world();
+                world.push();
+                world.undo();
+                if redo {
+                    world.push();
+                    world.redo();
+                }
+                let wanted = world.days();
+                assert_eq!(lock(&world.store).pending_changes().unwrap().len(), 1);
+                *lock(&world.shelf.fault_at) = write;
+                world.lose_next(fault);
+                world.push();
+                // Whatever landed, every day is still somewhere.
+                let there = world.on_server().join("");
+                assert!(there.contains("Hall"), "{there}");
+                assert_eq!(world.days(), wanted);
+                world.back_up();
+                let world = world.restarted();
+                assert_eq!(world.days(), wanted);
+                world.push();
+                world.push();
+                world.settled();
+                world.sync();
+                assert_eq!(world.days(), wanted);
+                assert_eq!(world.on_server().len(), if redo { 2 } else { 1 });
+            }
+        }
+    }
+}
+
+#[test]
+fn undo_behind_a_split_being_sent_joins_it_again() {
+    let world = split_world();
+    *lock(&world.shelf.hold_writes) = true;
+    std::thread::scope(|scope| {
+        let push = scope.spawn(|| world.push());
+        world.server.arrival();
+        world.undo();
+        assert_eq!(world.days(), SERIES_DAYS);
+        *lock(&world.shelf.hold_writes) = false;
+        world.server.release();
+        push.join().unwrap();
+    });
+    world.push();
+    world.settled();
+    assert_eq!(world.contents(), [content(SERIES)]);
+}
+
+#[test]
+fn a_half_finished_split_in_conflict_makes_undo_wait() {
+    let world = split_world();
+    world.lose_next(Fault::LostAfter);
+    world.push();
+    world.back_up();
+    world.push();
+    assert_eq!(world.conflicts().len(), 1);
+    let outcome = world.try_undo().outcome;
+    assert!(
+        matches!(
+            outcome,
+            UndoOutcome::Failed {
+                obstacle: Obstacle::Unsettled,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(world.undoable(), Some(ActionKind::Edit));
+    assert!(world.days().contains(&"19 09 Later".to_owned()));
+}
+
+#[test]
+fn another_excluded_occurrence_survives_the_undo_of_one() {
+    let world = world();
+    world.seed_series();
+    world.drop_from(&world.on(15), Scope::ThisOne);
+    world.push();
+    world.elsewhere(
+        "EXDATE:20261217T090000Z",
+        "EXDATE:20261217T090000Z,20261218T090000Z",
+    );
+    world.sync();
+    world.undo();
+    world.push();
+    world.settled();
+    assert_eq!(
+        world.days(),
+        [
+            "14 09 Standup",
+            "15 09 Standup",
+            "16 11 Special",
+            "19 09 Standup"
+        ]
+    );
+}
+
+#[test]
+fn an_override_or_end_changed_since_refuses_the_undo() {
+    let world = world();
+    world.seed_series();
+    world.change(&world.on(15), Scope::ThisOne, &titled("Once"));
+    world.push();
+    world.elsewhere("SUMMARY:Once", "SUMMARY:Theirs");
+    world.sync();
+    assert_eq!(world.refused(), Refusal::Changed);
+
+    let other = self::world();
+    other.seed_series();
+    other.drop_from(&other.on(18), Scope::ThisAndFollowing);
+    other.push();
+    let raw = other.on_server().remove(0);
+    let rule = raw.lines().find(|line| line.starts_with("RRULE")).unwrap();
+    other.elsewhere(rule, "RRULE:FREQ=DAILY;COUNT=2");
+    other.sync();
+    assert_eq!(other.refused(), Refusal::Changed);
+}
+
+#[test]
+fn moving_a_series_back_never_strands_an_override_made_since() {
+    let world = world();
+    world.seed_series();
+    let fields = EventFields {
+        start: Some("2026-12-14T13:00".into()),
+        end: Some("2026-12-14T14:00".into()),
+        ..EventFields::default()
+    };
+    world.change(&world.on(14), Scope::All, &fields);
+    world.push();
+    world.elsewhere(
+        "END:VCALENDAR",
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         RECURRENCE-ID:20261218T130000Z\r\nDTSTART:20261218T150000Z\r\n\
+         DTEND:20261218T160000Z\r\nSUMMARY:Theirs\r\nEND:VEVENT\r\nEND:VCALENDAR",
+    );
+    world.sync();
+    assert_eq!(world.refused(), Refusal::Changed);
 }

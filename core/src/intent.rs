@@ -97,6 +97,18 @@ pub enum Intent {
     /// Undo of an edit: each field goes back to its earlier value, while
     /// it still holds what the edit wrote (ADR 0026).
     Restore { uid: String, patch: Patch },
+    /// Undo of a Split, or its Redo (`split`): one change with two writes.
+    /// `patch` gives the target Series its earlier Occurrences back, and the
+    /// new Series, `tail` at `href`, is deleted - or the reverse. What adds
+    /// Occurrences goes first: interrupted, some briefly appear twice rather
+    /// than go missing.
+    Rejoin {
+        uid: String,
+        patch: Patch,
+        href: String,
+        tail: String,
+        split: bool,
+    },
     /// A Split: the old Series truncated at `at`'s Occurrence, and a new
     /// one under `uid` at `href`, its bytes already the local row's.
     /// `phase` records how far this Split's own truncate got: attempted
@@ -198,6 +210,13 @@ impl Intent {
             "restore" => Self::Restore {
                 uid: text("uid")?,
                 patch: serde_json::from_value(intent.get("patch")?.clone()).ok()?,
+            },
+            "rejoin" | "resplit" => Self::Rejoin {
+                uid: text("uid")?,
+                patch: serde_json::from_value(intent.get("patch")?.clone()).ok()?,
+                href: text("href")?,
+                tail: text("tail")?,
+                split: kind == "resplit",
             },
             "override" => Self::Edit(Edit::Occurrence {
                 recurrence_id: text("recurrence_id")?,
@@ -308,6 +327,16 @@ impl Intent {
             Self::Restore { uid, patch } => {
                 ("restore", json!({"v": 1, "uid": uid, "patch": patch}))
             }
+            Self::Rejoin {
+                uid,
+                patch,
+                href,
+                tail,
+                split,
+            } => (
+                if *split { "resplit" } else { "rejoin" },
+                json!({"v": 1, "uid": uid, "patch": patch, "href": href, "tail": tail}),
+            ),
             Self::Exclude { recurrence_id } => {
                 ("exclude", json!({"v": 1, "recurrence_id": recurrence_id}))
             }
@@ -354,13 +383,16 @@ impl Intent {
         }
     }
 
-    /// A Split intent's new Series href, borrowed from the stored payload:
+    /// The new Series' href of a Split, or of the Undo of one, borrowed from the stored payload:
     /// the one field the read overlay needs without owning the intent.
     pub fn split_tail_href<'a>(kind: &str, intent: &'a Value) -> Option<&'a str> {
         // Only a readable Split links its tail: an invalid payload
         // (wrong version, missing fields) leaves the change discoverable
         // on its actual target instead of flagging an unrelated row.
-        if !matches!(Self::from_stored(kind, intent), Some(Self::Split { .. })) {
+        if !matches!(
+            Self::from_stored(kind, intent),
+            Some(Self::Split { .. } | Self::Rejoin { .. })
+        ) {
             return None;
         }
         intent.get("href").and_then(Value::as_str)
@@ -442,8 +474,12 @@ impl Intent {
                 Err(ReplayError::Replaced)
             }
             Self::Edit(edit) => event.try_apply(edit).map_err(ReplayError::Edit),
-            Self::Restore { uid, .. } if event.uid() != uid => Err(ReplayError::Replaced),
-            Self::Restore { patch, .. } => patch.apply(event).map_err(|_| ReplayError::Clash),
+            Self::Restore { uid, .. } | Self::Rejoin { uid, .. } if event.uid() != uid => {
+                Err(ReplayError::Replaced)
+            }
+            Self::Restore { patch, .. } | Self::Rejoin { patch, .. } => {
+                patch.apply(event).map_err(|_| ReplayError::Clash)
+            }
             Self::Exclude { recurrence_id } => event
                 .exclude_occurrence(recurrence_id)
                 .map_err(ReplayError::Edit),
