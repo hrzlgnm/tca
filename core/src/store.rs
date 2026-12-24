@@ -969,6 +969,8 @@ impl Store {
         self.fill_contacts(calendar)?;
         let me = self.user_addresses(calendar)?;
         let mut stmt = self.conn.prepare(
+            // A time that gave the name is a sighting too, and may be one the
+            // times of every sighting no longer hold.
             "WITH met AS (
                  SELECT address, name,
                         CASE WHEN last_at <= ?2 THEN last_at
@@ -986,7 +988,7 @@ impl Store {
                       ORDER BY named_at DESC LIMIT 1) AS latest_name
                FROM met
               GROUP BY address
-              ORDER BY max(seen_at) DESC,
+              ORDER BY max(max(seen_at, ifnull(named_at, seen_at))) DESC,
                        ifnull(latest_name, address) COLLATE NOCASE, address",
         )?;
         let rows = stmt.query_map(params![calendar.0, now.as_second()], |row| {
@@ -5030,6 +5032,43 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             suggested(&store, cal, "2999-02-01T00:00:00Z"),
             [ann(Some("Ann"))]
         );
+    }
+
+    #[test]
+    fn a_started_plan_that_names_someone_counts_beside_a_later_nameless_one() {
+        // Whether an older meeting is synced after the plan started.
+        for synced in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(&dir.path().join("tca.db")).unwrap();
+            let account = add_account_at(&store, "me@example.org");
+            let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+            let note = |address: &str, name: Option<&str>, at: i64, now: i64| {
+                let people = [LearnedContact {
+                    address: address.to_owned(),
+                    name: name.map(str::to_owned),
+                }];
+                note_contacts(&store.conn, cal, &people, at, now).unwrap();
+            };
+            note("ann@example.org", Some("Ann"), 1, 2);
+            note("ann@example.org", Some("Ann"), 10, 2);
+            note("ann@example.org", None, 20, 2);
+            note("bob@example.org", Some("Bob"), 8, 9);
+            if synced {
+                note("ann@example.org", Some("Ann"), 5, 11);
+            }
+            let ann = person("ann@example.org", Some("Ann"));
+            let bob = person("bob@example.org", Some("Bob"));
+            assert_eq!(
+                suggested(&store, cal, "1970-01-01T00:00:09Z"),
+                [bob.clone(), ann.clone()],
+                "synced: {synced}"
+            );
+            assert_eq!(
+                suggested(&store, cal, "1970-01-01T00:00:11Z"),
+                [ann, bob],
+                "synced: {synced}"
+            );
+        }
     }
 
     #[test]
