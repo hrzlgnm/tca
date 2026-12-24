@@ -5451,8 +5451,6 @@
      * The prefixed property covers older WebKitGTK. */
     user-select: none;
     -webkit-user-select: none;
-    /* Focused only to keep the keyboard in the week after an Undo. */
-    outline: none;
     /* The ruler the gestures snap to (#549): the hour line, then the half
      * hour, then both quarter hours, each fainter and placed by the step the
      * pointer and keyboard share. Every line has a tile of its own, an hour
@@ -5469,6 +5467,20 @@
       0 calc(var(--step) * 2),
       0 var(--step),
       0 calc(var(--step) * 3);
+  }
+  /* It gets the focus after an Undo. The ring is a layer of its own: the
+   * columns would cover the grid's outline, and the scroller cuts off what is
+   * outside it. */
+  .grid:focus-visible {
+    outline: none;
+  }
+  .grid:focus-visible::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    pointer-events: none;
   }
   .col {
     position: absolute;
