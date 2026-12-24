@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-// How Undo is worded (#677): what it reversed, or why it could not.
+// How Undo and Redo are worded (#677): what they did, or why they could not.
 import type { ActionKind, Refusal, UndoAction, UndoOutcome } from '../contract'
 
 const VERBS: Record<ActionKind, string> = {
@@ -39,19 +39,25 @@ function unsupported(kind: ActionKind): string {
 }
 
 /** For a press while the one before it has not finished. */
-export const STILL_RUNNING = 'The last Undo is still running.'
+export const STILL_RUNNING = 'The last Undo or Redo is still running.'
 
-/** What to tell the user about an Undo, and whether it is a refusal. */
-export function outcomeText(outcome: UndoOutcome): { message: string; refused: boolean } {
+/** What to tell the user about an Undo or Redo, and whether it is a refusal. */
+export function outcomeText(
+  verb: 'undo' | 'redo',
+  outcome: UndoOutcome,
+): { message: string; refused: boolean } {
   switch (outcome.outcome) {
     case 'done':
-      return { message: `Undid ${actionName(outcome.action)}`, refused: false }
+      return {
+        message: `${verb === 'undo' ? 'Undid' : 'Redid'} ${actionName(outcome.action)}`,
+        refused: false,
+      }
     case 'refused': {
       const why =
         outcome.reason === 'unsupported'
           ? unsupported(outcome.action.kind)
           : REASONS[outcome.reason]
-      return { message: `Can't undo ${actionName(outcome.action)}: ${why}`, refused: true }
+      return { message: `Can't ${verb} ${actionName(outcome.action)}: ${why}`, refused: true }
     }
     case 'failed': {
       const { obstacle } = outcome
@@ -59,11 +65,14 @@ export function outcomeText(outcome: UndoOutcome): { message: string; refused: b
         obstacle.why === 'calendarDisabled'
           ? `the Calendar “${obstacle.name}” is disabled. Enable it and try again.`
           : 'the change is only half sent. Try again after the next sync.'
-      return { message: `Couldn't undo: ${why}`, refused: true }
+      return { message: `Couldn't ${verb}: ${why}`, refused: true }
     }
     case 'stale':
       return {
-        message: 'Nothing was undone: there is a newer action. Undo that one first.',
+        message:
+          verb === 'undo'
+            ? 'Nothing was undone: there is a newer action. Undo that one first.'
+            : 'Nothing was redone: there is a newer action.',
         refused: true,
       }
   }

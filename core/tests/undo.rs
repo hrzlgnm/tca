@@ -17,7 +17,7 @@ use std::{
 use jiff::{Timestamp, tz::TimeZone};
 use tca_core::{
     contract::{self, EventFields, NewEvent, OccurrenceId, Scope},
-    history::{ActionKind, Obstacle, Refusal, UndoOutcome},
+    history::{ActionKind, Direction, Obstacle, Refusal, UndoOutcome},
     mutex::lock,
     store::{AccountId, CalendarId, ChangeState, NewAccount, Store},
     sync::{Credentials, PushReport, Sync},
@@ -74,6 +74,7 @@ impl Shelf {
 }
 
 struct World {
+    sync: Sync,
     server: Handle,
     shelf: Arc<Shelf>,
     dir: tempfile::TempDir,
@@ -184,6 +185,7 @@ fn world() -> World {
         .unwrap();
     let cal = store.add_calendar(account, HOME, "Work").unwrap();
     World {
+        sync: Sync::new(),
         server,
         shelf,
         dir,
@@ -223,13 +225,14 @@ impl World {
     }
 
     fn push(&self) -> PushReport {
-        Sync::new()
+        self.sync
             .push_pending(&self.store, &self.creds(), self.now())
             .unwrap()
     }
 
     fn sync(&self) {
-        let report = Sync::new()
+        let report = self
+            .sync
             .sync_account(&self.store, &self.creds(), self.now(), false)
             .unwrap();
         for calendar in report {
@@ -299,20 +302,37 @@ impl World {
         made.upserted[0].id.clone()
     }
 
-    fn try_undo(&self) -> UndoResult {
+    fn turn(&self, direction: Direction) -> UndoResult {
         let mut store = lock(&self.store);
-        let newest = store.history().state().undo.expect("something to undo");
-        let action = store.history().take(newest.id).unwrap();
-        undo::undo(&mut store, action, "UTC").unwrap()
+        let state = store.history().state();
+        let next = match direction {
+            Direction::Undo => state.undo,
+            Direction::Redo => state.redo,
+        };
+        let id = next.expect("something to turn").id;
+        let action = store.history().take(direction, id).unwrap();
+        undo::turn(&mut store, direction, action, "UTC").unwrap()
+    }
+
+    fn try_undo(&self) -> UndoResult {
+        self.turn(Direction::Undo)
     }
 
     fn undo(&self) {
-        let undone = self.try_undo();
+        self.done(Direction::Undo);
+    }
+
+    fn redo(&self) {
+        self.done(Direction::Redo);
+    }
+
+    fn done(&self, direction: Direction) {
+        let turned = self.turn(direction);
         assert!(
-            matches!(undone.outcome, UndoOutcome::Done { .. }),
-            "{undone:?}"
+            matches!(turned.outcome, UndoOutcome::Done { .. }),
+            "{turned:?}"
         );
-        assert!(undone.changed.is_some());
+        assert!(turned.changed.is_some());
     }
 
     fn refused(&self) -> Refusal {
@@ -401,6 +421,7 @@ impl World {
     fn restarted(self) -> World {
         let path: PathBuf = self.dir.path().join("tca.db");
         let World {
+            sync,
             server,
             shelf,
             dir,
@@ -411,6 +432,7 @@ impl World {
         } = self;
         drop(store);
         World {
+            sync,
             server,
             shelf,
             store: Mutex::new(Store::open(&path).unwrap()),
@@ -1053,8 +1075,8 @@ fn the_rig_takes_a_deleted_uid_again() {
 
     let mut guard = lock(&store);
     let newest = guard.history().state().undo.unwrap();
-    let action = guard.history().take(newest.id).unwrap();
-    undo::undo(&mut guard, action, "UTC").unwrap();
+    let action = guard.history().take(Direction::Undo, newest.id).unwrap();
+    undo::turn(&mut guard, Direction::Undo, action, "UTC").unwrap();
     drop(guard);
     let report = sync.push_pending(&store, &creds, radicale::now()).unwrap();
     assert_eq!((report.pushed, report.conflicts), (1, 0));
@@ -1112,8 +1134,11 @@ fn an_undo_that_fails_to_save_queues_nothing() {
         {
             let mut store = lock(&world.store);
             let newest = store.history().state().undo.unwrap();
-            let taken = store.history().take(newest.id).unwrap();
-            assert!(undo::undo(&mut store, taken, "UTC").is_err(), "{action}");
+            let taken = store.history().take(Direction::Undo, newest.id).unwrap();
+            assert!(
+                undo::turn(&mut store, Direction::Undo, taken, "UTC").is_err(),
+                "{action}"
+            );
         }
         assert_eq!(
             lock(&world.store).pending_changes().unwrap().len(),
@@ -1227,4 +1252,133 @@ fn a_refused_attempt_is_not_taken_for_what_another_client_wrote() {
     world.try_undo();
     world.push();
     assert!(world.on_server()[0].contains("SUMMARY:Review"));
+}
+
+/// Undo, redo, undo and redo again, pushing at the steps `pushes` names.
+fn back_and_forth(world: &World, pushes: [bool; 4], before: &[&str], after: &[&str]) {
+    for (turn, push) in pushes.into_iter().enumerate() {
+        if turn % 2 == 0 {
+            world.undo();
+            assert_eq!(world.shown(), before);
+        } else {
+            world.redo();
+            assert_eq!(world.shown(), after);
+        }
+        if push {
+            world.push();
+        }
+    }
+    world.push();
+    world.settled();
+    assert_eq!(world.shown(), after);
+    assert_eq!(world.on_server().len(), after.len());
+}
+
+/// Every way pushes can fall between the action and three turns of it.
+fn at_every_push(act: impl Fn(&World), before: &[&str], after: &[&str]) {
+    for bits in 0..32_u8 {
+        let world = world();
+        act(&world);
+        if bits & 16 > 0 {
+            world.push();
+        }
+        let pushes = [bits & 1 > 0, bits & 2 > 0, bits & 4 > 0, bits & 8 > 0];
+        back_and_forth(&world, pushes, before, after);
+    }
+}
+
+#[test]
+fn an_edit_is_redone_before_and_after_each_push() {
+    let edit = |world: &World| {
+        let id = world.seed("a@tca");
+        world.edit(&id, moved());
+    };
+    at_every_push(edit, &["Standup"], &["Review"]);
+}
+
+#[test]
+fn a_delete_is_redone_before_and_after_each_push() {
+    let delete = |world: &World| {
+        let id = world.seed("a@tca");
+        world.delete(&id);
+    };
+    at_every_push(delete, &["Standup"], &[]);
+}
+
+#[test]
+fn a_create_is_redone_before_and_after_each_push() {
+    at_every_push(
+        |world| {
+            world.create("New");
+        },
+        &[],
+        &["New"],
+    );
+}
+
+#[test]
+fn redo_expects_the_value_undo_really_restored() {
+    let world = overwriting_an_unseen_title();
+    *lock(&world.shelf.hold_writes) = true;
+    std::thread::scope(|scope| {
+        let push = scope.spawn(|| world.push());
+        world.server.arrival();
+        world.undo();
+        assert_eq!(world.shown(), ["Standup"]);
+        *lock(&world.shelf.hold_writes) = false;
+        world.server.release();
+        push.join().unwrap();
+    });
+    // The edit settled, and with it what the Undo behind it restores.
+    assert_eq!(world.shown(), ["Unseen"]);
+    world.push();
+    world.redo();
+    assert_eq!(world.shown(), ["Mine"]);
+    world.push();
+    world.undo();
+    assert_unseen_is_back(&world);
+}
+
+#[test]
+fn redo_is_refused_over_a_newer_value() {
+    let world = world();
+    let id = world.seed("a@tca");
+    world.retitle(&id, "Review");
+    world.push();
+    world.undo();
+    world.push();
+    world.elsewhere("SUMMARY:Standup", "SUMMARY:Theirs");
+    world.sync();
+    let outcome = world.turn(Direction::Redo).outcome;
+    assert!(
+        matches!(
+            outcome,
+            UndoOutcome::Refused {
+                reason: Refusal::Changed,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(world.shown(), ["Theirs"]);
+}
+
+#[test]
+fn only_the_latest_undo_is_redone_and_a_new_action_ends_it() {
+    let world = world();
+    let id = world.seed("a@tca");
+    for title in ["One", "Two", "Three"] {
+        world.retitle(&id, title);
+        world.push();
+    }
+    world.undo();
+    world.undo();
+    world.redo();
+    assert_eq!(world.shown(), ["Two"]);
+    assert_eq!(lock(&world.store).history().state().redo, None);
+    // The redone action is the newest again.
+    world.undo();
+    assert_eq!(world.shown(), ["One"]);
+    world.create("New");
+    assert_eq!(lock(&world.store).history().state().redo, None);
 }
