@@ -14,7 +14,7 @@
     reminderOffsetLabel,
   } from '../calendar/reminder-offsets'
   import { CALENDAR_COLORS, SUBSCRIPTION_KIND_LABELS, type CalendarView } from '../contract'
-  import type { Calendars } from './calendars.svelte'
+  import { refusedReminder, type Calendars } from './calendars.svelte'
   import { isPreset } from '../shared/colors'
 
   let {
@@ -24,6 +24,8 @@
   }: { calendar: CalendarView; calendars: Calendars; children?: Snippet } = $props()
 
   const failure = $derived(calendars.pending.failure(calendar.id))
+  const failureId = $derived(`calendar-failure-${calendar.id}`)
+  const refused = $derived(refusedReminder(failure))
 
   const timedReminderChoices: Choice<string>[] = [
     { value: 'off', label: 'Off' },
@@ -150,6 +152,8 @@
             <input
               type="number"
               aria-label={`Custom minutes for timed Events in ${calendar.name}`}
+              aria-invalid={refused === 'timed'}
+              aria-describedby={refused === 'timed' ? failureId : undefined}
               value={reminder.timedCustom}
               oninput={(event) => (reminder.timedCustom = event.currentTarget.value)}
             />
@@ -166,6 +170,7 @@
             <AllDayReminderFields
               daysLabel={`Custom reminder days before for All-day Events in ${calendar.name}`}
               timeLabel={`Custom reminder time for All-day Events in ${calendar.name}`}
+              errorId={refused === 'allDay' ? failureId : undefined}
               bind:days={reminder.allDayDays}
               bind:time={reminder.allDayTime}
             />
@@ -270,7 +275,7 @@
     </div>
   {/if}
   {#if failure}
-    <p class="error" role="alert">{failure.message}</p>
+    <p id={failureId} class="error" role="alert">{failure.message}</p>
   {/if}
   {@render children?.()}
 </li>

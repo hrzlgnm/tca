@@ -953,3 +953,60 @@ test('a stored offset past the first day is shown as it is and refused until cha
   expect((await screen.findByRole('alert')).textContent).toContain('whole number of days before')
   expect(sentReminders(calls)).toEqual([])
 })
+
+test('a refused custom Reminder marks only its own fields, until a save succeeds', async () => {
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => remindingRows(360),
+    set_calendar_reminder: () => null,
+    set_calendar_disabled: () => {
+      throw { kind: 'internal', message: 'toggle boom' }
+    },
+  })
+  render(Accounts)
+  await screen.findByLabelText('Reminder for All-day Events in Work')
+  await fireEvent.click(screen.getByLabelText('Reminder for timed Events in Work'))
+  await fireEvent.click(screen.getByRole('option', { name: 'Custom…' }))
+  const timed = screen.getByLabelText('Custom minutes for timed Events in Work')
+  const invalid = (field: HTMLElement) => field.getAttribute('aria-invalid') === 'true'
+  const marks = () => [timed, customDays('Work'), customTime('Work')].map(invalid)
+  const describes = (field: HTMLElement) =>
+    (field.getAttribute('aria-describedby') ?? '')
+      .split(' ')
+      .includes(screen.getByRole('alert').id || 'no id')
+  expect(marks()).toEqual([false, false, false])
+
+  // Blank and fractional minutes are the timed field's to fix.
+  for (const [value, message] of [
+    ['', 'Enter the custom minutes'],
+    ['1.5', 'must be whole minutes'],
+  ]) {
+    await fireEvent.input(timed, { target: { value } })
+    await saveReminders('Work')
+    await vi.waitFor(() => expect(screen.getByRole('alert').textContent).toContain(message))
+    expect(marks()).toEqual([true, false, false])
+    expect(describes(timed)).toBe(true)
+  }
+
+  await fireEvent.input(timed, { target: { value: '20' } })
+  await fireEvent.input(customTime('Work'), { target: { value: '6 PM' } })
+  await saveReminders('Work')
+  await vi.waitFor(() => expect(marks()).toEqual([false, true, true]))
+  expect(describes(customDays('Work'))).toBe(true)
+  expect(describes(customTime('Work'))).toBe(true)
+  expect(invalid(customTime('Holidays'))).toBe(false)
+
+  // Another failure of the same row is not about these fields.
+  const row = screen.getByRole('button', { name: 'Save Reminders for Work' }).closest('li')!
+  await fireEvent.click(within(row).getByRole('checkbox', { name: /Enabled|Enable/ }))
+  await vi.waitFor(() => expect(screen.getByRole('alert').textContent).toContain('toggle boom'))
+  expect(marks()).toEqual([false, false, false])
+
+  await saveReminders('Work')
+  await vi.waitFor(() => expect(marks()).toEqual([false, true, true]))
+  await fireEvent.input(customTime('Work'), { target: { value: '18:00' } })
+  await saveReminders('Work')
+  await vi.waitFor(() => expect(sentReminders(calls)).toHaveLength(1))
+  expect(marks()).toEqual([false, false, false])
+  expect(screen.queryByRole('alert')).toBeNull()
+})

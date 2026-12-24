@@ -7,7 +7,7 @@
 // shared state that each `CalendarRow` reads; a run is keyed by its
 // Calendar and its failure shows in that row.
 
-import { commands, type CalendarView } from '../contract'
+import { commands, type ApiError, type CalendarView } from '../contract'
 import {
   ALL_DAY_REMINDER_OFFSETS,
   ALL_DAY_REMINDER_REFUSAL,
@@ -31,6 +31,17 @@ export type ReminderDraft = {
 }
 
 export type Calendars = ReturnType<typeof createCalendars>
+
+const TIMED_BLANK = 'Enter the custom minutes, or choose Off'
+const TIMED_FRACTION = 'A Calendar Reminder must be whole minutes'
+const ALL_DAY_REFUSED = `${ALL_DAY_REMINDER_REFUSAL}, or choose Off`
+
+/** Which custom Reminder a row's failure refuses, or `null` when it is about
+ * something else: a row has one failure for every setting it saves. */
+export function refusedReminder(failure: ApiError | null): 'timed' | 'allDay' | null {
+  if (failure?.message === TIMED_BLANK || failure?.message === TIMED_FRACTION) return 'timed'
+  return failure?.message === ALL_DAY_REFUSED ? 'allDay' : null
+}
 
 /** The picker value a stored offset seeds: off, a preset, or custom. */
 function seedReminder(minutes: number | null | undefined, presets: number[]): string {
@@ -63,7 +74,7 @@ function timedDraftOffset(draft: ReminderDraft): number | null {
   if (text === '') {
     throw {
       kind: 'validation',
-      message: 'Enter the custom minutes, or choose Off',
+      message: TIMED_BLANK,
     }
   }
   const minutes = Number(text)
@@ -72,7 +83,7 @@ function timedDraftOffset(draft: ReminderDraft): number | null {
   if (!Number.isInteger(minutes)) {
     throw {
       kind: 'validation',
-      message: 'A Calendar Reminder must be whole minutes',
+      message: TIMED_FRACTION,
     }
   }
   return minutes
@@ -86,7 +97,7 @@ function allDayDraftOffset(draft: ReminderDraft): number | null {
   if (minutes === null) {
     throw {
       kind: 'validation',
-      message: `${ALL_DAY_REMINDER_REFUSAL}, or choose Off`,
+      message: ALL_DAY_REFUSED,
     }
   }
   return minutes
