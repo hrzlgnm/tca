@@ -119,13 +119,14 @@ the seeds from `core/tests/radicale/seed/` and the users from
 suites fail with connection errors: that is the missing rig, not a code
 regression. CI runs Radicale natively instead, on port 5232.
 
-CI runs the same command with `--profile ci` (`.config/nextest.toml`), which
-keeps going after a failure and kills hung tests. Nextest runs each test in
-its own process; narrow a run with `-p <package>`, `--test <binary>` or
-`-E 'test(<name>)'`. It exits 100 when a test fails, 101 when the build fails
-and 4 when no test matched, where `cargo test` exits 101 for any failure.
-Never add retries for a flaky test: fix it, or, if the rig-backed suites
-flake when run concurrently, bound them with a `[test-groups]` entry.
+CI's `Rust test` leg runs the same command with `--locked --profile ci`
+(`.config/nextest.toml`), which keeps going after a failure and kills hung
+tests. Nextest runs each test in its own process; narrow a run with `-p
+<package>`, `--test <binary>` or `-E 'test(<name>)'`. It exits 100 when a test
+fails, 101 when the build fails and 4 when no test matched, where `cargo test`
+exits 101 for any failure. Never add retries for a flaky test: fix it, or, if
+the rig-backed suites flake when run concurrently, bound them with a
+`[test-groups]` entry.
 
 Nextest does not run doctests or the `reminder_projection` benchmark: use
 `cargo test --workspace --doc` and

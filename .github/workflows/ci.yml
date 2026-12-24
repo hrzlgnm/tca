@@ -140,7 +140,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - if: matrix.check == 'test'
         run: cargo nextest run --workspace --locked --profile ci
-      # nextest doesn't run doctests; there are none yet, this guards future ones.
+      # nextest doesn't run doctests.
       - if: matrix.check == 'test'
         run: cargo test --workspace --doc --locked
       # The TS contract is generated from Rust (ADR 0023) and committed, so a
@@ -149,7 +149,7 @@ jobs:
         if: matrix.check == 'test'
         run: |
           cp src/bindings.ts /tmp/bindings.ts
-          cargo nextest run -p tca --bin tca --locked --run-ignored only -E 'test(=bindings::tests::export_typescript)'
+          cargo nextest run -p tca --bin tca --locked --profile ci --run-ignored only -E 'test(=bindings::tests::export_typescript)'
           diff -u /tmp/bindings.ts src/bindings.ts
       - name: sccache stats
         if: always()
