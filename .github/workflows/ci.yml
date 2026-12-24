@@ -261,6 +261,27 @@ jobs:
           disable_search: true
           fail_ci_if_error: false
 
+  # Release PRs only: a release ships the newest compatible dependencies.
+  # Adapted from hrzlgnm/mdns-browser.
+  lockfile-fresh:
+    name: Lockfile fresh
+    if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--')
+    runs-on: ubuntu-slim
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Verify Cargo.lock is fully maximized
+        run: |
+          cargo update
+          if ! git diff --quiet -- Cargo.lock; then
+            echo "::error::Cargo.lock is not fully maximized. Run Renovate lock file maintenance and let release-please refresh this PR (CI re-runs automatically on the update)."
+            git diff --stat -- Cargo.lock
+            exit 1
+          fi
+          echo "Cargo.lock is fully maximized"
+
   all-required-green: # Does nothing; the ruleset on main requires it, so it alone names "CI passed".
     name: CI Status
     runs-on: ubuntu-slim
@@ -272,6 +293,7 @@ jobs:
       - prettier
       - frontend
       - rust-checks
+      - lockfile-fresh
     # Not `always()`: a run cancelled by a newer push must not leave a failed
     # aggregate on the commit, which would block the PR beside the surviving
     # run's green one. `!cancelled()` still runs on failed or skipped needs.
@@ -280,5 +302,5 @@ jobs:
       - name: Check whether the needed jobs succeeded or failed
         uses: re-actors/alls-green@a638d6464689bbb24c325bb3fe9404d63a913030
         with:
-          allowed-skips: prettier, frontend, rust-checks
+          allowed-skips: prettier, frontend, rust-checks, lockfile-fresh
           jobs: ${{ toJSON(needs) }}
