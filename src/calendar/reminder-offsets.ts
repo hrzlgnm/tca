@@ -29,6 +29,10 @@ export function allDayReminderParts(minutes: number): { daysBefore: number; time
   return { daysBefore, time: hhmm(daysBefore * 1440 - minutes) }
 }
 
+/** What the custom All-day fields take, for a refusal to say. */
+export const ALL_DAY_REMINDER_REFUSAL =
+  'Enter a whole number of days before (0 or more) and a 24-hour time like 18:00'
+
 /** The offset the custom All-day fields hold, or `null` unless they are a
  * whole number of days before, 0 or more, and a 24-hour `HH:MM` time. */
 export function parseAllDayReminder(days: string, time: string): number | null {

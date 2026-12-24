@@ -10,6 +10,7 @@
 import { commands, type CalendarView } from '../contract'
 import {
   ALL_DAY_REMINDER_OFFSETS,
+  ALL_DAY_REMINDER_REFUSAL,
   TIMED_REMINDER_OFFSETS,
   allDayReminderParts,
   parseAllDayReminder,
@@ -85,8 +86,7 @@ function allDayDraftOffset(draft: ReminderDraft): number | null {
   if (minutes === null) {
     throw {
       kind: 'validation',
-      message:
-        'Enter a whole number of days before (0 or more) and a 24-hour time like 18:00, or choose Off',
+      message: `${ALL_DAY_REMINDER_REFUSAL}, or choose Off`,
     }
   }
   return minutes

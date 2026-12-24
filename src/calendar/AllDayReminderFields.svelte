@@ -10,14 +10,19 @@
     time = $bindable(),
     daysLabel,
     timeLabel,
-    onDaysKeydown,
+    errorId,
+    onkeydown,
   }: {
     days: string
     time: string
     daysLabel: string
     timeLabel: string
-    onDaysKeydown?: (event: KeyboardEvent) => void
+    /** The shown refusal these fields are about, when there is one. */
+    errorId?: string
+    onkeydown?: (event: KeyboardEvent) => void
   } = $props()
+  const uid = $props.id()
+  const hintId = `${uid}-time-hint`
 </script>
 
 <span class="all-day-reminder">
@@ -30,26 +35,33 @@
     aria-label={daysLabel}
     value={days}
     oninput={(event) => (days = event.currentTarget.value)}
-    onkeydown={onDaysKeydown}
+    aria-invalid={errorId !== undefined}
+    aria-describedby={errorId}
+    {onkeydown}
   />
   <span aria-hidden="true">days before, at</span>
   <!-- Text, not `type="time"`: WebKitGTK shows that one in the locale's
        clock, so with AM/PM under en_US, and `lang` does not change it.
-       Nor `TimeField`, whose quarter-hour menu cannot take any minute. -->
+       Nor `TimeField`, whose quarter-hour menu cannot take any minute.
+       No `maxlength`: it would cut a pasted `06:00 PM` to a valid 06:00. -->
   <input
     class="time"
     type="text"
     placeholder="HH:MM"
-    maxlength="5"
     autocomplete="off"
     aria-label={timeLabel}
+    aria-invalid={errorId !== undefined}
+    aria-describedby={errorId ? `${errorId} ${hintId}` : hintId}
     bind:value={time}
+    {onkeydown}
   />
+  <span id={hintId} hidden>24-hour time, HH:MM</span>
 </span>
 
 <style>
   .all-day-reminder {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
   }

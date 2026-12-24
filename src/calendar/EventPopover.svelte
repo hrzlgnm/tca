@@ -72,6 +72,7 @@
   import { startingReminders } from './default-reminder'
   import {
     ALL_DAY_REMINDER_OFFSETS,
+    ALL_DAY_REMINDER_REFUSAL,
     TIMED_REMINDER_OFFSETS,
     parseAllDayReminder,
     reminderOffsetLabel,
@@ -680,13 +681,18 @@
   })
   let error = $state<string | null>(null)
   /** Which repeat control the shown refusal is about, when it names one. */
-  let errorField = $state<ErrorField | 'attendees' | null>(null)
+  let errorField = $state<ErrorField | 'attendees' | 'reminder' | null>(null)
   const errorId = 'popover-error'
   /** Shows a refusal, and marks the control it is about: the field is set
    * where the refusal is made, never read back out of its prose. */
   function refuse(message: string | null, field: typeof errorField = null) {
     error = message
     errorField = field
+  }
+  /** Drops a custom Reminder's refusal once it no longer applies: only
+   * "Add custom" needs those fields, never a save. */
+  function clearReminderRefusal() {
+    if (errorField === 'reminder') refuse(null)
   }
   // The field of whichever refusal is shown: a local error (even one that
   // marks no field) hides the earlier core refusal's, so it never marks an
@@ -1007,7 +1013,14 @@
     const minutes = allDay
       ? parseAllDayReminder(customReminderDays, customReminderTime)
       : timedCustomReminder()
-    if (minutes === null) return
+    if (minutes === null) {
+      refuse(
+        allDay ? ALL_DAY_REMINDER_REFUSAL : 'Enter a whole number of minutes (0 or more)',
+        'reminder',
+      )
+      return
+    }
+    clearReminderRefusal()
     // Only a Reminder that was actually added is the user's choice:
     // re-adding the seeded default changes nothing.
     if (!reminderOffsets.includes(minutes)) remindersTouched = true
@@ -1209,6 +1222,7 @@
 
   function save() {
     // A typed but uncommitted Category is part of the edit, not lost.
+    clearReminderRefusal()
     commitCategory()
     if (!commitAttendee()) return
     // A stale Calendar choice (its Calendar went away or became
@@ -1580,6 +1594,7 @@
             type="checkbox"
             bind:checked={allDay}
             onchange={(event) => {
+              clearReminderRefusal()
               if (!event.currentTarget.checked && wasAllDay && from === time(draft.start)) {
                 // An All-day Event has no times of its own to restore.
                 from = '09:00'
@@ -2041,7 +2056,8 @@
             timeLabel="Custom reminder time"
             bind:days={customReminderDays}
             bind:time={customReminderTime}
-            onDaysKeydown={onCustomReminderKey}
+            errorId={repeatError === 'reminder' ? errorId : undefined}
+            onkeydown={onCustomReminderKey}
           />
         {:else}
           <input
@@ -2049,6 +2065,8 @@
             type="number"
             min="0"
             aria-label="Custom reminder minutes"
+            aria-invalid={repeatError === 'reminder'}
+            aria-describedby={repeatError === 'reminder' ? errorId : undefined}
             bind:value={customReminder}
             onkeydown={onCustomReminderKey}
           />

@@ -860,6 +860,10 @@ test.each([
     expect(customTime(name).value).toBe('09:00')
     // A native time input would read AM/PM under a 12-hour locale.
     expect(customTime(name).type).toBe('text')
+    // Cut to five characters, a pasted `06:00 PM` would pass as the morning.
+    expect(customTime(name).maxLength).toBe(-1)
+    const hint = customTime(name).getAttribute('aria-describedby')
+    expect(document.getElementById(hint!)?.textContent).toBe('24-hour time, HH:MM')
     expect(screen.queryByLabelText(/minutes from midnight/)).toBeNull()
     expect(
       screen.queryByLabelText(`Custom reminder days before for All-day Events in ${other}`),
@@ -919,6 +923,7 @@ test.each([
   ['1', ''],
   ['1', '24:00'],
   ['1', '6 PM'],
+  ['1', '06:00 PM'],
 ])('a custom All-day Reminder of "%s" days at "%s" is refused', async (days, time) => {
   const calls = serve({
     list_accounts: () => [oneAccount],
