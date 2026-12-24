@@ -154,8 +154,13 @@ impl Patch {
             }
             missing.push(field);
         }
-        for field in &missing {
-            let lines = parsed(&field.after).ok_or(Clash)?;
+        // All read before the first is written: one that can't be read must
+        // not leave the others behind.
+        let lines = missing
+            .iter()
+            .map(|field| parsed(&field.after).ok_or(Clash))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (field, lines) in missing.iter().zip(lines) {
             write_field(event.primary_mut(), &field.name, lines);
         }
         if missing.iter().any(|field| field.name == WHEN) {
@@ -429,6 +434,24 @@ mod tests {
         let untouched = now.to_bytes();
         assert_eq!(undo.apply(&mut now), Err(Clash));
         assert_eq!(now.to_bytes(), untouched);
+    }
+
+    #[test]
+    fn a_value_that_cannot_be_read_writes_nothing() {
+        let before = event(EVENT);
+        let after = edited(
+            &before,
+            Changes {
+                summary: Some("Daily".into()),
+                location: Some("Room 9".into()),
+                ..Changes::default()
+            },
+        );
+        let mut undo = Patch::between(&before, &after).reversed();
+        undo.fields.last_mut().unwrap().after = vec!["BEGIN:VALARM".into()];
+        let mut now = after.clone();
+        assert_eq!(undo.apply(&mut now), Err(Clash));
+        assert_eq!(now.to_bytes(), after.to_bytes());
     }
 
     #[test]
