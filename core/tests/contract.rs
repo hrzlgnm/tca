@@ -6543,6 +6543,20 @@ fn meeting_links_are_found_wherever_an_event_carries_them() {
                 .into(),
             Some("https://teams.microsoft.com/meet/1?p=a"),
         ),
+        (
+            "LOCATION:Online https://meet.jit.si/Anna's(Room)Two\r\n".into(),
+            Some("https://meet.jit.si/Anna's(Room)Two"),
+        ),
+        (
+            format!("DESCRIPTION:<a href='{room}'>Join</a>\r\n"),
+            Some(room),
+        ),
+        (format!("DESCRIPTION:Join:[{room}]\r\n"), Some(room)),
+        (
+            "LOCATION:https://meet.example.org/planning\r\n".into(),
+            Some("https://meet.example.org/planning"),
+        ),
+        ("LOCATION:https://example.org/meet.html\r\n".into(), None),
         ("LOCATION:https://example.org/room\r\n".into(), None),
         ("LOCATION:http://meet.jit.si/Planning\r\n".into(), None),
     ] {

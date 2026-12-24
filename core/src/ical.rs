@@ -4068,7 +4068,7 @@ impl EventResource {
             .map_or(0, |start| start.seconds())
     }
 
-    /// The first video meeting link (Jitsi or Teams) any component carries
+    /// The first video meeting link any component carries
     /// in its CONFERENCE, URL, LOCATION or DESCRIPTION, in written order.
     pub fn meeting_url(&self) -> Option<String> {
         self.vevents()
@@ -5518,25 +5518,27 @@ fn rrule_until(rule: &str) -> Result<Option<Timestamp>, ()> {
     Ok(until)
 }
 
-/// The first video meeting link in a text, which may be HTML.
+/// The first video meeting link in a text, which may be HTML. Any server
+/// named `meet.` counts: self-hosted Jitsi commonly is.
 fn meeting_link(text: &str) -> Option<String> {
-    text.split(|ch: char| {
-        ch.is_whitespace() || matches!(ch, ',' | ';' | '<' | '>' | '(' | '"' | '\'')
+    let lower = text.to_ascii_lowercase();
+    lower.match_indices("https://").find_map(|(start, _)| {
+        let link = text[start..]
+            .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | '<' | '>' | '"'))
+            .next()?
+            .trim_end_matches([')', ']', '.', '\'']);
+        let lower = &lower[start..start + link.len()];
+        [
+            "jitsi",
+            "meet.jit.si",
+            "https://meet.",
+            "teams.microsoft.com",
+            "teams.live.com",
+        ]
+        .iter()
+        .any(|service| lower.contains(service))
+        .then(|| link.to_owned())
     })
-    .map(|part| part.trim_end_matches([')', ']', '.']))
-    .find(|part| {
-        let lower = part.to_ascii_lowercase();
-        lower.starts_with("https://")
-            && [
-                "jitsi",
-                "meet.jit.si",
-                "teams.microsoft.com",
-                "teams.live.com",
-            ]
-            .iter()
-            .any(|service| lower.contains(service))
-    })
-    .map(str::to_owned)
 }
 
 /// The first property line of `name` in a component.
