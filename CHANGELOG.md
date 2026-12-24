@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.4.0](https://github.com/hrzlgnm/tca/compare/v0.3.0...v0.4.0) (2026-12-24)
+
+
+### Features
+
+* **accounts:** add alias email addresses by hand ([#673](https://github.com/hrzlgnm/tca/issues/673)) ([7fa2747](https://github.com/hrzlgnm/tca/commit/7fa27470fa4e1a6a0170dfdde92fcd0513a0a14a))
+* **calendar:** show the organizer's email address in the event popover ([#671](https://github.com/hrzlgnm/tca/issues/671)) ([aca1134](https://github.com/hrzlgnm/tca/commit/aca113477d84e3285839944e126ca205b56cb430))
+* **reminders:** ask for days before and a time in a custom All-day Calendar Reminder ([#676](https://github.com/hrzlgnm/tca/issues/676)) ([20e81b0](https://github.com/hrzlgnm/tca/commit/20e81b0dabba32a02d2b3cbc2d05c09f494277b4))
+
+
+### Dependencies
+
+* lock file maintenance ([#684](https://github.com/hrzlgnm/tca/issues/684)) ([19c7a10](https://github.com/hrzlgnm/tca/commit/19c7a10c90f1cb0ebc3500ae71b356553a434bae))
+
+
+### Documentation
+
+* design a dependable Undo for V2 ([#675](https://github.com/hrzlgnm/tca/issues/675)) ([d5cf4e2](https://github.com/hrzlgnm/tca/commit/d5cf4e2998db788fd50f3a2b418a30ef99a3f97e))
+
+
+### Build System
+
+* raise the chunk size warning limit for the bundled dictionaries ([#668](https://github.com/hrzlgnm/tca/issues/668)) ([a64a8c5](https://github.com/hrzlgnm/tca/commit/a64a8c52374764d349a542e875aa3a319fa9b49d))
+
+
+### Continuous Integration
+
+* gate release PRs on a fully maximized Cargo.lock ([#667](https://github.com/hrzlgnm/tca/issues/667)) ([04d1349](https://github.com/hrzlgnm/tca/commit/04d1349df95150c0e577f5c12cf77759e626ad29))
+
 ## [0.3.0](https://github.com/hrzlgnm/tca/compare/v0.2.1...v0.3.0) (2026-12-24)
 
 
