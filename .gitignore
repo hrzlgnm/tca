@@ -3,6 +3,7 @@ __pycache__/
 prototypes/clockodo-probe/*.txt
 node_modules/
 dist/
+coverage/
 target/
 src-tauri/gen/
 # Additional platform assets produced by the Tauri icon generator.

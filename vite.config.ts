@@ -11,5 +11,21 @@ export default defineConfig({
   clearScreen: false,
   server: { port: 1420, strictPort: true },
   build: { target: 'safari16' },
-  test: { environment: 'jsdom', css: true, setupFiles: ['src/test-setup.ts'] },
+  test: {
+    environment: 'jsdom',
+    css: true,
+    setupFiles: ['src/test-setup.ts'],
+    // Only with --coverage. Generated bindings and test helpers don't count.
+    coverage: {
+      include: ['src/**/*.{ts,svelte}'],
+      exclude: [
+        'src/**/*.test.ts',
+        'src/**/testing.ts',
+        'src/testing/**',
+        'src/test-setup.ts',
+        'src/bindings.ts',
+      ],
+      reporter: ['text-summary', 'lcovonly', 'html'],
+    },
+  },
 })

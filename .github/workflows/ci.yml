@@ -126,29 +126,8 @@ jobs:
         with:
           shared-key: stable-ubuntu-26.04-${{ matrix.check }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # No Docker in a container job, so run the rig natively from this checkout's
-      # config/seed (same image inputs as core/tests/radicale/Dockerfile, minus Docker).
       - if: matrix.check == 'test'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.15"
-      - name: Start Radicale rig
-        if: matrix.check == 'test'
-        run: |
-          # setup-python's bin dir is not on PATH for run steps in a container job,
-          # so invoke its python/radicale by absolute path.
-          ls "$pythonLocation/bin"
-          "$pythonLocation/bin/python" -m pip install --no-cache-dir radicale==3.9.2
-          mkdir -p /etc/radicale /var/lib/radicale/collections
-          cp core/tests/radicale/config core/tests/radicale/users /etc/radicale/
-          cp -r core/tests/radicale/seed/. /var/lib/radicale/collections/
-          "$pythonLocation/bin/radicale" --config /etc/radicale/config >radicale.log 2>&1 &
-          for _ in $(seq 1 30); do
-            curl -fs http://127.0.0.1:5232/.web/ >/dev/null && exit 0
-            sleep 1
-          done
-          cat radicale.log
-          exit 1
+        uses: ./.github/actions/radicale-rig
       # tauri::generate_context! embeds the frontend, so dist/ must exist for the app crate to compile.
       - run: mkdir -p dist
       - if: matrix.check == 'lint'
@@ -168,6 +147,99 @@ jobs:
       - name: sccache stats
         if: always()
         run: sccache --show-stats
+
+  # Both coverage jobs are informational: not part of CI Status and without a
+  # threshold, so coverage never blocks a merge.
+  coverage-frontend:
+    name: Coverage (frontend)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      id-token: write # Needed for tokenless Codecov upload via GitHub OIDC
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup pnpm and cache store
+        uses: ./.github/actions/pnpm-setup
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test --coverage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-frontend
+          path: coverage/
+          retention-days: 14
+      # Best-effort, by OIDC instead of a token; the action skips that on fork PRs.
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        continue-on-error: true # Also covers failures before the upload step (e.g. OIDC token retrieval)
+        with:
+          use_oidc: true
+          files: coverage/lcov.info
+          flags: frontend
+          disable_search: true
+          fail_ci_if_error: false
+
+  # Apart from `rust-checks` and without sccache, so instrumented objects stay
+  # out of the build caches.
+  coverage-rust:
+    name: Coverage (Rust)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      id-token: write # Needed for tokenless Codecov upload via GitHub OIDC
+    container:
+      image: ghcr.io/hrzlgnm/mdns-browser-ubuntu-builder:v1@sha256:2caa70a665f783feb5f025f7c6dfdee23673891fde86abc76b60662b3d66365b
+    env:
+      TCA_TEST_RADICALE_URL: http://127.0.0.1:5232
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: stable-ubuntu-26.04-coverage
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-llvm-cov@0.9.4
+      - uses: ./.github/actions/radicale-rig
+      # tauri::generate_context! embeds the frontend, so dist/ must exist for the app crate to compile.
+      - run: mkdir -p dist coverage
+      - run: cargo llvm-cov --workspace --locked --no-report
+      - name: Render coverage reports
+        shell: bash
+        run: |
+          {
+            echo '## Rust coverage'
+            echo
+            echo '```text'
+            cargo llvm-cov report --summary-only
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cargo llvm-cov report --lcov --output-path coverage/lcov.info
+          cargo llvm-cov report --html --output-dir coverage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-rust
+          path: coverage/
+          retention-days: 14
+      # Best-effort, by OIDC instead of a token; the action skips that on fork PRs.
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        continue-on-error: true # Also covers failures before the upload step (e.g. OIDC token retrieval)
+        with:
+          use_oidc: true
+          files: coverage/lcov.info
+          flags: rust
+          disable_search: true
+          fail_ci_if_error: false
 
   all-required-green: # Does nothing; the ruleset on main requires it, so it alone names "CI passed".
     name: CI Status

@@ -7,6 +7,7 @@
 [![AUR Version of tca-calendar-bin](https://img.shields.io/aur/version/tca-calendar-bin?label=tca-calendar-bin)](https://aur.archlinux.org/packages/tca-calendar-bin)
 [![License: MIT](https://img.shields.io/github/license/hrzlgnm/tca)](https://github.com/hrzlgnm/tca/blob/main/LICENSE)
 [![Build Status](https://img.shields.io/github/actions/workflow/status/hrzlgnm/tca/ci.yml?branch=main)](https://github.com/hrzlgnm/tca/actions/workflows/ci.yml?query=branch%3Amain)
+[![Test Coverage](https://codecov.io/gh/hrzlgnm/tca/branch/main/graph/badge.svg)](https://codecov.io/gh/hrzlgnm/tca)
 
 # <img src="src-tauri/icons/icon.svg" alt="calendar-and-clock icon" width="64"> tca
 
