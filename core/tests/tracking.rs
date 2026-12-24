@@ -243,6 +243,7 @@ fn standup_booking() -> Booking {
         end: "2026-12-14T08:15:00Z".into(),
         text: "Standup".into(),
         zone: "UTC".into(),
+        covered: Vec::new(),
     }
 }
 
@@ -579,6 +580,7 @@ fn booking_an_event_posts_one_entry_and_caches_it() {
                 "subprojectId": Value::Null,
                 "serviceId": 5,
             },
+            "undo": 1,
         })
     );
 
@@ -609,6 +611,7 @@ fn booking_without_an_event_posts_an_unlinked_entry_and_remembers_the_choice() {
         end: "2026-12-14T08:15:00Z".into(),
         text: String::new(),
         zone: "UTC".into(),
+        covered: Vec::new(),
     };
     let booked = tracking::book(&f.tracker, &f.store, &manual).unwrap();
     assert_eq!(booked.entry.id, 900);
@@ -654,6 +657,7 @@ fn the_last_used_choice_does_not_cross_clockodo_accounts() {
         end: "2026-12-14T08:15:00Z".into(),
         text: String::new(),
         zone: "UTC".into(),
+        covered: Vec::new(),
     };
     tracking::book(&f.tracker, &f.store, &manual).unwrap();
     assert_eq!(
@@ -746,6 +750,7 @@ fn standup_edit() -> EntryEdit {
         end: "2026-12-14T09:45:00Z".into(),
         text: "Standup notes".into(),
         zone: "UTC".into(),
+        covered: Vec::new(),
     }
 }
 
@@ -1069,7 +1074,11 @@ fn deleting_a_time_entry_removes_it() {
     let f = fixture(
         [
             PICKERS.to_vec(),
-            vec![("200 OK", CREATED), ("200 OK", "{}")],
+            vec![
+                ("200 OK", CREATED),
+                ("200 OK", CURRENT_ENTRY),
+                ("200 OK", "{}"),
+            ],
         ]
         .concat(),
     );
@@ -1089,6 +1098,7 @@ fn a_lost_delete_answer_resyncs_against_clockodo() {
             PICKERS.to_vec(),
             vec![
                 ("200 OK", CREATED),
+                ("200 OK", CURRENT_ENTRY),
                 ("503 Service Unavailable", "{}"),
                 (
                     "404 Not Found",
@@ -1246,6 +1256,7 @@ fn a_changed_choice_overwrites_the_category_mapping() {
             end: "2026-12-16T08:15:00Z".into(),
             text: "Standup".into(),
             zone: "UTC".into(),
+            covered: Vec::new(),
         },
     )
     .unwrap();
@@ -1965,6 +1976,7 @@ fn a_copy_onto_the_same_absence_is_refused() {
         end: "2026-12-14T08:15:00Z".into(),
         text: "Copy".into(),
         zone: "UTC".into(),
+        covered: Vec::new(),
     };
     let err = tracking::book(&f.tracker, &f.store, &copy).unwrap_err();
     assert_eq!(err.kind, ErrorKind::DoubleBooking);

@@ -1,0 +1,30 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+import { expect, test } from 'vitest'
+import type { UndoAction } from '../contract'
+import { outcomeText } from './undo-text'
+
+const action: UndoAction = { id: 1, kind: 'bookEntry', title: 'Standup', reversible: true }
+
+test('a Time entry Undo says what Clockodo did', () => {
+  expect(outcomeText('undo', { outcome: 'done', action, notifies: false }).message).toBe(
+    'Undid book Time entry “Standup”',
+  )
+  expect(outcomeText('undo', { outcome: 'refused', action, reason: 'billed' }).message).toBe(
+    "Can't undo book Time entry “Standup”: the Time entry is billed already.",
+  )
+  expect(
+    outcomeText('undo', { outcome: 'failed', action, obstacle: { why: 'trackerUnreachable' } }),
+  ).toEqual({ message: "Couldn't undo: Clockodo can't be reached.", refused: true })
+  expect(
+    outcomeText('redo', { outcome: 'failed', action, obstacle: { why: 'unconfirmed' } }).message,
+  ).toContain("Couldn't confirm the Redo with Clockodo.")
+})
+
+test('a partly done Undo of a covering save counts its Time entries', () => {
+  const partly = { outcome: 'partly', action, turned: 2, kept: 0, waiting: 1 } as const
+  expect(outcomeText('undo', { ...partly, reason: null, notifies: false }).message).toBe(
+    'Undid 2 of 3 Time entry changes. 1 could not be reached: undo again to retry.',
+  )
+})

@@ -35,7 +35,7 @@ const owned: [Domain, RegExp][] = [
   ],
   [
     'Time tracking',
-    /^(TimeEntry|TimeEntries|Clockodo|TimeTrack|TimeCustomer|Absence|NonbusinessDay|TargetHours|Book|Tracking|Customer|Pick|Choice|Suggestion|EntryEdit)/,
+    /^(TimeEntry|TimeEntries|Clockodo|TimeTrack|TimeCustomer|Absence|NonbusinessDay|TargetHours|Book|Tracking|Customer|Pick|Choice|Covered|Suggestion|EntryEdit)/,
   ],
 ]
 

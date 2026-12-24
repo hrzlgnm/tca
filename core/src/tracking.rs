@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     api::{ApiError, ErrorKind},
+    history::ActionKind,
     logging::{self, Category, Field, Level, Operation},
     mutex::lock,
     store::Store,
@@ -22,10 +23,11 @@ use crate::{
 pub mod clockodo;
 pub mod store;
 mod targets;
+pub mod undo;
 pub mod views;
 
 use clockodo::{
-    ABSENCE_TYPES, Connection, NewAbsence, NewEntry, Pickers, TimeTracker, TrackerError,
+    ABSENCE_TYPES, Connection, Live, NewAbsence, NewEntry, Pickers, TimeTracker, TrackerError,
     absence_blocks_work, absence_type_label, allows_sick_note, is_hour_based,
 };
 use store::{StoredAbsence, StoredCustomerBookingPreference, StoredMapping, StoredTimeEntry};
@@ -61,6 +63,9 @@ pub struct Booking {
     /// and the Absence guard are the user's days, not UTC's (#126 review).
     #[serde(default = "utc_zone")]
     pub zone: String,
+    /// The entries this one covers, to delete once it is saved (#616).
+    #[serde(default)]
+    pub covered: Vec<i64>,
 }
 
 fn utc_zone() -> String {
@@ -84,6 +89,9 @@ pub struct EntryEdit {
     /// The Display zone: day boundaries are the user's days (#126 review).
     #[serde(default = "utc_zone")]
     pub zone: String,
+    /// The entries this one covers, to delete once it is saved (#616).
+    #[serde(default)]
+    pub covered: Vec<i64>,
 }
 
 /// [`book`]'s answer: the Time entry as Clockodo stored it.
@@ -91,6 +99,29 @@ pub struct EntryEdit {
 #[serde(rename_all = "camelCase")]
 pub struct Booked {
     pub entry: TimeEntryView,
+    /// What became of the covered entries, if there were any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub covered: Option<Covered>,
+    /// The action Undo would reverse, if this made one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo: Option<u32>,
+}
+
+/// How deleting the covered entries went: one at a time, stopping at the
+/// first that fails. The saved entry stands either way.
+#[derive(specta::Type, Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Covered {
+    pub deleted: Vec<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<CoveredFailure>,
+}
+
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoveredFailure {
+    pub entry_id: i64,
+    pub message: String,
 }
 
 /// A stored Tracking mapping, with its names as of the booking that
@@ -480,10 +511,64 @@ pub fn book(
         Level::Info,
         || {
             let connection = require_connection(tracker, store)?;
-            connection.exclusively(|| book_locked(tracker, store, booking, &connection))
+            connection.exclusively(|| {
+                let booked = book_locked(tracker, store, booking, &connection)
+                    .inspect_err(undo::unknown(store, ActionKind::BookEntry, &booking.text))?;
+                saved(
+                    tracker,
+                    store,
+                    (None, booked),
+                    &booking.covered,
+                    &booking.zone,
+                    &connection,
+                )
+            })
         },
         |booked| vec![Field::Id("entry", booked.entry.id)],
     )
+}
+
+/// Finishes a save, one action with the covered entries it deletes: only a
+/// write that landed gets here, so a failed one deletes nothing (#616).
+fn saved(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    (before, after): (Option<StoredTimeEntry>, StoredTimeEntry),
+    covered: &[i64],
+    zone: &str,
+    connection: &Connection<'_>,
+) -> Result<Booked, ApiError> {
+    let mut changes = vec![(before, Some(after.clone()))];
+    let mut outcome = Covered::default();
+    let mut unknown = None;
+    for &entry_id in covered {
+        match delete_time_entry_locked(tracker, store, entry_id, zone, connection) {
+            Ok(gone) => {
+                outcome.deleted.push(entry_id);
+                changes.push((Some(gone), None));
+            }
+            Err(err) => {
+                if err.kind == ErrorKind::BookingUncertain {
+                    unknown = cached(store, entry_id)?;
+                }
+                outcome.failure = Some(CoveredFailure {
+                    entry_id,
+                    message: err.message,
+                });
+                break;
+            }
+        }
+    }
+    let undo = undo::saved(store, &after, changes, connection)?;
+    if let Some(entry) = &unknown {
+        undo::irreversible(store, ActionKind::DeleteEntry, undo::title(entry));
+    }
+    let color = lock(store).effective_time_customer_color(after.customer_id)?;
+    Ok(Booked {
+        entry: views::time_entry_view(after, i64::MIN..i64::MAX, color)?,
+        covered: (!covered.is_empty()).then_some(outcome),
+        undo: undo.filter(|_| unknown.is_none()),
+    })
 }
 
 /// [`book`], holding the tracker's exclusive lock.
@@ -492,7 +577,7 @@ fn book_locked(
     store: &Mutex<Store>,
     booking: &Booking,
     connection: &Connection<'_>,
-) -> Result<Booked, ApiError> {
+) -> Result<StoredTimeEntry, ApiError> {
     connection.ensure_same_tracker(&lock(store))?;
     let (since, until) = span_of(&booking.start, &booking.end)?;
     // The Category only names the Tracking mapping to keep; a booking
@@ -614,10 +699,7 @@ fn book_locked(
                 )
             })?;
     }
-    let color = lock(store).effective_time_customer_color(entry.customer_id)?;
-    Ok(Booked {
-        entry: views::time_entry_view(entry, i64::MIN..i64::MAX, color)?,
-    })
+    Ok(entry)
 }
 
 /// A booking's or edit's instants, parsed and ordered: the one span
@@ -851,19 +933,32 @@ pub fn update_time_entry(
         Level::Info,
         || {
             let connection = require_connection(tracker, store)?;
-            connection.exclusively(|| update_time_entry_locked(tracker, store, edit, &connection))
+            connection.exclusively(|| {
+                let (before, after) =
+                    update_time_entry_locked(tracker, store, edit, &connection)
+                        .inspect_err(undo::unknown(store, ActionKind::EditEntry, &edit.text))?;
+                saved(
+                    tracker,
+                    store,
+                    (Some(before), after),
+                    &edit.covered,
+                    &edit.zone,
+                    &connection,
+                )
+            })
         },
         |booked| vec![Field::Id("entry", booked.entry.id)],
     )
 }
 
-/// [`update_time_entry`], holding the tracker's exclusive lock.
+/// [`update_time_entry`], holding the tracker's exclusive lock: the entry
+/// before and after.
 fn update_time_entry_locked(
     tracker: &TimeTracker,
     store: &Mutex<Store>,
     edit: &EntryEdit,
     connection: &Connection<'_>,
-) -> Result<Booked, ApiError> {
+) -> Result<(StoredTimeEntry, StoredTimeEntry), ApiError> {
     connection.ensure_same_tracker(&lock(store))?;
     let (since, until) = span_of(&edit.start, &edit.end)?;
     // The single-day invariant binds the new span, not only the entry
@@ -982,10 +1077,7 @@ fn update_time_entry_locked(
         ));
     }
     store.record_update(&entry)?;
-    let color = store.effective_time_customer_color(entry.customer_id)?;
-    Ok(Booked {
-        entry: views::time_entry_view(entry, i64::MIN..i64::MAX, color)?,
-    })
+    Ok((current, entry))
 }
 
 fn matches_snapshot(
@@ -1009,12 +1101,13 @@ fn matches_snapshot(
 
 /// Deletes Time entry `entry_id` from the Time tracker and the lane
 /// (#126). Multi-day and locked entries refuse here as they do edits.
+/// Answers with the action Undo would reverse.
 pub fn delete_time_entry(
     tracker: &TimeTracker,
     store: &Mutex<Store>,
     entry_id: i64,
     zone: &str,
-) -> Result<(), ApiError> {
+) -> Result<Option<u32>, ApiError> {
     logging::outcome(
         Category::Tracking,
         Operation::new("delete_entry"),
@@ -1022,26 +1115,38 @@ pub fn delete_time_entry(
         || {
             let connection = require_connection(tracker, store)?;
             connection.exclusively(|| {
-                delete_time_entry_locked(tracker, store, entry_id, zone, &connection)
+                let title =
+                    cached(store, entry_id)?.map_or_else(String::new, |entry| undo::title(&entry));
+                let gone = delete_time_entry_locked(tracker, store, entry_id, zone, &connection)
+                    .inspect_err(undo::unknown(store, ActionKind::DeleteEntry, &title))?;
+                undo::deleted(store, gone, &connection)
             })
         },
-        |()| vec![Field::Id("entry", entry_id)],
+        |_| vec![Field::Id("entry", entry_id)],
     )
 }
 
-/// [`delete_time_entry`], holding the tracker's exclusive lock.
+/// [`delete_time_entry`], holding the tracker's exclusive lock: the entry as
+/// Clockodo had it last.
 fn delete_time_entry_locked(
     tracker: &TimeTracker,
     store: &Mutex<Store>,
     entry_id: i64,
     zone: &str,
     connection: &Connection<'_>,
-) -> Result<(), ApiError> {
+) -> Result<StoredTimeEntry, ApiError> {
     connection.ensure_same_tracker(&lock(store))?;
     let current = cached(store, entry_id)?
         .ok_or_else(|| ApiError::validation("this Time entry is not in the lane"))?;
     let edit_lock = lock(store).edit_lock()?;
     editable(&current, edit_lock.as_deref(), zone)?;
+    // Undo books it again with what Clockodo has, not with what the lane
+    // showed. One that moved away is deleted all the same.
+    let gone = match tracker.live(store, &current)? {
+        Live::There { entry, .. } => entry,
+        Live::Elsewhere | Live::Gone => current,
+    };
+    connection.ensure_same_tracker(&lock(store))?;
     // The DELETE reconciles its own lost answer under its login.
     tracker.delete(store, entry_id)?;
     // Reconnected as someone else while the DELETE was in flight: this
@@ -1054,7 +1159,7 @@ fn delete_time_entry_locked(
         ));
     }
     store.remove_time_entry(entry_id)?;
-    Ok(())
+    Ok(gone)
 }
 
 /// One Absence booking (#128): a span of plain calendar dates for the
@@ -1231,8 +1336,13 @@ pub fn book_absence(
             // Validation comes first: it neither needs a login nor the lock.
             let valid = validated_absences(booking)?;
             let connection = require_connection(tracker, store)?;
-            connection
-                .exclusively(|| book_absence_locked(tracker, store, booking, valid, &connection))
+            connection.exclusively(|| {
+                let kind = ActionKind::BookAbsence;
+                let absence = book_absence_locked(tracker, store, booking, valid, &connection)
+                    .inspect_err(undo::unknown(store, kind, ""))?;
+                undo::irreversible(store, kind, String::new());
+                Ok(absence)
+            })
         },
         |absence| vec![Field::Id("absence", absence.id)],
     )

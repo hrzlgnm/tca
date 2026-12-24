@@ -539,17 +539,35 @@ impl Api {
         user_id: i64,
         before: &StoredTimeEntry,
     ) -> Result<Option<StoredTimeEntry>, TrackerError> {
-        let timestamp = |seconds| {
-            Timestamp::from_second(seconds).map_err(|err| TrackerError::Server(err.to_string()))
-        };
-        let since = timestamp(before.since)?;
-        let until = timestamp(before.until)?;
-        let from = since.saturating_sub(WIDEN).unwrap_or(since);
-        let to = until.saturating_add(WIDEN).unwrap_or(until);
+        let (from, to) = around(before)?;
         Ok(self
             .entries(login, user_id, from, to)?
             .into_iter()
             .find(|entry| entry.id == before.id))
+    }
+
+    /// What became of an entry last seen as `before`.
+    fn live(
+        &self,
+        login: Login<'_>,
+        user_id: i64,
+        before: &StoredTimeEntry,
+    ) -> Result<Live, TrackerError> {
+        let (from, to) = around(before)?;
+        let found = self
+            .raw_entries(login, user_id, from, to)?
+            .into_iter()
+            .find(|entry| entry.id == before.id);
+        match found {
+            Some(raw) => {
+                let billed = raw.billable == Some(BILLED);
+                Ok(raw
+                    .time_entry()?
+                    .map_or(Live::Elsewhere, |entry| Live::There { entry, billed }))
+            }
+            None if self.entry_exists(login, before.id)? => Ok(Live::Elsewhere),
+            None => Ok(Live::Gone),
+        }
     }
 
     /// Whether `GET /v2/entries/{id}` still finds an entry.
@@ -707,6 +725,19 @@ impl Api {
         since: Timestamp,
         until: Timestamp,
     ) -> Result<Vec<StoredTimeEntry>, TrackerError> {
+        let raw = self.raw_entries(login, user_id, since, until)?;
+        raw.into_iter()
+            .filter_map(|entry| entry.time_entry().transpose())
+            .collect()
+    }
+
+    fn raw_entries(
+        &self,
+        login: Login<'_>,
+        user_id: i64,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<RawEntry>, TrackerError> {
         let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
         let mut found = Vec::new();
         for page in 1.. {
@@ -722,11 +753,7 @@ impl Api {
                 ],
                 login,
             )?;
-            for entry in reply.entries {
-                if let Some(entry) = entry.time_entry()? {
-                    found.push(entry);
-                }
-            }
+            found.extend(reply.entries);
             if reply.paging.current_page >= reply.paging.count_pages {
                 break;
             }
@@ -1282,6 +1309,32 @@ impl RawAbsence {
             count_days: self.count_days,
         })
     }
+}
+
+/// `billable` of an entry that is on a bill.
+const BILLED: i64 = 2;
+
+/// A Time entry as Clockodo has it now.
+pub(crate) enum Live {
+    There {
+        entry: StoredTimeEntry,
+        billed: bool,
+    },
+    /// It exists, but far from where it was or as something else.
+    Elsewhere,
+    Gone,
+}
+
+/// The span to look for `entry` in.
+fn around(entry: &StoredTimeEntry) -> Result<(Timestamp, Timestamp), TrackerError> {
+    let timestamp = |seconds| {
+        Timestamp::from_second(seconds).map_err(|err| TrackerError::Server(err.to_string()))
+    };
+    let (since, until) = (timestamp(entry.since)?, timestamp(entry.until)?);
+    Ok((
+        since.saturating_sub(WIDEN).unwrap_or(since),
+        until.saturating_add(WIDEN).unwrap_or(until),
+    ))
 }
 
 /// One `EntryV2`, of any type: only the fields the lane reads.
@@ -1906,6 +1959,19 @@ impl TimeTracker {
         store: &Mutex<Store>,
         entry: &NewEntry<'_>,
     ) -> Result<(Created, i64), TrackerError> {
+        self.create_unless_landed(store, entry, &mut None)
+    }
+
+    /// [`TimeTracker::create`], for a booking that may be tried again after
+    /// an answer was lost. `known` is what Clockodo listed before the first
+    /// POST: an entry like this one that is not among them is that booking,
+    /// and nothing is sent.
+    pub(crate) fn create_unless_landed(
+        &self,
+        store: &Mutex<Store>,
+        entry: &NewEntry<'_>,
+        known: &mut Option<Vec<i64>>,
+    ) -> Result<(Created, i64), TrackerError> {
         let span = |text: &str| {
             text.parse::<Timestamp>()
                 .map_err(|err| TrackerError::Server(format!("{text:?}: {err}")))
@@ -1916,7 +1982,7 @@ impl TimeTracker {
             until.saturating_add(WIDEN).unwrap_or(until),
         );
         self.with_login(store, |login, tracker, _| {
-            self.create_as(login, tracker, entry, (since, until), (from, to))
+            self.create_as(login, tracker, entry, (since, until), (from, to), known)
                 .map(|created| (created, tracker.user_id))
         })
     }
@@ -1929,24 +1995,9 @@ impl TimeTracker {
         entry: &NewEntry<'_>,
         (since, until): (Timestamp, Timestamp),
         (from, to): (Timestamp, Timestamp),
+        known: &mut Option<Vec<i64>>,
     ) -> Result<Created, TrackerError> {
-        {
-            // What is there before the POST, from Clockodo itself: the
-            // cache may not cover this span.
-            let known: Vec<i64> = self
-                .api
-                .entries(login, tracker.user_id, from, to)?
-                .into_iter()
-                .map(|before| before.id)
-                .collect();
-            let lost = match self.api.create(login, entry) {
-                Err(TrackerError::Unreachable(what) | TrackerError::Server(what)) => what,
-                other => return other,
-            };
-            let found = self
-                .api
-                .entries(login, tracker.user_id, from, to)
-                .map_err(|_| TrackerError::Uncertain(lost.clone()))?;
+        let landed = |found: Vec<StoredTimeEntry>, known: &[i64]| {
             found
                 .into_iter()
                 .find(|made| {
@@ -1959,8 +2010,39 @@ impl TimeTracker {
                     id: made.id,
                     billable: made.billable,
                 })
-                .ok_or(TrackerError::Unreachable(lost))
-        }
+        };
+        // What is there before the POST, from Clockodo itself: the
+        // cache may not cover this span.
+        let there = self.api.entries(login, tracker.user_id, from, to)?;
+        let known: &[i64] = match known {
+            Some(known) => {
+                if let Some(made) = landed(there, known) {
+                    return Ok(made);
+                }
+                known
+            }
+            None => known.insert(there.into_iter().map(|before| before.id).collect()),
+        };
+        let lost = match self.api.create(login, entry) {
+            Err(TrackerError::Unreachable(what) | TrackerError::Server(what)) => what,
+            other => return other,
+        };
+        let found = self
+            .api
+            .entries(login, tracker.user_id, from, to)
+            .map_err(|_| TrackerError::Uncertain(lost.clone()))?;
+        landed(found, known).ok_or(TrackerError::Unreachable(lost))
+    }
+
+    /// What became of an entry last seen as `before`.
+    pub(crate) fn live(
+        &self,
+        store: &Mutex<Store>,
+        before: &StoredTimeEntry,
+    ) -> Result<Live, TrackerError> {
+        self.with_login(store, |login, tracker, _| {
+            self.api.live(login, tracker.user_id, before)
+        })
     }
 
     /// Replaces Time entry `id`'s fields once (#126). A PUT whose answer

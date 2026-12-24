@@ -1619,18 +1619,18 @@
   function booked(result: Booked, key: number | null, outcome?: CoveredOutcome) {
     // This answer, and only it, confirms the entry it named (#241 review).
     entryWrites.booked(result.entry, key)
+    outcome?.deleted.forEach(entryWrites.deleted)
     tracking = null
     // The lists and last-used choice may have moved with this booking.
     choiceCache.invalidate()
     // A covered deletion that stopped the run gets the one toast (#616):
     // the booking stands, the entry comes back from Clockodo.
     if (outcome?.failure) {
-      entryWrites.failed({ kind: 'deletion', entryId: outcome.failure.entryId })
-      sayError(outcome.failure.message)
+      sayError(outcome.failure)
       void resync()
       return
     }
-    say(bookedText(result.entry, 'Booked', outcome?.deleted ?? 0))
+    say(bookedText(result.entry, 'Booked', outcome?.deleted.length ?? 0), result.undo)
     // The reload below is newer than any pull begun before this answer, so
     // it reconciles from Clockodo instead of undoing it.
     reloadTracking()
@@ -1702,19 +1702,19 @@
     const current = tracking?.opening === opening
     if (current) tracking = null
     choiceCache.invalidate()
+    outcome?.deleted.forEach(entryWrites.deleted)
     const returnFocus = current && dismissedOutsideOpening !== opening
     if (dismissedOutsideOpening === opening) dismissedOutsideOpening = null
     // A covered deletion that stopped the run gets the one toast (#616),
     // as in `booked` above.
     if (outcome?.failure) {
-      entryWrites.failed({ kind: 'deletion', entryId: outcome.failure.entryId })
-      sayError(outcome.failure.message)
+      sayError(outcome.failure)
       void resync().then(() => {
         if (returnFocus) void focusEntry(result.entry.id)
       })
       return
     }
-    say(bookedText(result.entry, 'Updated', outcome?.deleted ?? 0))
+    say(bookedText(result.entry, 'Updated', outcome?.deleted.length ?? 0), result.undo)
     void reloadTracking().then(() => {
       if (returnFocus) void focusEntry(result.entry.id)
     })
@@ -1765,11 +1765,11 @@
 
   /** The deletion landed: settle it for good (#221). Only the editor that
    * asked closes: one opened meanwhile stays (#588). */
-  function deleted(entryId: number, opening?: number) {
+  function deleted(entryId: number, undo: number | null, opening?: number) {
     entryWrites.deleted(entryId)
     if (tracking?.opening === opening) tracking = null
     choiceCache.invalidate()
-    say('Deleted the Time entry')
+    say('Deleted the Time entry', undo)
     // The reload below is newer than any pull begun before this answer.
     reloadTracking()
   }
@@ -2882,7 +2882,7 @@
         })
         // The copy is already in the lane: it must not overlap itself.
         const note = overlapNote(result.entry.id)
-        say(bookedText(result.entry) + (note ? ` · ${note}` : ''))
+        say(bookedText(result.entry) + (note ? ` · ${note}` : ''), result.undo)
       } else {
         const result = await commands.updateTimeEntry({
           ...prior,
@@ -2893,7 +2893,7 @@
         // below may lag, and a queued drop re-reads from here (#126 review).
         entryWrites.replace(result.entry.id, result.entry)
         const note = overlapNote(entry.id)
-        say(bookedText(result.entry, 'Updated') + (note ? ` · ${note}` : ''))
+        say(bookedText(result.entry, 'Updated') + (note ? ` · ${note}` : ''), result.undo)
       }
     } catch (err) {
       fail(err)
@@ -3013,7 +3013,7 @@
         if (--mine.queued > 0) return
         entrySpanRuns.delete(id)
         entryWrites.replace(id, result.entry)
-        say(bookedText(result.entry, 'Updated'))
+        say(bookedText(result.entry, 'Updated'), result.undo)
         await reloadTracking()
       })
       .catch(async (err) => {
@@ -4919,8 +4919,7 @@
         onbooked={booked}
         onedited={(result, outcome) => edited(result, opening, outcome)}
         ondeleting={entryWrites.deleting}
-        ondeleted={(entryId) => deleted(entryId, opening)}
-        oncovereddeleted={(entryId) => entryWrites.deleted(entryId)}
+        ondeleted={(entryId, undo) => deleted(entryId, undo, opening)}
         onfailed={pendingFailed}
         onclose={closeTracking}
       />
