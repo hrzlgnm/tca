@@ -2519,7 +2519,7 @@ test.each([
   const sent = serve([online], {
     get_occurrence: () => aDetail(online, { meetingUrl: 'https://meet.example.org/standup' }),
     join_meeting: () => {
-      throw { kind: 'internal', message: 'The browser could not be opened' }
+      throw { kind: 'internal', message: 'raw', diagnosticId: '4f2a' }
     },
     copy_meeting: () => null,
   })
@@ -2529,7 +2529,7 @@ test.each([
   await fireEvent.keyDown(window, { key: 'Enter' })
   await fireEvent.click(await screen.findByRole('button', { name: 'Copy' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Join' }))
-  await screen.findByText('The browser could not be opened')
+  await screen.findByText('Could not open the meeting. Something went wrong inside tca (ref 4f2a).')
   const args = { id: online.id, displayZone: 'UTC' }
   expect(sent).toEqual([
     ['copy_meeting', args],

@@ -2059,10 +2059,15 @@
   }
 
   /** Names the Occurrence only: the shell looks its link up (ADR 0012). */
-  const meeting = ({ id }: OccurrenceView, action: 'join' | 'copy') =>
-    (action === 'join' ? commands.joinMeeting(id, zone) : commands.copyMeeting(id, zone)).catch(
-      fail,
-    )
+  async function runMeetingAction({ id }: OccurrenceView, action: 'join' | 'copy') {
+    const joins = action === 'join'
+    try {
+      await (joins ? commands.joinMeeting(id, zone) : commands.copyMeeting(id, zone))
+    } catch (err) {
+      const failed = joins ? 'Could not open the meeting' : 'Could not copy the meeting link'
+      sayError(`${failed}. ${apiError(err).message}`)
+    }
+  }
 
   /** Settles a Conflict; the core's announcement re-reads the week. */
   let settling = $state(false)
@@ -4774,7 +4779,8 @@
           editing?.occurrence && void dismissChanges(editing.occurrence, shown)}
         {settling}
         onresend={(address) => editing?.occurrence && resend(editing.occurrence, address)}
-        onmeeting={(action) => editing?.occurrence && void meeting(editing.occurrence, action)}
+        onmeeting={(action) =>
+          editing?.occurrence && void runMeetingAction(editing.occurrence, action)}
       />
     {/key}
   {/if}
