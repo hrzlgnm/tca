@@ -8,17 +8,24 @@
 // Calendar and its failure shows in that row.
 
 import { commands, type CalendarView } from '../contract'
-import { ALL_DAY_REMINDER_OFFSETS, TIMED_REMINDER_OFFSETS } from '../calendar/reminder-offsets'
+import {
+  ALL_DAY_REMINDER_OFFSETS,
+  TIMED_REMINDER_OFFSETS,
+  allDayReminderParts,
+  parseAllDayReminder,
+} from '../calendar/reminder-offsets'
 import { createPending } from '../shared/pending.svelte'
 
 /** A Read-only Calendar's own Reminders (#375), as the pickers hold them:
- * 'off', a preset as its number string, or 'custom' with its minutes in
- * the field beside it. */
+ * 'off', a preset as its number string, or 'custom' with the fields beside
+ * it: minutes before a timed Event, days before and a clock time for an
+ * All-day Event. */
 export type ReminderDraft = {
   timed: string
   timedCustom: string
   allDay: string
-  allDayCustom: string
+  allDayDays: string
+  allDayTime: string
   silenced: boolean
 }
 
@@ -30,13 +37,25 @@ function seedReminder(minutes: number | null | undefined, presets: number[]): st
   return presets.includes(minutes) ? String(minutes) : 'custom'
 }
 
-/** The custom field a stored offset seeds, empty unless it is no preset. */
-function seedCustom(minutes: number | null | undefined, presets: number[]): string {
-  return minutes != null && !presets.includes(minutes) ? String(minutes) : ''
+/** The custom timed field a stored offset seeds, empty unless it is no preset. */
+function seedTimedCustom(minutes: number | null | undefined): string {
+  return minutes != null && !TIMED_REMINDER_OFFSETS.includes(minutes) ? String(minutes) : ''
 }
 
-/** A picker's offset in minutes; `null` is off. */
-function reminderMinutes(choice: string, custom: string): number | null {
+/** The custom All-day fields a stored offset seeds: its days before and
+ * clock time, or no days at 09:00 when it is off or a preset. */
+function seedAllDayCustom(
+  minutes: number | null | undefined,
+): Pick<ReminderDraft, 'allDayDays' | 'allDayTime'> {
+  if (minutes == null || ALL_DAY_REMINDER_OFFSETS.includes(minutes)) {
+    return { allDayDays: '', allDayTime: '09:00' }
+  }
+  const { daysBefore, time } = allDayReminderParts(minutes)
+  return { allDayDays: String(daysBefore), allDayTime: time }
+}
+
+/** The timed picker's offset in minutes; `null` is off. */
+function timedReminderMinutes(choice: string, custom: string): number | null {
   if (choice === 'off') return null
   if (choice !== 'custom') return Number(choice)
   const text = custom.trim()
@@ -53,6 +72,21 @@ function reminderMinutes(choice: string, custom: string): number | null {
     throw {
       kind: 'validation',
       message: 'A Calendar Reminder must be whole minutes',
+    }
+  }
+  return minutes
+}
+
+/** The All-day picker's offset in minutes; `null` is off. */
+function allDayReminderOffset(draft: ReminderDraft): number | null {
+  if (draft.allDay === 'off') return null
+  if (draft.allDay !== 'custom') return Number(draft.allDay)
+  const minutes = parseAllDayReminder(draft.allDayDays, draft.allDayTime)
+  if (minutes === null) {
+    throw {
+      kind: 'validation',
+      message:
+        'Enter a whole number of days before (0 or more) and a 24-hour time like 18:00, or choose Off',
     }
   }
   return minutes
@@ -96,9 +130,9 @@ export function createCalendars(refresh: () => Promise<void>) {
         if (!(calendar.id in reminderDrafts)) {
           reminderDrafts[calendar.id] = {
             timed: seedReminder(calendar.calendarReminderTimed, TIMED_REMINDER_OFFSETS),
-            timedCustom: seedCustom(calendar.calendarReminderTimed, TIMED_REMINDER_OFFSETS),
+            timedCustom: seedTimedCustom(calendar.calendarReminderTimed),
             allDay: seedReminder(calendar.calendarReminderAllDay, ALL_DAY_REMINDER_OFFSETS),
-            allDayCustom: seedCustom(calendar.calendarReminderAllDay, ALL_DAY_REMINDER_OFFSETS),
+            ...seedAllDayCustom(calendar.calendarReminderAllDay),
             silenced: calendar.sourceRemindersSilenced,
           }
         }
@@ -151,8 +185,8 @@ export function createCalendars(refresh: () => Promise<void>) {
         const draft = reminderDrafts[calendar.id]
         await commands.setCalendarReminder(
           calendar.id,
-          reminderMinutes(draft.timed, draft.timedCustom),
-          reminderMinutes(draft.allDay, draft.allDayCustom),
+          timedReminderMinutes(draft.timed, draft.timedCustom),
+          allDayReminderOffset(draft),
           draft.silenced,
         )
         await refresh()

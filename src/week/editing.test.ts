@@ -1644,6 +1644,40 @@ test('an all-day Event offers Reminders by day and clock time', async () => {
   await waitFor(() => expect(sent[0][1].event).toHaveProperty('reminders', [1800, -540]))
 })
 
+test('a custom All-day Reminder defaults to 09:00, takes 0 days and a 24-hour time, once each', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Trip' } })
+  await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
+  const days = within(popover).getByLabelText('Custom reminder days before') as HTMLInputElement
+  const time = within(popover).getByLabelText('Custom reminder time') as HTMLInputElement
+  const add = within(popover).getByRole('button', { name: 'Add custom' })
+  expect(time.value).toBe('09:00')
+
+  await fireEvent.input(days, { target: { value: '3' } })
+  await fireEvent.keyDown(days, { key: 'Enter' })
+  expect(within(popover).getByRole('button', { name: '3 days before, 09:00' })).toBeTruthy()
+  expect(days.value).toBe('')
+
+  await fireEvent.input(time, { target: { value: '12:00' } })
+  // A blank day count adds nothing, not a Reminder on the day.
+  await fireEvent.click(add)
+  expect(within(popover).queryByRole('button', { name: 'On the day, 12:00' })).toBeNull()
+  for (let again = 0; again < 2; again++) {
+    await fireEvent.input(days, { target: { value: '0' } })
+    await fireEvent.click(add)
+    expect(days.value).toBe('')
+  }
+  expect(within(popover).getAllByRole('button', { name: 'On the day, 12:00' })).toHaveLength(1)
+
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() => expect(sent[0][1].event).toHaveProperty('reminders', [3780, -720]))
+})
+
 test("an existing all-day Event labels other apps' Reminders by when they fire", async () => {
   const occurrence = timed('Trip', '2026-12-15T00:00:00Z', '2026-12-17T00:00:00Z', {
     allDay: true,

@@ -810,3 +810,141 @@ test('Calendar Reminder choices and Off are sent', async () => {
   await fireEvent.click(screen.getByRole('button', { name: 'Save Reminders for Work' }))
   expect((await screen.findByRole('alert')).textContent).toContain('Enter the custom minutes')
 })
+
+/** A Read-only Calendar and a Subscription, both storing `allDay`. */
+const remindingRows = (allDay: number | null) => [
+  calendarRow({ readOnly: true, calendarReminderAllDay: allDay }),
+  calendarRow({
+    id: 2,
+    name: 'Holidays',
+    accountId: null,
+    readOnly: true,
+    calendarReminderAllDay: allDay,
+    subscription: {
+      url: 'https://example.org/holidays.ics',
+      kind: 'feed',
+      lastRefresh: null,
+      lastError: null,
+    },
+  }),
+]
+const customDays = (name: string) =>
+  screen.getByLabelText(
+    `Custom reminder days before for All-day Events in ${name}`,
+  ) as HTMLInputElement
+const customTime = (name: string) =>
+  screen.getByLabelText(`Custom reminder time for All-day Events in ${name}`) as HTMLInputElement
+const pickAllDay = async (name: string, option: string) => {
+  await fireEvent.click(await screen.findByLabelText(`Reminder for All-day Events in ${name}`))
+  await fireEvent.click(screen.getByRole('option', { name: option }))
+}
+const saveReminders = (name: string) =>
+  fireEvent.click(screen.getByRole('button', { name: `Save Reminders for ${name}` }))
+const sentReminders = (calls: [string, unknown][]) =>
+  calls.filter(([command]) => command === 'set_calendar_reminder').map(([, args]) => args)
+
+test.each([
+  ['Work', 1, 'Holidays'],
+  ['Holidays', 2, 'Work'],
+])(
+  'a custom All-day Reminder on %s is days before and a 24-hour time',
+  async (name, calendarId, other) => {
+    const calls = serve({
+      list_accounts: () => [oneAccount],
+      list_calendars: () => remindingRows(null),
+      set_calendar_reminder: () => null,
+    })
+    render(Accounts)
+    await pickAllDay(name, 'Custom…')
+
+    expect(customTime(name).value).toBe('09:00')
+    // A native time input would read AM/PM under a 12-hour locale.
+    expect(customTime(name).type).toBe('text')
+    expect(screen.queryByLabelText(/minutes from midnight/)).toBeNull()
+    expect(
+      screen.queryByLabelText(`Custom reminder days before for All-day Events in ${other}`),
+    ).toBeNull()
+
+    const sent: unknown[] = []
+    for (const [days, time, allDay] of [
+      ['0', '12:00', -720],
+      ['1', '18:00', 360],
+      ['0', '00:00', 0],
+    ] as const) {
+      await fireEvent.input(customDays(name), { target: { value: days } })
+      await fireEvent.input(customTime(name), { target: { value: time } })
+      await saveReminders(name)
+      sent.push({ calendarId, timed: null, allDay, silenced: false })
+      await vi.waitFor(() => expect(sentReminders(calls)).toEqual(sent))
+    }
+
+    await pickAllDay(name, 'Off')
+    expect(screen.queryByLabelText(`Custom reminder time for All-day Events in ${name}`)).toBeNull()
+    await saveReminders(name)
+    sent.push({ calendarId, timed: null, allDay: null, silenced: false })
+    await vi.waitFor(() => expect(sentReminders(calls)).toEqual(sent))
+  },
+)
+
+test('a stored custom All-day Reminder fills the fields and saves unchanged', async () => {
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => remindingRows(360),
+    set_calendar_reminder: () => null,
+  })
+  render(Accounts)
+  await screen.findByLabelText('Reminder for All-day Events in Holidays')
+  expect(customDays('Holidays').value).toBe('1')
+  expect(customTime('Holidays').value).toBe('18:00')
+  await saveReminders('Holidays')
+  await vi.waitFor(() =>
+    expect(sentReminders(calls)).toEqual([
+      { calendarId: 2, timed: null, allDay: 360, silenced: false },
+    ]),
+  )
+})
+
+test('a stored All-day preset stays that preset', async () => {
+  serve({ list_accounts: () => [oneAccount], list_calendars: () => remindingRows(-540) })
+  render(Accounts)
+  const picker = await screen.findByLabelText('Reminder for All-day Events in Work')
+  expect(picker.textContent).toContain('On the day, 09:00')
+  expect(screen.queryByLabelText(/Custom reminder days before/)).toBeNull()
+})
+
+test.each([
+  ['', '09:00'],
+  ['-1', '09:00'],
+  ['1.5', '09:00'],
+  ['1', ''],
+  ['1', '24:00'],
+  ['1', '6 PM'],
+])('a custom All-day Reminder of "%s" days at "%s" is refused', async (days, time) => {
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => remindingRows(null),
+    set_calendar_reminder: () => null,
+  })
+  render(Accounts)
+  await pickAllDay('Work', 'Custom…')
+  await fireEvent.input(customDays('Work'), { target: { value: days } })
+  await fireEvent.input(customTime('Work'), { target: { value: time } })
+  await saveReminders('Work')
+  expect((await screen.findByRole('alert')).textContent).toContain('whole number of days before')
+  expect(sentReminders(calls)).toEqual([])
+})
+
+test('a stored offset past the first day is shown as it is and refused until changed', async () => {
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => remindingRows(-1500),
+    set_calendar_reminder: () => null,
+  })
+  render(Accounts)
+  await screen.findByLabelText('Reminder for All-day Events in Work')
+  expect(customDays('Work').value).toBe('-1')
+  expect(customTime('Work').value).toBe('01:00')
+  await saveReminders('Work')
+  expect((await screen.findByRole('alert')).textContent).toContain('whole number of days before')
+  expect(sentReminders(calls)).toEqual([])
+})

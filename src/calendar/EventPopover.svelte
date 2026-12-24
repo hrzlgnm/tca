@@ -55,6 +55,7 @@
 
 <script lang="ts">
   import { untrack } from 'svelte'
+  import AllDayReminderFields from './AllDayReminderFields.svelte'
   import ListPicker from '../shared/ListPicker.svelte'
   import {
     addDays,
@@ -72,6 +73,7 @@
   import {
     ALL_DAY_REMINDER_OFFSETS,
     TIMED_REMINDER_OFFSETS,
+    parseAllDayReminder,
     reminderOffsetLabel,
   } from './reminder-offsets'
   import TimeField from '../shared/TimeField.svelte'
@@ -382,6 +384,7 @@
   // the Calendar's Default Reminder only seeds an untouched new Event.
   let remindersTouched = $state(false)
   let customReminder = $state('')
+  let customReminderDays = $state('')
   let customReminderTime = $state('09:00')
 
   // The Repeat row: a simple rule, a custom rule shown as a summary only,
@@ -991,21 +994,32 @@
       ?.scrollIntoView?.({ block: 'nearest' })
   })
 
+  /** What the custom minutes field holds, or `null` unless it is a whole
+   * number of minutes, 0 or more. */
+  function timedCustomReminder(): number | null {
+    if (customReminder === '') return null
+    const minutes = Number(customReminder)
+    return Number.isInteger(minutes) && minutes >= 0 ? minutes : null
+  }
+
   function addCustomReminder() {
-    if (customReminder === '') return
-    const count = Number(customReminder)
-    if (!Number.isInteger(count) || count < 0) return
-    let minutes = count
-    if (allDay) {
-      const [hours, mins] = customReminderTime.split(':').map(Number)
-      if (!Number.isInteger(hours) || !Number.isInteger(mins)) return
-      minutes = count * 1440 - (hours * 60 + mins)
-    }
+    const minutes = allDay
+      ? parseAllDayReminder(customReminderDays, customReminderTime)
+      : timedCustomReminder()
+    if (minutes === null) return
     // Only a Reminder that was actually added is the user's choice:
     // re-adding the seeded default changes nothing.
     if (!reminderOffsets.includes(minutes)) remindersTouched = true
     reminderOffsets = [...new Set([...reminderOffsets, minutes])].sort((a, b) => b - a)
-    customReminder = ''
+    if (allDay) customReminderDays = ''
+    else customReminder = ''
+  }
+
+  function onCustomReminderKey(event: KeyboardEvent) {
+    if (event.key !== 'Enter') return
+    event.preventDefault()
+    event.stopPropagation()
+    addCustomReminder()
   }
 
   function fields(): Saved | null {
@@ -2020,22 +2034,23 @@
             {reminderLabel(minutes)}
           </button>
         {/each}
-        <input
-          class="custom-reminder"
-          type="number"
-          min="0"
-          aria-label={allDay ? 'Custom reminder days before' : 'Custom reminder minutes'}
-          bind:value={customReminder}
-          onkeydown={(event) => {
-            if (event.key === 'Enter') {
-              event.preventDefault()
-              event.stopPropagation()
-              addCustomReminder()
-            }
-          }}
-        />
         {#if allDay}
-          <input type="time" aria-label="Custom reminder time" bind:value={customReminderTime} />
+          <AllDayReminderFields
+            daysLabel="Custom reminder days before"
+            timeLabel="Custom reminder time"
+            bind:days={customReminderDays}
+            bind:time={customReminderTime}
+            onDaysKeydown={onCustomReminderKey}
+          />
+        {:else}
+          <input
+            class="custom-reminder"
+            type="number"
+            min="0"
+            aria-label="Custom reminder minutes"
+            bind:value={customReminder}
+            onkeydown={onCustomReminderKey}
+          />
         {/if}
         <button type="button" class="pill" onclick={addCustomReminder}>Add custom</button>
       </div>

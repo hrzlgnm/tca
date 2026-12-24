@@ -5,6 +5,7 @@
   import { tick, type Snippet } from 'svelte'
   import { mdiEye } from '@mdi/js'
   import Icon from '../Icon.svelte'
+  import AllDayReminderFields from '../calendar/AllDayReminderFields.svelte'
   import ListPicker from '../shared/ListPicker.svelte'
   import type { Choice } from '../shared/choice'
   import {
@@ -132,8 +133,10 @@
     </div>
     {#if calendar.readOnly && calendars.reminderDrafts[calendar.id]}
       {const reminder = $derived(calendars.reminderDrafts[calendar.id])}
+      <!-- `novalidate`: a refused save explains itself in the row's alert. -->
       <form
         class="row reminder-calendar"
+        novalidate
         onsubmit={(e) => (e.preventDefault(), calendars.saveCalendarReminder(calendar))}
       >
         <div class="reminder-kind">
@@ -160,11 +163,11 @@
             bind:value={reminder.allDay}
           />
           {#if reminder.allDay === 'custom'}
-            <input
-              type="number"
-              aria-label={`Custom minutes from midnight for All-day Events in ${calendar.name}`}
-              value={reminder.allDayCustom}
-              oninput={(event) => (reminder.allDayCustom = event.currentTarget.value)}
+            <AllDayReminderFields
+              daysLabel={`Custom reminder days before for All-day Events in ${calendar.name}`}
+              timeLabel={`Custom reminder time for All-day Events in ${calendar.name}`}
+              bind:days={reminder.allDayDays}
+              bind:time={reminder.allDayTime}
             />
           {/if}
         </div>

@@ -28,6 +28,11 @@
   gap: 4px;
   flex: 1 1 19rem;
   min-width: 0;
+  flex-wrap: wrap;
+}
+/* The custom All-day fields take the line below their picker. */
+:where(.accounts) .reminder-kind .all-day-reminder {
+  flex-basis: 100%;
 }
 :where(.accounts) .reminder-kind .picker,
 :where(.accounts) .reminder-kind input {
