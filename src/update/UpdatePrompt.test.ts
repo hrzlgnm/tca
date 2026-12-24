@@ -17,6 +17,7 @@ vi.mock('@tauri-apps/plugin-process', () => ({ relaunch: vi.fn() }))
 const account = {
   id: 1,
   emailAddress: 'me@example.org',
+  aliasAddresses: [],
   username: 'me',
   url: 'https://dav.example.org/',
   calendars: 1,

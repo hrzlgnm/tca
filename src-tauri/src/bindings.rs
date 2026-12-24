@@ -71,6 +71,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::accounts::add_account,
             crate::accounts::list_accounts,
             crate::accounts::log_in_again,
+            crate::accounts::set_account_alias_addresses,
             crate::accounts::remove_account,
             crate::subscriptions::preview_subscription,
             crate::subscriptions::add_subscription,

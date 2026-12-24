@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State, async_runtime::spawn_blocking};
 use tca_core::{
-    account::{AccountSetup, SetupForm, Via},
+    account::{AccountSetup, SetupForm, Via, set_alias_addresses},
     contract::{ApiError, ErrorKind},
     mutex::lock,
     store::{AccountId, Store},
@@ -71,6 +71,8 @@ pub struct Added {
 pub struct Account {
     id: i64,
     email_address: String,
+    /// The addresses the user added by hand, in order.
+    alias_addresses: Vec<String>,
     url: String,
     username: String,
     calendars: u32,
@@ -147,6 +149,7 @@ pub async fn list_accounts(accounts: Shared<'_>) -> Result<Vec<Account>, ApiErro
             .map(|stored| Account {
                 id: stored.id.raw(),
                 email_address: stored.account.email_address,
+                alias_addresses: stored.alias_addresses,
                 url: stored.account.base_url,
                 username: stored.account.username,
                 calendars: stored.calendars,
@@ -180,6 +183,27 @@ pub async fn log_in_again(
             authorized: true,
         },
     );
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_account_alias_addresses(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    id: i64,
+    aliases: Vec<String>,
+) -> Result<(), ApiError> {
+    blocking(&accounts, move |a| {
+        Ok(set_alias_addresses(
+            &lock(a.store()?),
+            AccountId::from_raw(id),
+            &aliases,
+        )?)
+    })
+    .await?;
+    // Who the user is decides which Events are Invitations or theirs to
+    // change: every view reads its Occurrences again.
+    crate::calendar::announce(&app, Vec::new());
     Ok(())
 }
 

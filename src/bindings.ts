@@ -13,6 +13,7 @@ export const commands = {
 	addAccount: (form: Form, url: string, password: string, options?: InvokeOptions) => __TAURI_INVOKE<Added>("add_account", { form, url, password }, options),
 	listAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<Account[]>("list_accounts", undefined, options),
 	logInAgain: (id: number, password: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("log_in_again", { id, password }, options),
+	setAccountAliasAddresses: (id: number, aliases: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_account_alias_addresses", { id, aliases }, options),
 	removeAccount: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_account", { id }, options),
 	previewSubscription: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionPreview>("preview_subscription", { url }, options),
 	/**
@@ -332,6 +333,8 @@ export type AbsenceView = {
 export type Account = {
 	id: number,
 	emailAddress: string,
+	/**  The addresses the user added by hand, in order. */
+	aliasAddresses: string[],
 	url: string,
 	username: string,
 	calendars: number,

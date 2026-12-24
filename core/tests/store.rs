@@ -263,7 +263,7 @@ fn files_in(dir: &std::path::Path) -> Vec<String> {
 }
 
 #[test]
-fn a_fresh_store_is_created_at_version_2_without_a_backup() {
+fn a_fresh_store_is_created_at_version_3_without_a_backup() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tca.db");
     drop(Store::open(&path).unwrap());
@@ -273,7 +273,7 @@ fn a_fresh_store_is_created_at_version_2_without_a_backup() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     // Each table's columns, with their defaults.
     let expected = [
         (
@@ -284,7 +284,8 @@ fn a_fresh_store_is_created_at_version_2_without_a_backup() {
         (
             "accounts",
             "id base_url username email_address needs_login=0 user_addresses='[]' \
-             scheduling_available=0 schedule_status_written scheduling_probed=0 outbox_url",
+             scheduling_available=0 schedule_status_written scheduling_probed=0 outbox_url \
+             alias_addresses='[]'",
         ),
         (
             "calendar_sync",
@@ -393,6 +394,38 @@ fn a_fresh_store_is_created_at_version_2_without_a_backup() {
 }
 
 #[test]
+fn an_account_from_version_2_is_kept_and_has_no_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tca.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(include_str!("../src/store/baseline.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("../src/store/learned_contacts.sql"))
+        .unwrap();
+    conn.execute_batch(
+        "INSERT INTO accounts (base_url, username, email_address, user_addresses)
+         VALUES ('https://dav.example.org/', 'me', 'me@example.org',
+                 '[\"mailto:me@example.org\"]');
+         PRAGMA user_version = 2;",
+    )
+    .unwrap();
+    drop(conn);
+
+    let accounts = Store::open(&path).unwrap().accounts().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(
+        accounts[0].account,
+        NewAccount {
+            base_url: "https://dav.example.org/".into(),
+            username: "me".into(),
+            email_address: "me@example.org".into(),
+        }
+    );
+    assert_eq!(accounts[0].user_addresses, ["mailto:me@example.org"]);
+    assert_eq!(accounts[0].alias_addresses, Vec::<String>::new());
+}
+
+#[test]
 fn a_store_from_a_development_build_is_refused_and_left_alone() {
     // Development builds counted up to 44 before the first release restarted
     // the numbering; 12 is one from along the way.
@@ -412,7 +445,7 @@ fn a_store_from_a_development_build_is_refused_and_left_alone() {
             .err()
             .expect("a development store must be refused");
         assert!(
-            matches!(err, OpenError::NewerSchema { found, supported: 2 } if found == version),
+            matches!(err, OpenError::NewerSchema { found, supported: 3 } if found == version),
             "{err}"
         );
         assert_eq!(fs::read(&path).unwrap(), before);
