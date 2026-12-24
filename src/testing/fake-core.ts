@@ -212,6 +212,7 @@ const defaults = (): FakeOverrides => ({
   summary_reminders: [],
   get_sync_status: { pending: 0, conflicts: 0, accounts: [] },
   list_pending_changes: [],
+  get_undo_state: { undo: null },
   get_last_used_choice: null,
   get_tracking_suggestion: null,
   get_customer_booking_preferences: [],

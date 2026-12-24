@@ -17,6 +17,16 @@ export const keyPress = (pressed: string): Shortcut => ({
   match: (event) => event.key === pressed,
 })
 
+/** Undo: Shift is Redo's, so it must be up. */
+export const undoChord: Shortcut = {
+  label: 'Ctrl Z',
+  match: (event) =>
+    event.key.toLowerCase() === 'z' &&
+    !event.altKey &&
+    !event.shiftKey &&
+    (event.ctrlKey || event.metaKey),
+}
+
 /** The platform's settings chord (Ctrl+, / Cmd+,): the App opens Settings on
  *  it, and the palette's Settings row prints it. */
 export const settingsChord: Shortcut = {

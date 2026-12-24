@@ -68,6 +68,12 @@ export const commands = {
 	 */
 	dismissInvitationChanges: (id: OccurrenceId, shown: InvitationChange[], displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_invitation_changes", { id, shown, displayZone }, options),
 	deleteEvent: (id: OccurrenceId, scope: Scope, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("delete_event", { id, scope, displayZone }, options),
+	getUndoState: (options?: InvokeOptions) => __TAURI_INVOKE<UndoState>("get_undo_state", undefined, options),
+	/**
+	 * Reverses the newest action, if `action_id` still names it: a toast left
+	 * over from an older one reverses nothing.
+	 */
+	undo: (actionId: number, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<UndoResult>("undo", { actionId, displayZone }, options),
 	listPendingChanges: (options?: InvokeOptions) => __TAURI_INVOKE<PendingChangeView[]>("list_pending_changes", undefined, options),
 	discardPendingChange: (changeId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_pending_change", { changeId }, options),
 	retryPendingChange: (changeId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("retry_pending_change", { changeId }, options),
@@ -236,6 +242,7 @@ export const events = {
 	syncOutcome: makeEvent<SyncOutcomeEvent, SyncOutcomeEvent>("syncOutcome"),
 	syncStatusChanged: makeEvent<SyncStatusChangedEvent, SyncStatusChangedEvent>("syncStatusChanged"),
 	timeEntriesChanged: makeEvent<TimeEntriesChangedEvent, TimeEntriesChangedEvent>("timeEntriesChanged"),
+	undoStateChanged: makeEvent<UndoStateChangedEvent, UndoStateChangedEvent>("undoStateChanged"),
 };
 
 /** Built-in Tauri events */
@@ -358,6 +365,9 @@ export type AccountSyncReport = {
 	account: number,
 	calendars: CalendarChangeView[],
 };
+
+/**  What the user did, as the UI words it. */
+export type ActionKind = "create" | "edit" | "delete" | "move" | "import" | "reply" | "deleteInvitation";
 
 export type Added = {
 	id: number,
@@ -820,6 +830,11 @@ export type MutationResult = {
 	 *  of that Event.
 	 */
 	removed: OccurrenceId[],
+	/**
+	 *  The action Undo would reverse, if this made one that can be: what
+	 *  the toast's Undo button names.
+	 */
+	undo?: number | null,
 };
 
 /**  [`create_event`]'s question: a timed Event in one Calendar. */
@@ -859,6 +874,11 @@ export type NonbusinessDayView = {
 	/**  Clockodo doesn't say which half is off. */
 	halfDay: boolean,
 };
+
+/**  Why an action could not be reversed just now. */
+export type Obstacle = { why: "calendarDisabled"; name: string } | 
+/**  Something is half sent; the next sync settles it. */
+{ why: "unsettled" };
 
 /**  [`get_occurrence`]'s answer: everything the popover shows. */
 export type OccurrenceDetail = {
@@ -1154,6 +1174,19 @@ export type RecurrenceView = {
 	effectiveWeekdays?: EffectiveWeekdays | null,
 };
 
+/**  Why an action was dropped instead of reversed. */
+export type Refusal = 
+/**  What it wrote was changed since. */
+"changed" | 
+/**  What it acted on no longer exists. */
+"gone" | 
+/**  What it deleted is there again. */
+"alreadyBack" | "calendarGone" | "calendarReadOnly" | 
+/**  Its Calendar became read-only before it was sent. */
+"neverReached" | 
+/**  This kind of action can't be taken back. */
+"unsupported";
+
 /**  One desktop Reminder due in a wall-clock planning window. */
 export type ReminderView = {
 	calendarId: number,
@@ -1403,6 +1436,39 @@ export type TimeTrackingRangeView = {
 	 */
 	targets: TargetHoursView[],
 };
+
+/**  An action as the UI may see it: no earlier value crosses the contract. */
+export type UndoAction = {
+	id: number,
+	kind: ActionKind,
+	/**  The title of what it acted on; empty when it has none. */
+	title: string,
+	/**  Whether it can be reversed at all. Undo explains one that can't. */
+	reversible: boolean,
+};
+
+/**  What became of one Undo. */
+export type UndoOutcome = { outcome: "done"; action: UndoAction } | 
+/**  Dropped: the next Undo reaches the action before it. */
+{ outcome: "refused"; action: UndoAction; reason: Refusal } | 
+/**  Kept: the same Undo can be tried again. */
+{ outcome: "failed"; action: UndoAction; obstacle: Obstacle } | 
+/**  The action asked for is no longer the newest; nothing was done. */
+{ outcome: "stale" };
+
+/**  What an Undo did, with the Occurrences it changed. */
+export type UndoResult = {
+	outcome: UndoOutcome,
+	changed?: MutationResult | null,
+};
+
+/**  The action Undo would reverse and the one Redo would apply again. */
+export type UndoState = {
+	undo?: UndoAction | null,
+};
+
+/**  The action Undo would reverse may be another one now. */
+export type UndoStateChangedEvent = null;
 
 /**
  *  A timed value: the wall clock it was written on, that clock's zone

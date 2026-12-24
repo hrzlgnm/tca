@@ -149,6 +149,7 @@ pub fn apply(
             }
         }
     }
+    crate::undo::imported(store, &report.imported);
     Ok(report)
 }
 

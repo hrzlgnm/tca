@@ -706,6 +706,48 @@ fn sync_report(body: &str) -> Result<SyncDelta, DavError> {
 /// A Calendar's members: each href with its ETag, if the server gave one.
 pub(crate) type EtagListing = Vec<(String, Option<String>)>;
 
+/// The paths of the Calendar's Events with `uid`.
+pub(crate) fn paths_with_uid(
+    client: &Client,
+    url: &Url,
+    login: &Login<'_>,
+    uid: &str,
+) -> Result<Vec<String>, DavError> {
+    let uid = uid
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let report = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+         <c:calendar-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">\
+         <d:prop><d:getetag/></d:prop>\
+         <c:filter><c:comp-filter name=\"VCALENDAR\"><c:comp-filter name=\"VEVENT\">\
+         <c:prop-filter name=\"UID\"><c:text-match collation=\"i;octet\">{uid}</c:text-match>\
+         </c:prop-filter></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>"
+    );
+    let sent = exchange(
+        client,
+        Method::from_bytes(b"REPORT").expect("a valid method"),
+        url,
+        Some(1),
+        Some(XML),
+        Some(report.into_bytes()),
+        &[],
+        Some(login),
+    )?;
+    match sent.response.status() {
+        StatusCode::MULTI_STATUS => Ok(etag_listing(&sent.answering, &sent.response.text()?)?
+            .into_iter()
+            .map(|(href, _)| href)
+            .collect()),
+        StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
+        StatusCode::NOT_FOUND => Err(DavError::NotFound),
+        status => Err(DavError::Unexpected(format!(
+            "the server answered {status}"
+        ))),
+    }
+}
+
 /// Every resource's href and ETag in the Calendar, Depth 1, with the
 /// collection URL that answered. The Calendar itself answers too; it is
 /// skipped by path, so only its children return.

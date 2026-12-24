@@ -2128,3 +2128,132 @@ test('the grid draws the quarter-hour ruler the gestures snap to', async () => {
   expect(lines[1].alpha).toBeGreaterThan(lines[2].alpha)
   expect(lines[3].alpha).toBe(lines[2].alpha)
 })
+
+const undoDelete = { id: 7, kind: 'delete', title: 'Standup', reversible: true }
+
+/** A week with Standup in it, whose Undo answers what `undo` says. */
+function serveUndo(undo: (args: Record<string, unknown>) => unknown, state: unknown = undoDelete) {
+  serve(() => [standup()], {
+    get_undo_state: () => ({ undo: state }),
+    delete_event: () => ({ upserted: [], removed: [standup().id], undo: 7 }),
+    undo,
+  })
+}
+const undone = () => ({
+  outcome: { outcome: 'done', action: undoDelete },
+  changed: { upserted: [standup()], removed: [standup().id] },
+})
+const ctrlZ = (target: Element | Window = window) =>
+  fireEvent.keyDown(target, { key: 'z', ctrlKey: true })
+
+async function deleteStandup() {
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  return screen.findByRole('button', { name: 'Undo' })
+}
+
+test("the toast's Undo names its action, and the focus moves to the week", async () => {
+  serveUndo(undone)
+  render(WeekView, { zone: 'UTC' })
+  const button = await deleteStandup()
+  button.focus()
+  await fireEvent.click(button)
+
+  await screen.findByText('Undid delete “Standup”')
+  expect(core!.calls('undo')).toEqual([['undo', { actionId: 7, displayZone: 'UTC' }]])
+  expect(screen.getByRole('article', { name: /Standup/ })).toBeTruthy()
+  await vi.waitFor(() => expect(document.activeElement?.classList.contains('grid')).toBe(true))
+})
+
+test('Ctrl+Z undoes the newest action, but not from a text field or a dialog', async () => {
+  serveUndo(undone)
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const palette = await screen.findByRole('combobox')
+  await ctrlZ(palette)
+  expect(within(screen.getByRole('listbox')).getByText('Undo delete “Standup”')).toBeTruthy()
+  await fireEvent.keyDown(palette, { key: 'Escape' })
+  expect(core!.calls('undo')).toEqual([])
+
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  await ctrlZ(popover)
+  expect(core!.calls('undo')).toEqual([])
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), {
+    key: 'Escape',
+  })
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  await ctrlZ()
+  await screen.findByText('Undid delete “Standup”')
+  expect(core!.calls('undo')).toHaveLength(1)
+})
+
+test('the palette undoes the action it names, and names none when there is none', async () => {
+  let state: unknown = undoDelete
+  serve(() => [standup()], { get_undo_state: () => ({ undo: state }), undo: undone })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.click(await screen.findByText('Undo delete “Standup”'))
+  await screen.findByText('Undid delete “Standup”')
+
+  state = null
+  await core!.emit('undoStateChanged', null)
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await screen.findByRole('combobox')
+  await vi.waitFor(() => expect(screen.queryByText(/^Undo /)).toBeNull())
+})
+
+test.each([
+  [
+    { outcome: 'refused', action: { ...undoDelete, kind: 'edit' }, reason: 'changed' },
+    "Can't undo edit “Standup”: it was changed elsewhere since.",
+  ],
+  [
+    { outcome: 'refused', action: { ...undoDelete, kind: 'reply' }, reason: 'unsupported' },
+    "Can't undo Reply to “Standup”: the organizer may already have it. Reply again to change your answer.",
+  ],
+  [
+    {
+      outcome: 'failed',
+      action: undoDelete,
+      obstacle: { why: 'calendarDisabled', name: 'Work' },
+    },
+    "Couldn't undo: the Calendar “Work” is disabled. Enable it and try again.",
+  ],
+  [{ outcome: 'stale' }, 'Nothing was undone: there is a newer action. Undo that one first.'],
+])('an Undo that did nothing says why, assertively: %o', async (outcome, message) => {
+  serveUndo(() => ({ outcome }))
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await ctrlZ()
+  expect((await screen.findByRole('alert')).textContent).toContain(message)
+})
+
+test('the toast waits while its Undo button is focused or the pointer is on it', async () => {
+  serveUndo(undone)
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  vi.useRealTimers()
+  vi.useFakeTimers({
+    toFake: ['Date', 'setTimeout', 'clearTimeout'],
+    now: new Date('2026-12-16T10:30:00Z'),
+    shouldAdvanceTime: true,
+  })
+  const button = await deleteStandup()
+  const toast = screen.getByTestId('toast')
+  await fireEvent.pointerEnter(toast)
+  await vi.advanceTimersByTimeAsync(20_000)
+  button.focus()
+  await fireEvent.pointerLeave(toast)
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(screen.getByTestId('toast')).toBe(toast)
+  button.blur()
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(screen.queryByTestId('toast')).toBeNull()
+})

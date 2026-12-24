@@ -11,11 +11,11 @@
 use std::fmt;
 
 use crate::{
-    ical::{EventResource, ParseError, SplitError},
+    ical::{EventResource, ParseError, Patch, SplitError},
     intent::Intent,
     logging::Sanitized,
     logging::{Category, Field, Level, Operation, Record},
-    store::{CalendarId, ChangeId, ChangeState, Store, StoreError, Target},
+    store::{CalendarId, ChangeId, ChangeState, PendingChange, Store, StoreError, Target},
 };
 
 /// Emits one Pending-lifecycle record for a queueing attempt, then hands
@@ -44,6 +44,8 @@ fn queued<T>(
 
 /// A Conflict's machine-readable reason, stored beside the row and mapped
 /// to the actions the UI offers: what the user can still decide.
+/// What an Undo would restore or remove was changed on the server since.
+pub const UNDO_CLASH: &str = "undo-clash";
 pub const EVENT_GONE: &str = "event-gone";
 pub const OCCURRENCE_GONE: &str = "occurrence-gone";
 pub const ATTENDEE_GONE: &str = "attendee-gone";
@@ -432,6 +434,7 @@ pub fn queue_delete(
         base_etag,
         await_create: row_is_local,
         theirs,
+        expected: None,
     };
     let (kind, payload) = intent.to_stored();
     let result = store
@@ -439,6 +442,115 @@ pub fn queue_delete(
         .map(Some)
         .map_err(PendingError::from);
     queued(Operation::new("delete"), result, |id| id.map(ChangeId::raw))
+}
+
+/// Queues an Undo's restored values behind everything on the Event, and
+/// behind `reverses`, the change they take back.
+pub fn queue_restore(
+    store: &Store,
+    target: &Target,
+    uid: &str,
+    patch: Patch,
+    reverses: Option<ChangeId>,
+) -> Result<ChangeId, PendingError> {
+    let intent = Intent::Restore {
+        uid: uid.into(),
+        patch,
+    };
+    let (kind, payload) = intent.to_stored();
+    let result = store
+        .queue_change(target, kind, &payload)
+        .and_then(|id| store.set_reverses(id, reverses).map(|()| id))
+        .map_err(PendingError::from);
+    queued(Operation::new("restore"), result, |id| Some(id.raw()))
+}
+
+/// Queues the Undo of a create: a delete of the Event that still reads as
+/// `written`.
+pub fn queue_guarded_delete(
+    store: &mut Store,
+    target: &Target,
+    written: &str,
+    reverses: Option<ChangeId>,
+) -> Result<ChangeId, PendingError> {
+    let intent = Intent::Delete {
+        force: false,
+        base_etag: None,
+        await_create: false,
+        theirs: false,
+        expected: Some(written.into()),
+    };
+    let (kind, payload) = intent.to_stored();
+    let result = store
+        .queue_delete_local(target, kind, &payload)
+        .and_then(|id| store.set_reverses(id, reverses).map(|()| id))
+        .map_err(PendingError::from);
+    queued(Operation::new("delete"), result, |id| Some(id.raw()))
+}
+
+/// Queues the Undo of a delete: the Event under its old UID at `href`, an
+/// address nothing had before.
+pub fn queue_restore_event(
+    store: &mut Store,
+    calendar: CalendarId,
+    href: &str,
+    raw: &[u8],
+    reverses: Option<ChangeId>,
+) -> Result<ChangeId, PendingError> {
+    let id = queue_create(store, calendar, href, raw)?;
+    store.set_reverses(id, reverses)?;
+    Ok(id)
+}
+
+/// Whether nothing of `change` can have reached the server and nothing
+/// builds on it, so that dropping it takes it back whole. Stricter than
+/// what [`discard_change`] allows: in any doubt it was sent.
+pub(crate) fn never_sent(store: &Store, change: &PendingChange, all: &[PendingChange]) -> bool {
+    change.state == ChangeState::Pending
+        && !change.may_have_landed()
+        && change.attempts == 0
+        && !store.is_in_flight(change.id)
+        && !all.iter().any(|other| {
+            other.reverses == Some(change.id)
+                || (other.id > change.id
+                    && other.target.calendar == change.target.calendar
+                    && other.target.href == change.target.href)
+        })
+}
+
+/// Drops `change`, which ended in Conflict with nothing of it on the
+/// server, together with the queued Undo that takes it back: the user
+/// already asked for it to be gone. Whether there was one to drop.
+pub(crate) fn drop_with_reversal(
+    store: &mut Store,
+    change: ChangeId,
+) -> Result<bool, PendingError> {
+    let all = store.pending_changes()?;
+    let Some(reversal) = crate::undo::reversal_of(change, &all) else {
+        return Ok(false);
+    };
+    // Another change waits on what the Undo restored: it needs the row.
+    let built_on = all.iter().any(|other| {
+        other.id > reversal.id
+            && other.target.calendar == reversal.target.calendar
+            && other.target.href == reversal.target.href
+    });
+    if built_on || reversal.may_have_landed() || reversal.state != ChangeState::Pending {
+        return Ok(false);
+    }
+    // A refusal proves that a Create's claim holds nothing.
+    let original = find_change(store, change)?;
+    if let Some(Intent::Create { uid, .. }) = Intent::from_stored(&original.kind, &original.intent)
+    {
+        let unclaimed = Intent::Create {
+            uid,
+            claimed: false,
+        };
+        store.set_intent(change, &unclaimed.to_stored().1)?;
+    }
+    discard_change(store, reversal.id)?;
+    discard_change(store, change)?;
+    Ok(true)
 }
 
 /// Queues a Split of the target Series at `at`, and applies it locally at

@@ -10,8 +10,8 @@
 use serde_json::{Value, json};
 
 use crate::ical::{
-    AttendeeChange, Changes, Edit, EditError, EventClass, EventResource, Kind, RecurrenceChange,
-    SplitError,
+    AttendeeChange, Changes, Edit, EditError, EventClass, EventResource, Kind, Patch,
+    RecurrenceChange, SplitError,
 };
 
 /// Why an intent could not be replayed over a copy.
@@ -22,6 +22,8 @@ pub enum ReplayError {
     /// The copy is no longer the Event the intent named: its UID changed,
     /// so the href now holds something else (a reused resource path).
     Replaced,
+    /// A field an Undo would restore was changed since.
+    Clash,
 }
 
 impl std::fmt::Display for ReplayError {
@@ -30,6 +32,7 @@ impl std::fmt::Display for ReplayError {
             Self::Edit(err) => write!(f, "{err}"),
             Self::Split(err) => write!(f, "{err}"),
             Self::Replaced => write!(f, "the copy is no longer the Event this change named"),
+            Self::Clash => write!(f, "what this change would restore was changed since"),
         }
     }
 }
@@ -86,7 +89,14 @@ pub enum Intent {
         base_etag: Option<String>,
         await_create: bool,
         theirs: bool,
+        /// Undo of a create: the Event as it was written. The delete goes
+        /// through only while the server's copy still reads the same,
+        /// whatever its ETag, because servers rewrite what they are sent.
+        expected: Option<String>,
     },
+    /// Undo of an edit: each field goes back to its earlier value, while
+    /// it still holds what the edit wrote (ADR 0026).
+    Restore { uid: String, patch: Patch },
     /// A Split: the old Series truncated at `at`'s Occurrence, and a new
     /// one under `uid` at `href`, its bytes already the local row's.
     /// `phase` records how far this Split's own truncate got: attempted
@@ -183,6 +193,11 @@ impl Intent {
                     .get("theirs")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                expected: text("expected"),
+            },
+            "restore" => Self::Restore {
+                uid: text("uid")?,
+                patch: serde_json::from_value(intent.get("patch")?.clone()).ok()?,
             },
             "override" => Self::Edit(Edit::Occurrence {
                 recurrence_id: text("recurrence_id")?,
@@ -283,11 +298,16 @@ impl Intent {
                 base_etag,
                 await_create,
                 theirs,
+                expected,
             } => (
                 "delete",
                 json!({"v": 1, "force": force, "etag": base_etag,
-                    "await_create": await_create, "theirs": theirs}),
+                    "await_create": await_create, "theirs": theirs,
+                    "expected": expected}),
             ),
+            Self::Restore { uid, patch } => {
+                ("restore", json!({"v": 1, "uid": uid, "patch": patch}))
+            }
             Self::Exclude { recurrence_id } => {
                 ("exclude", json!({"v": 1, "recurrence_id": recurrence_id}))
             }
@@ -386,11 +406,13 @@ impl Intent {
 
     /// Whether this changes the Reminders and nothing else.
     pub(crate) fn only_reminders(&self) -> bool {
-        matches!(
-            self,
-            Self::Edit(Edit::Update(changes) | Edit::Occurrence { changes, .. })
-                if changes.only_reminders()
-        )
+        match self {
+            Self::Edit(Edit::Update(changes) | Edit::Occurrence { changes, .. }) => {
+                changes.only_reminders()
+            }
+            Self::Restore { patch, .. } => patch.only_reminders(),
+            _ => false,
+        }
     }
 
     /// Whether this Reply asks for its REPLY to be delivered again even
@@ -420,6 +442,8 @@ impl Intent {
                 Err(ReplayError::Replaced)
             }
             Self::Edit(edit) => event.try_apply(edit).map_err(ReplayError::Edit),
+            Self::Restore { uid, .. } if event.uid() != uid => Err(ReplayError::Replaced),
+            Self::Restore { patch, .. } => patch.apply(event).map_err(|_| ReplayError::Clash),
             Self::Exclude { recurrence_id } => event
                 .exclude_occurrence(recurrence_id)
                 .map_err(ReplayError::Edit),

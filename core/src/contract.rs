@@ -21,6 +21,7 @@ use crate::{
     api::display_zone,
     attendees::{self, AttendeeInput, AttendeesEdit, DeliveryState},
     editing,
+    history::ActionKind,
     ical::{
         AttendeeChange, AttendeeRole, CalendarReminder, Changes, Edit, EventClass, EventResource,
         EventTransparency, Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceProblem,
@@ -36,7 +37,7 @@ use crate::{
         CalendarId, ChangeState, ContactEditOutcome, LocalEvent, PendingChange, Store,
         StoredAccount, StoredCalendar, StoredReminderAction, StoredReminderFiring, Target,
     },
-    views,
+    undo, views,
 };
 
 /// `calendarChanged`'s payload: the Calendars whose Occurrences changed.
@@ -473,6 +474,10 @@ pub struct MutationResult {
     /// Occurrences gone; a `null` `recurrenceId` means every Occurrence
     /// of that Event.
     pub removed: Vec<OccurrenceId>,
+    /// The action Undo would reverse, if this made one that can be: what
+    /// the toast's Undo button names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo: Option<u32>,
 }
 
 /// [`preview_ics_import`]'s answer: what an `.ics` file holds, before
@@ -1839,6 +1844,14 @@ pub fn create_event(
     new: &NewEvent,
     display_zone: &str,
 ) -> Result<MutationResult, ApiError> {
+    acting(store, |store| create(store, new, display_zone))
+}
+
+fn create(
+    store: &mut Store,
+    new: &NewEvent,
+    display_zone: &str,
+) -> Result<MutationResult, ApiError> {
     let display = self::display_zone(display_zone)?;
     if new.title.trim().is_empty() {
         return Err(ApiError::validation("a title can't be empty"));
@@ -1974,7 +1987,8 @@ pub fn create_event(
         EventResource::compose(&uid, Timestamp::now().as_second(), &changes, display_zone)
     }
     .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?;
-    pending::queue_create(store, calendar.id, &href, &raw).map_err(pending_error)?;
+    let change = pending::queue_create(store, calendar.id, &href, &raw).map_err(pending_error)?;
+    undo::created(store, calendar.id, &raw, change);
     attendees::remember_invited(store, calendar.id, &changes.attendees);
     let id = OccurrenceId {
         calendar_id: new.calendar_id,
@@ -1996,6 +2010,7 @@ pub fn create_event(
     Ok(MutationResult {
         upserted,
         removed: vec![],
+        undo: None,
     })
 }
 
@@ -2032,7 +2047,21 @@ pub fn update_event(
     scope: Scope,
     display_zone: &str,
 ) -> Result<MutationResult, ApiError> {
-    editing::update(store, id, fields, scope, display_zone)
+    acting(store, |store| {
+        editing::update(store, id, fields, scope, display_zone)
+    })
+}
+
+/// Runs a mutation and names the action it left in the history, if that can
+/// be undone.
+fn acting(
+    store: &mut Store,
+    act: impl FnOnce(&mut Store) -> Result<MutationResult, ApiError>,
+) -> Result<MutationResult, ApiError> {
+    let before = store.history().latest();
+    let mut result = act(store)?;
+    result.undo = store.history().reversible_since(before);
+    Ok(result)
 }
 
 /// A free href for an Event named `base` in `calendar`: `base.ics` when
@@ -2196,6 +2225,15 @@ pub fn delete_event(
     scope: Scope,
     display_zone: &str,
 ) -> Result<MutationResult, ApiError> {
+    acting(store, |store| delete(store, id, scope, display_zone))
+}
+
+fn delete(
+    store: &mut Store,
+    id: &OccurrenceId,
+    scope: Scope,
+    display_zone: &str,
+) -> Result<MutationResult, ApiError> {
     let display = self::display_zone(display_zone)?;
     let context = views::Context::of(store)?;
     let local = editable(store, &context, id, scope, Write::Delete)?;
@@ -2219,14 +2257,23 @@ pub fn delete_event(
         .unwrap_or(0);
     let target = whole(&local);
     match scope {
-        Scope::All => pending::queue_delete(store, &target, theirs).map_err(pending_error)?,
+        Scope::All => {
+            let change = pending::queue_delete(store, &target, theirs).map_err(pending_error)?;
+            if theirs {
+                undo::irreversible(store, ActionKind::DeleteInvitation, &local);
+            } else {
+                undo::deleted(store, &local, change);
+            }
+        }
         Scope::ThisOne => {
             let recurrence_id = id.recurrence_id.clone().unwrap_or_default();
-            Some(pending::queue_exclude(store, &target, &recurrence_id).map_err(pending_error)?)
+            pending::queue_exclude(store, &target, &recurrence_id).map_err(pending_error)?;
+            undo::irreversible(store, ActionKind::Delete, &local);
         }
         Scope::ThisAndFollowing => {
             let recurrence_id = id.recurrence_id.clone().unwrap_or_default();
-            Some(pending::queue_truncate(store, &target, &recurrence_id).map_err(pending_error)?)
+            pending::queue_truncate(store, &target, &recurrence_id).map_err(pending_error)?;
+            undo::irreversible(store, ActionKind::Delete, &local);
         }
     };
     // A suffix delete's surviving head comes back as replacements, so
@@ -2250,6 +2297,7 @@ pub fn delete_event(
                 Scope::ThisOne => id.recurrence_id.clone(),
             },
         }],
+        undo: None,
     })
 }
 
@@ -2344,9 +2392,11 @@ pub fn reply_event(
         })
         .map_err(|err| ApiError::validation(err.to_string()))?;
     pending::queue_reply(store, &target, &uid, &attendee, answer).map_err(pending_error)?;
+    undo::irreversible(store, ActionKind::Reply, &local);
     Ok(MutationResult {
         upserted: views::upserted(store, &context, id, &display),
         removed: vec![],
+        undo: None,
     })
 }
 
@@ -2405,6 +2455,7 @@ pub fn retry_invitation(
     Ok(MutationResult {
         upserted: views::upserted(store, &context, id, &display),
         removed: vec![],
+        undo: None,
     })
 }
 
@@ -2469,6 +2520,7 @@ pub fn retry_reply(
         return Ok(MutationResult {
             upserted: views::upserted(store, &context, id, &display),
             removed: vec![],
+            undo: None,
         });
     }
     // Nothing waits: re-PUT the stored answer from the component that has it.
@@ -2524,6 +2576,7 @@ pub fn retry_reply(
     Ok(MutationResult {
         upserted: views::upserted(store, &context, id, &display),
         removed: vec![],
+        undo: None,
     })
 }
 
@@ -2592,6 +2645,7 @@ pub fn discard_pending_change(store: &mut Store, change_id: i64) -> Result<i64, 
     } else {
         pending::discard_change(store, change.id).map_err(pending_error)?;
     }
+    undo::forget(store, change.id);
     Ok(change.target.calendar.raw())
 }
 

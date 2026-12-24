@@ -10,6 +10,7 @@
 //! only in the lines it touches.
 
 mod moved;
+mod patch;
 
 pub use moved::Moved;
 pub(crate) use moved::reach;
@@ -47,6 +48,8 @@ use jiff::{
     tz::TimeZone,
 };
 use serde::{Deserialize, Serialize};
+
+pub use patch::{Clash, Patch};
 
 /// How far a wall clock may read from UTC, and then some: the crate walks
 /// Floating and All-day times as if on UTC, so its window is widened by this
@@ -2667,36 +2670,7 @@ impl EventResource {
                             .to_string()
                     })
                 };
-                let defined = self.cst.items.iter().any(|item| {
-                    matches!(item, IcalItem::Component(child)
-                        if child.begin.as_ref().is_some_and(|begin| {
-                            begin.raw_value_str().eq_ignore_ascii_case("VTIMEZONE")
-                        }) && prop_line(child, "TZID")
-                            .is_some_and(|tzid| tzid.raw_value_str().trim() == zone_name))
-                });
-                if !defined {
-                    let text = vtimezone(&zone, zone_name, start.min(end), start.max(end));
-                    let timezone = IcalCst::parse(
-                        format!("BEGIN:VCALENDAR\r\n{text}END:VCALENDAR\r\n").as_bytes(),
-                    )
-                    .ok()
-                    .and_then(|calendar| {
-                        calendar.items.into_iter().find_map(|item| match item {
-                            IcalItem::Component(child) => Some(child.into_static()),
-                            _ => None,
-                        })
-                    })
-                    .ok_or(EditError::NotTimed)?;
-                    let at = self
-                        .cst
-                        .items
-                        .iter()
-                        .position(|item| matches!(item, IcalItem::Component(_)))
-                        .unwrap_or(self.cst.items.len());
-                    self.cst
-                        .items
-                        .insert(at, IcalItem::Component(Box::new(timezone)));
-                }
+                self.define_zone(zone_name, &zone, start.min(end), start.max(end))?;
                 (
                     format!(
                         "DTSTART;TZID={zone_name}:{}",
@@ -2739,6 +2713,67 @@ impl EventResource {
             .retain(|item| !named(item, "DTEND") && !named(item, "DURATION"));
         primary.items.insert(at + 1, new_end);
         Ok(())
+    }
+
+    /// Adds a VTIMEZONE for `zone_name` unless the resource defines one.
+    fn define_zone(
+        &mut self,
+        zone_name: &str,
+        zone: &TimeZone,
+        from: i64,
+        to: i64,
+    ) -> Result<(), EditError> {
+        let defined = self.cst.items.iter().any(|item| {
+            matches!(item, IcalItem::Component(child)
+                if child.begin.as_ref().is_some_and(|begin| {
+                    begin.raw_value_str().eq_ignore_ascii_case("VTIMEZONE")
+                }) && prop_line(child, "TZID")
+                    .is_some_and(|tzid| tzid.raw_value_str().trim() == zone_name))
+        });
+        if !defined {
+            let text = vtimezone(zone, zone_name, from, to);
+            let timezone =
+                IcalCst::parse(format!("BEGIN:VCALENDAR\r\n{text}END:VCALENDAR\r\n").as_bytes())
+                    .ok()
+                    .and_then(|calendar| {
+                        calendar.items.into_iter().find_map(|item| match item {
+                            IcalItem::Component(child) => Some(child.into_static()),
+                            _ => None,
+                        })
+                    })
+                    .ok_or(EditError::NotTimed)?;
+            let at = self
+                .cst
+                .items
+                .iter()
+                .position(|item| matches!(item, IcalItem::Component(_)))
+                .unwrap_or(self.cst.items.len());
+            self.cst
+                .items
+                .insert(at, IcalItem::Component(Box::new(timezone)));
+        }
+        Ok(())
+    }
+
+    /// Adds a VTIMEZONE for each zone the Primary's times name and the
+    /// resource no longer defines: restored lines may bring one back.
+    fn define_zones(&mut self) {
+        let Some((start, end)) = self.times() else {
+            return;
+        };
+        let names: Vec<String> = self
+            .edited()
+            .into_iter()
+            .flat_map(|primary| ["DTSTART", "DTEND"].map(|name| prop_line(primary, name)))
+            .flatten()
+            .filter_map(|line| line.param::<TZID>().map(|tzid| tzid.into_owned()))
+            .collect();
+        for name in names {
+            // A zone the database does not know was never tca's to define.
+            if let Ok(zone) = TimeZone::get(&name) {
+                let _ = self.define_zone(&name, &zone, start.min(end), start.max(end));
+            }
+        }
     }
 
     fn update_inner(&mut self, changes: &Changes) -> Result<(), EditError> {
