@@ -10,10 +10,10 @@ version = "0.2.0"
 edition = "2024"
 license = "MIT"
 
-# Measured 2026-12-24 for the `tca` binary, against 45.3 MB unstripped and
-# 32.3 MB stripped with the defaults: 16.2 MB, or 26.2 MB with opt-level 3.
-# "z" makes the first Reminder projection about a quarter slower (0.6 s for
-# 10,000 Events) and later reads up to 0.2 ms.
+# Measured 2026-12-24, the `tca` binary: 45.3 MB with the defaults (32.3 MB
+# stripped), 16.2 MB with this profile, 26.2 MB with opt-level 3 in it.
+# The cost of "z": the first Reminder projection of 10,000 Events takes 0.6 s
+# instead of 0.5 s.
 # Unwinding stays: the sync worker catches a panic in one run
 # (src-tauri/src/sync.rs), which `panic = "abort"` would turn into an exit.
 [profile.release]
