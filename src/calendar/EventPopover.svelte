@@ -1439,7 +1439,9 @@
         <p class="repeat-note">Repeats: {detail.recurrence.summary}</p>
       {/if}
       {#if detail?.organizer}
-        <p class="muted">Organized by {detail.organizer.name ?? detail.organizer.email}</p>
+        <p class="muted">
+          Organized by {personLabel(detail.organizer.name, detail.organizer.email)}
+        </p>
       {/if}
       {#if detail?.attendees.length}
         <ul aria-label="Attendees">

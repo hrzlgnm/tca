@@ -5384,6 +5384,33 @@ test('a new Event invites the attendees typed for it', async () => {
   ])
 })
 
+test.each([
+  ['name and address', 'Boss', 'Organized by Boss <boss@example.com>'],
+  ['address alone when nameless', null, 'Organized by boss@example.com'],
+])('an Invitation shows its organizer by %s', async (_, name, line) => {
+  const invite = standup({ isInvitation: true, readOnly: true })
+  serve([invite], {
+    get_occurrence: () => ({
+      ...hostedDetail(invite),
+      organizer: { email: 'boss@example.com', name, isMe: false },
+    }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Standup')
+  expect(await within(popover).findByText(line)).toBeTruthy()
+})
+
+test('an Event without an organizer shows no organizer line', async () => {
+  const invite = standup({ isInvitation: true, readOnly: true })
+  serve([invite], {
+    get_occurrence: () => ({ ...hostedDetail(invite), organizer: null }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Standup')
+  await within(popover).findByRole('list', { name: 'Attendees' })
+  expect(within(popover).queryByText(/Organized by/)).toBeNull()
+})
+
 test('an Invitation lists the attendees in order, with role, answer and delivery', async () => {
   const invite = standup({ isInvitation: true, readOnly: true })
   serve([invite], {
