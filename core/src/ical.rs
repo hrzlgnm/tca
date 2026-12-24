@@ -4068,11 +4068,15 @@ impl EventResource {
             .map_or(0, |start| start.seconds())
     }
 
-    /// The first video meeting link any component carries
-    /// in its CONFERENCE, URL, LOCATION or DESCRIPTION, in written order.
-    pub fn meeting_url(&self) -> Option<String> {
-        self.vevents()
-            .flat_map(|component| &component.items)
+    /// The first video meeting link in the CONFERENCE, URL, LOCATION or
+    /// DESCRIPTION of the Occurrence `recurrence_id` names (its Override's
+    /// when it has one), or of the Primary when it is empty; else the one in
+    /// the Description it inherits.
+    pub fn meeting_url(&self, recurrence_id: &str) -> Option<String> {
+        self.occurrence(recurrence_id)
+            .or_else(|| self.edited())?
+            .items
+            .iter()
             .find_map(|item| match item {
                 IcalItem::Prop(line)
                     if ["CONFERENCE", "URL", "LOCATION", "DESCRIPTION"]
@@ -4083,6 +4087,7 @@ impl EventResource {
                 }
                 _ => None,
             })
+            .or_else(|| meeting_link(&self.description(recurrence_id)?))
     }
 
     fn vevents(&self) -> impl Iterator<Item = &IcalCst<'static>> {
@@ -5524,9 +5529,9 @@ fn meeting_link(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
     lower.match_indices("https://").find_map(|(start, _)| {
         let link = text[start..]
-            .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | '<' | '>' | '"'))
+            .split(|ch: char| ch.is_whitespace() || matches!(ch, '<' | '>' | '"'))
             .next()?
-            .trim_end_matches([')', ']', '.', '\'']);
+            .trim_end_matches([')', ']', '.', ',', ';', '\'']);
         let lower = &lower[start..start + link.len()];
         [
             "jitsi",

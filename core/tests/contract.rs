@@ -6556,6 +6556,10 @@ fn meeting_links_are_found_wherever_an_event_carries_them() {
             "LOCATION:https://meet.example.org/planning\r\n".into(),
             Some("https://meet.example.org/planning"),
         ),
+        (
+            "DESCRIPTION:Join https://meet.jit.si/A\\,B\\;C\\, then wait\r\n".into(),
+            Some("https://meet.jit.si/A,B;C"),
+        ),
         ("LOCATION:https://example.org/meet.html\r\n".into(), None),
         ("LOCATION:https://example.org/room\r\n".into(), None),
         ("LOCATION:http://meet.jit.si/Planning\r\n".into(), None),
@@ -6570,6 +6574,76 @@ fn meeting_links_are_found_wherever_an_event_carries_them() {
         let found = around(&f, minutes(start, -10), "UTC");
         assert_eq!(found.len(), 1, "{lines}");
         assert_eq!(found[0].meeting_url.as_deref(), expected, "{lines}");
+    }
+}
+
+#[test]
+fn each_occurrence_offers_its_own_meeting_link() {
+    let f = fixture();
+    let start = from_now(120);
+    let day = |n: i64| minutes(start, n * 24 * 60);
+    let part = |n: i64, lines: String| {
+        format!(
+            "BEGIN:VEVENT\r\nUID:rooms@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:{}\r\nDTEND:{}\r\nSUMMARY:Rooms\r\n{lines}\
+             BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\n\
+             TRIGGER:-PT10M\r\nEND:VALARM\r\nEND:VEVENT\r\n",
+            ical_instant(day(n)),
+            ical_instant(minutes(day(n), 60)),
+        )
+    };
+    let named = |n: i64| format!("RECURRENCE-ID:{}\r\n", ical_instant(day(n)));
+    // Written first, so its link leads the file.
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n{}{}{}{}END:VCALENDAR\r\n",
+        part(1, named(1) + "LOCATION:https://meet.jit.si/Other\r\n"),
+        part(
+            0,
+            "RRULE:FREQ=DAILY;COUNT=4\r\nLOCATION:Online\r\n\
+             DESCRIPTION:https://meet.jit.si/Usual\r\n"
+                .into()
+        ),
+        part(2, named(2) + "DESCRIPTION:In person\r\n"),
+        part(3, named(3) + "LOCATION:Online\r\n"),
+    );
+    record(&f, "/dav/calendars/me/work/rooms.ics", &raw);
+    for (n, expected) in [
+        (0, Some("https://meet.jit.si/Usual")),
+        (1, Some("https://meet.jit.si/Other")),
+        (2, None),
+        // Without a Description of its own it shows the Series'.
+        (3, Some("https://meet.jit.si/Usual")),
+    ] {
+        let at = minutes(day(n), -10);
+        let found = around(&f, at, "UTC");
+        assert_eq!(found.len(), 1, "day {n}");
+        assert_eq!(
+            found[0].meeting_url.as_deref(),
+            expected,
+            "Reminder, day {n}"
+        );
+        let occurrence = id(f.cal, "rooms@tca", found[0].recurrence_id.as_deref());
+        assert_eq!(
+            detail_of(&f, &occurrence)["meetingUrl"].as_str(),
+            expected,
+            "popover, day {n}"
+        );
+        contract::snooze_reminder(
+            &f.store,
+            f.cal.raw(),
+            "rooms@tca",
+            occurrence.recurrence_id.as_deref(),
+            &due_instant(at),
+            &due_instant(minutes(at, 5)),
+        )
+        .unwrap();
+        let snoozed = around(&f, minutes(at, 5), "UTC");
+        assert_eq!(snoozed.len(), 1, "snoozed, day {n}");
+        assert_eq!(
+            snoozed[0].meeting_url.as_deref(),
+            expected,
+            "snoozed, day {n}"
+        );
     }
 }
 

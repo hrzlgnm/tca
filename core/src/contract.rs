@@ -1014,9 +1014,6 @@ impl ReminderSource {
             found.keep(key, action_view(local, action, span));
         }
         if let Some(projected) = &self.projected {
-            // Serializing an Event costs as much as parsing it: once per
-            // resource, however many of its firings are due.
-            let mut meetings: HashMap<(i64, &str), Option<String>> = HashMap::new();
             for firing in projected {
                 // The projection was queried for the source's whole window;
                 // this pass may ask for a narrower one.
@@ -1077,10 +1074,7 @@ impl ReminderSource {
                             .unwrap_or_default(),
                         title: firing.title.clone(),
                         location: firing.location.clone(),
-                        meeting_url: meetings
-                            .entry((firing.calendar.raw(), firing.href.as_str()))
-                            .or_insert_with(|| local.event.meeting_url())
-                            .clone(),
+                        meeting_url: local.event.meeting_url(recurrence_id),
                         start_at: at(firing.start_at),
                         end_at: at(firing.end_at),
                     },
@@ -1102,9 +1096,6 @@ impl ReminderSource {
                 if reminders.is_empty() {
                     continue;
                 }
-                // Serializing the Event costs as much as parsing it; read it
-                // once per Event, and only if a Reminder is actually shown.
-                let mut meeting: Option<Option<String>> = None;
                 for reminder in reminders {
                     let recurrence_id = reminder.recurrence_id.as_deref().unwrap_or("");
                     if local.event.occurrence_cancelled(recurrence_id) {
@@ -1154,9 +1145,7 @@ impl ReminderSource {
                             trigger_at: reminder.at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
                             title: reminder.summary,
                             location: local.event.location(recurrence_id),
-                            meeting_url: meeting
-                                .get_or_insert_with(|| local.event.meeting_url())
-                                .clone(),
+                            meeting_url: local.event.meeting_url(recurrence_id),
                             start_at: span
                                 .map(|(start, _)| start.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
                             end_at: span
@@ -1300,7 +1289,7 @@ fn action_view(
             .occurrence_summary(&action.recurrence_id)
             .unwrap_or(action.uid.clone()),
         location: local.event.location(action.recurrence_id.as_str()),
-        meeting_url: local.event.meeting_url(),
+        meeting_url: local.event.meeting_url(&action.recurrence_id),
         start_at: span.map(|(start, _)| instant(start)),
         end_at: span.map(|(_, end)| instant(end)),
     }
@@ -1727,7 +1716,7 @@ pub fn get_occurrence(
         reminders: local.event.reminder_offsets(&written),
         reminder_plan,
         recurrence: local.event.recurrence_view(one.recurrence_id.as_deref()),
-        meeting_url: local.event.meeting_url(),
+        meeting_url: local.event.meeting_url(&written),
         conflict: conflict_on(store, &local)?,
         invitation_changes,
     })
