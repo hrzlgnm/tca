@@ -480,6 +480,27 @@ test('Settings stay open while a Category colour is being saved', async () => {
   await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull())
 })
 
+test('Tab still wraps around in Settings while a save locks its tabs', async () => {
+  serve([account], {
+    list_known_categories: () => ['Work'],
+    set_category_color: () => new Promise(() => {}),
+  })
+  render(App)
+  await screen.findByRole('button', { name: /Commands/ })
+  await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Use colour Pink for Work' }))
+  const locked = screen.getByRole('tab', { name: 'Preferences' }) as HTMLButtonElement
+  await vi.waitFor(() => expect(locked.disabled).toBe(true))
+
+  const dialog = screen.getByRole('dialog', { name: 'Settings' })
+  const stops = [
+    ...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)'),
+  ]
+  stops.at(-1)!.focus()
+  await fireEvent.keyDown(stops.at(-1)!, { key: 'Tab' })
+  expect(document.activeElement).toBe(stops[0])
+})
+
 test('Settings opens over the week view, keeps the keyboard, and hands it back', async () => {
   serve([account])
   render(App)

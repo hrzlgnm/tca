@@ -139,7 +139,7 @@
   }
 
   const STOPS =
-    'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
+    'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"], :disabled)'
 
   /** The platform's settings chord (Ctrl+, / Cmd+,) opens Settings: never
    * closes it, and never stacks it on a dialog that already has the keyboard
