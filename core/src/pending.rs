@@ -605,6 +605,29 @@ pub(crate) fn drop_with_reversal(
     Ok(true)
 }
 
+/// Refuses a discard by the user while tca still tries to finish the two
+/// writes of a Rejoin: with only one of them done, Occurrences show twice.
+/// A Conflict can be discarded, or it could never be cleared.
+pub(crate) fn refuse_half_rejoined(
+    store: &Store,
+    change: &PendingChange,
+) -> Result<(), PendingError> {
+    let rejoins = matches!(
+        Intent::from_stored(&change.kind, &change.intent),
+        Some(Intent::Rejoin { .. })
+    );
+    if rejoins
+        && change.state == ChangeState::Pending
+        && change.may_have_landed()
+        && !store.is_calendar_gone(change.target.calendar)?
+    {
+        return Err(PendingError::WrongState(
+            "this change to a Series is half done on the server; the next sync finishes it".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Whether one of the two writes of `change` stands on the server, or may.
 fn half_landed(store: &Store, change: &PendingChange) -> Result<bool, PendingError> {
     use crate::intent::SplitPhase;

@@ -1940,3 +1940,37 @@ fn a_split_is_not_undone_without_an_etag_to_guard_the_delete() {
     world.settled();
     assert_eq!(world.on_server().len(), 1);
 }
+
+#[test]
+fn an_interrupted_rejoin_is_not_discarded_half_done() {
+    let world = split_world();
+    world.push();
+    world.undo();
+    let change = lock(&world.store).pending_changes().unwrap()[0].id.raw();
+    *lock(&world.shelf.fault_at) = 2;
+    world.lose_next(Fault::LostBefore);
+    world.push();
+    contract::discard_pending_change(&mut lock(&world.store), change).unwrap_err();
+    world.back_up();
+    world.push();
+    world.settled();
+    assert_eq!(world.contents(), [content(SERIES)]);
+}
+
+#[test]
+fn a_rejoin_never_sent_or_in_conflict_can_be_discarded() {
+    for sent in [false, true] {
+        let world = split_world();
+        world.push();
+        world.undo();
+        if sent {
+            *lock(&world.shelf.fault_at) = 2;
+            *lock(&world.shelf.fault) = Some(Fault::Refused);
+            world.push();
+            assert_eq!(world.conflicts().len(), 1);
+        }
+        let change = lock(&world.store).pending_changes().unwrap()[0].id.raw();
+        contract::discard_pending_change(&mut lock(&world.store), change).unwrap();
+        world.settled();
+    }
+}

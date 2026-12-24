@@ -2645,6 +2645,7 @@ pub fn discard_pending_change(store: &mut Store, change_id: i64) -> Result<i64, 
         // Delete no longer owns the Event's tombstone).
         store.remove_change(change.id)?;
     } else {
+        pending::refuse_half_rejoined(store, &change).map_err(pending_error)?;
         pending::discard_change(store, change.id).map_err(pending_error)?;
     }
     undo::forget(store, change.id);
