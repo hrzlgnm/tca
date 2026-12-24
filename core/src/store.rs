@@ -4634,7 +4634,7 @@ fn correct_reversal_tx(
             tx.execute(
                 "UPDATE resources SET raw = ?3, version = version + 1, span_known = 0
                   WHERE calendar_id = ?1 AND href = ?2 AND origin = 'local'",
-                params![calendar, href, raw.as_bytes()],
+                params![calendar, href, crate::undo::brought_back(raw).as_bytes()],
             )?;
         }
         (Some(intent), replaced) => correct_intent_tx(tx, seq, intent, replaced)?,

@@ -1453,12 +1453,17 @@ export type UndoAction = {
 };
 
 /**  What became of one Undo or Redo. */
-export type UndoOutcome = { outcome: "done"; action: UndoAction } | 
+export type UndoOutcome = { outcome: "done"; action: UndoAction; 
+/**  Whether the server may tell attendees. */
+notifies: boolean } | 
 /**
  *  Only some of its parts were turned. Those `kept` were refused for
- *  good; those `waiting` can be tried again.
+ *  good, for `reason` if they share one; those `waiting` can be tried
+ *  again.
  */
-{ outcome: "partly"; action: UndoAction; turned: number; kept: number; waiting: number } | 
+{ outcome: "partly"; action: UndoAction; turned: number; kept: number; reason?: Refusal | null; waiting: number; 
+/**  Whether the server may tell attendees. */
+notifies: boolean } | 
 /**  Dropped: the next Undo reaches the action before it. */
 { outcome: "refused"; action: UndoAction; reason: Refusal } | 
 /**  Kept: the same Undo can be tried again. */

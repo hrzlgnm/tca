@@ -88,20 +88,23 @@ pub enum Obstacle {
 pub enum UndoOutcome {
     Done {
         action: UndoAction,
+        /// Whether the server may tell attendees.
+        notifies: bool,
     },
     /// Only some of its parts were turned. Those `kept` were refused for
-    /// good; those `waiting` can be tried again.
+    /// good, for `reason` if they share one; those `waiting` can be tried
+    /// again.
     Partly {
         action: UndoAction,
         turned: u32,
         kept: u32,
+        reason: Option<Refusal>,
         waiting: u32,
+        /// Whether the server may tell attendees.
+        notifies: bool,
     },
     /// Dropped: the next Undo reaches the action before it.
-    Refused {
-        action: UndoAction,
-        reason: Refusal,
-    },
+    Refused { action: UndoAction, reason: Refusal },
     /// Kept: the same Undo can be tried again.
     Failed {
         action: UndoAction,
@@ -121,10 +124,13 @@ pub struct Tally {
     pub waiting: usize,
     /// Why the first of those waits.
     pub obstacle: Option<Obstacle>,
+    /// Whether the server may tell attendees.
+    pub notifies: bool,
 }
 
 impl Tally {
     pub fn outcome(self, action: UndoAction) -> UndoOutcome {
+        let notifies = self.notifies;
         let count = |some: usize| u32::try_from(some).unwrap_or(u32::MAX);
         match (self.turned, self.refusals.first(), self.obstacle) {
             (0, None, Some(obstacle)) => UndoOutcome::Failed { action, obstacle },
@@ -137,13 +143,19 @@ impl Tally {
                     reason: *reason,
                 }
             }
-            (_, None, None) if self.waiting == 0 => UndoOutcome::Done { action },
+            (_, None, None) if self.waiting == 0 => UndoOutcome::Done { action, notifies },
             // A refused part leaves the action, so it is told now or never.
             _ => UndoOutcome::Partly {
                 action,
                 turned: count(self.turned),
                 kept: count(self.refusals.len()),
+                reason: self
+                    .refusals
+                    .first()
+                    .copied()
+                    .filter(|one| self.refusals.iter().all(|other| other == one)),
                 waiting: count(self.waiting),
+                notifies,
             },
         }
     }

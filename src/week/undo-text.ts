@@ -33,8 +33,26 @@ function unsupported(kind: ActionKind): string {
       return 'the organizer may already have it. Reply again to change your answer.'
     case 'deleteInvitation':
       return 'the organizer may already know that you declined.'
+    case 'import':
+      return "it brought in another organizer's Meeting, who may already know."
     default:
       return "tca can't take this change back."
+  }
+}
+
+const NOTIFIES = ' Attendees may be notified again.'
+
+function leftOver(kept: number, reason: Refusal | null | undefined): string {
+  const one = kept === 1
+  switch (reason) {
+    case 'changed':
+      return `${kept} ${one ? 'was' : 'were'} changed since and ${one ? 'was' : 'were'} kept.`
+    case 'gone':
+      return `${kept} ${one ? 'was' : 'were'} already gone.`
+    case 'unsupported':
+      return `${kept} ${one ? "is another organizer's Meeting and was" : "are other organizers' Meetings and were"} kept.`
+    default:
+      return `${kept} ${one ? 'was' : 'were'} left as ${one ? 'it is' : 'they are'}.`
   }
 }
 
@@ -49,20 +67,19 @@ export function outcomeText(
   switch (outcome.outcome) {
     case 'done':
       return {
-        message: `${verb === 'undo' ? 'Undid' : 'Redid'} ${actionName(outcome.action)}`,
+        message: `${verb === 'undo' ? 'Undid' : 'Redid'} ${actionName(outcome.action)}${outcome.notifies ? `.${NOTIFIES}` : ''}`,
         refused: false,
       }
     case 'partly': {
-      const { turned, kept, waiting } = outcome
+      const { turned, kept, reason, waiting, notifies } = outcome
       const all = turned + kept + waiting
       const did = verb === 'undo' ? 'Removed' : 'Brought back'
       const rest = [
-        kept &&
-          `${kept} ${kept === 1 ? 'was' : 'were'} changed since and ${kept === 1 ? 'was' : 'were'} kept.`,
+        kept && leftOver(kept, reason),
         waiting && `${waiting} couldn't be changed yet: ${verb} again later.`,
       ].filter(Boolean)
       return {
-        message: `${did} ${turned} of ${all} imported Events. ${rest.join(' ')}`,
+        message: `${did} ${turned} of ${all} imported Events. ${rest.join(' ')}${notifies ? NOTIFIES : ''}`,
         refused: turned === 0,
       }
     }

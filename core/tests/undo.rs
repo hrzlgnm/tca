@@ -2780,3 +2780,288 @@ fn parts_already_undone_are_told_even_if_the_store_fails_at_the_next() {
     world.settled();
     assert!(world.on_server().is_empty());
 }
+
+const ME: &str = "ORGANIZER:mailto:me@example.com\r\n\
+    ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.com\r\n\
+    ATTENDEE;PARTSTAT=ACCEPTED;ROLE=REQ-PARTICIPANT:mailto:ann@example.org\r\n\
+    ATTENDEE;PARTSTAT=DECLINED;ROLE=REQ-PARTICIPANT:mailto:bob@example.org\r\n\
+    SEQUENCE:3\r\n";
+
+/// A world with a scheduling server and `raw` on it and here.
+fn meeting_world(raw: &str) -> World {
+    let world = world();
+    lock(&world.store)
+        .set_account_scheduling(world.account, true)
+        .unwrap();
+    lock(&world.store)
+        .set_account_outbox_url(world.account, Some("/outbox/"))
+        .unwrap();
+    let etag = world.shelf.put("/cal/m.ics", raw);
+    lock(&world.store)
+        .record_server_copy(
+            world.cal,
+            "/cal/m.ics",
+            Some(&format!("\"{etag}\"")),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    world
+}
+
+fn meeting() -> String {
+    vevent("m@tca", &format!("SUMMARY:Review\r\n{ME}"))
+}
+
+fn sequence(raw: &str) -> u32 {
+    raw.lines()
+        .filter_map(|line| line.strip_prefix("SEQUENCE:"))
+        .map(|value| value.parse().unwrap())
+        .max()
+        .unwrap_or(0)
+}
+
+/// Whether attendees may be told, as the Undo or Redo said.
+fn notifies(outcome: &UndoOutcome) -> bool {
+    let UndoOutcome::Done { notifies, .. } = outcome else {
+        panic!("{outcome:?}")
+    };
+    *notifies
+}
+
+#[test]
+fn a_deleted_meeting_comes_back_as_a_later_revision_that_asks_again() {
+    let world = meeting_world(&meeting());
+    let id = world.id("m@tca");
+    world.delete(&id);
+    // Nobody was told yet: it is as if nothing had happened.
+    assert!(!notifies(&world.try_undo().outcome));
+    world.push();
+    assert_eq!(world.on_server(), [meeting()]);
+
+    let mut last = 3;
+    world.redo();
+    for _ in 0..3 {
+        world.push();
+        assert!(world.on_server().is_empty());
+        assert!(notifies(&world.try_undo().outcome));
+        world.push();
+        world.settled();
+        let back = world.on_server().remove(0);
+        // The cancellation was a revision of its own.
+        assert!(sequence(&back) > last + 1, "{back}");
+        last = sequence(&back);
+        let answer = |who: &str| {
+            let line = back
+                .replace("\r\n ", "")
+                .lines()
+                .find(|line| line.starts_with("ATTENDEE") && line.ends_with(who))
+                .unwrap()
+                .to_owned();
+            line.contains("PARTSTAT=NEEDS-ACTION")
+        };
+        assert!(answer("ann@example.org") && answer("bob@example.org"));
+        assert!(!answer("me@example.com"), "the organizer still comes");
+        assert!(notifies(&world.turn(Direction::Redo).outcome));
+    }
+}
+
+#[test]
+fn an_edit_of_a_meeting_is_undone_as_a_later_revision_and_keeps_the_answers() {
+    let world = meeting_world(&meeting());
+    world.retitle(&world.id("m@tca"), "Retro");
+    world.push();
+    assert_eq!(sequence(&world.on_server()[0]), 4);
+    // Bob comes after all, which is no change of the Meeting.
+    world.elsewhere("PARTSTAT=DECLINED", "PARTSTAT=ACCEPTED");
+    world.sync();
+    assert!(notifies(&world.try_undo().outcome));
+    world.push();
+    world.settled();
+    let back = world.on_server().remove(0);
+    assert_eq!(sequence(&back), 5);
+    assert!(back.contains("SUMMARY:Review"));
+    assert!(
+        !back.contains("DECLINED") && !back.contains("NEEDS-ACTION"),
+        "{back}"
+    );
+}
+
+#[test]
+fn an_attendee_taken_off_and_put_back_is_asked_again() {
+    let world = meeting_world(&meeting());
+    let party = |email: &str| tca_core::attendees::AttendeeInput {
+        address: email.into(),
+        name: None,
+        role: tca_core::ical::AttendeeRole::Required,
+    };
+    world.edit(
+        &world.id("m@tca"),
+        EventFields {
+            attendees: Some(tca_core::attendees::AttendeesEdit {
+                before: vec![party("ann@example.org"), party("bob@example.org")],
+                after: vec![party("ann@example.org")],
+            }),
+            ..EventFields::default()
+        },
+    );
+    world.push();
+    assert!(!world.on_server()[0].contains("bob@example.org"));
+    assert!(notifies(&world.try_undo().outcome));
+    world.push();
+    world.settled();
+    let back = world.on_server().remove(0).replace("\r\n ", "");
+    let line = |who: &str| {
+        back.lines()
+            .find(|line| line.starts_with("ATTENDEE") && line.ends_with(who))
+            .unwrap()
+            .to_owned()
+    };
+    assert!(line("ann@example.org").contains("PARTSTAT=ACCEPTED"));
+    assert!(line("bob@example.org").contains("PARTSTAT=NEEDS-ACTION"));
+}
+
+#[test]
+fn a_reply_that_came_in_since_does_not_keep_a_new_meeting_from_being_undone() {
+    let world = meeting_world(&meeting());
+    let file = meeting().replace("m@tca", "n@tca");
+    contract::import_ics(
+        &mut lock(&world.store),
+        world.cal.raw(),
+        file.as_bytes(),
+        "UTC",
+    )
+    .unwrap();
+    world.push();
+    let (path, raw) = lock(&world.shelf.events)
+        .iter()
+        .find(|(_, (_, raw))| raw.contains("n@tca"))
+        .map(|(path, (_, raw))| (path.clone(), raw.clone()))
+        .unwrap();
+    world.shelf.put(
+        &path,
+        &raw.replace("PARTSTAT=DECLINED", "PARTSTAT=TENTATIVE"),
+    );
+    world.sync();
+    assert!(notifies(&world.try_undo().outcome));
+    world.push();
+    world.settled();
+    assert_eq!(world.on_server().len(), 1);
+}
+
+#[test]
+fn an_undo_attendees_never_see_does_not_claim_to_tell_them() {
+    let world = meeting_world(&meeting());
+    world.edit(
+        &world.id("m@tca"),
+        EventFields {
+            categories: Some(vec!["Deep work".into()]),
+            ..EventFields::default()
+        },
+    );
+    world.push();
+    assert!(!notifies(&world.try_undo().outcome));
+    world.push();
+    assert_eq!(sequence(&world.on_server()[0]), 3);
+
+    // Without scheduling the server tells nobody.
+    let world = self::world();
+    contract::import_ics(
+        &mut lock(&world.store),
+        world.cal.raw(),
+        meeting().as_bytes(),
+        "UTC",
+    )
+    .unwrap();
+    world.push();
+    assert!(!notifies(&world.try_undo().outcome));
+}
+
+#[test]
+fn a_series_with_attendees_is_undone_in_every_scope() {
+    let series = SERIES.replace("SUMMARY:", &format!("{ME}SUMMARY:"));
+    let acts: [fn(&World); 5] = [
+        |world| world.change(&world.on(14), Scope::All, &titled("Daily")),
+        |world| world.change(&world.on(15), Scope::ThisOne, &titled("Once")),
+        |world| world.drop_from(&world.on(16), Scope::ThisOne),
+        |world| world.drop_from(&world.on(16), Scope::ThisAndFollowing),
+        |world| world.change(&world.on(15), Scope::ThisAndFollowing, &titled("Later")),
+    ];
+    for (at, act) in acts.iter().enumerate() {
+        let world = meeting_world(&series);
+        act(&world);
+        let after = world.days();
+        for _ in 0..2 {
+            world.push();
+            let sent = world.on_server().iter().map(|raw| sequence(raw)).max();
+            assert!(notifies(&world.try_undo().outcome), "{at}");
+            assert_eq!(world.days(), SERIES_DAYS, "{at}");
+            world.push();
+            world.settled();
+            let back = world.on_server();
+            assert_eq!(back.len(), 1);
+            assert!(Some(sequence(&back[0])) > sent, "{at}: {}", back[0]);
+            assert!(notifies(&world.turn(Direction::Redo).outcome), "{at}");
+            assert_eq!(world.days(), after, "{at}");
+        }
+    }
+}
+
+const THEIRS: &str = "ORGANIZER:mailto:ann@example.org\r\n\
+    ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.com\r\n\
+    ATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@example.org\r\n";
+
+#[test]
+fn a_reply_and_a_deleted_invitation_are_explained_once() {
+    let world = meeting_world(&vevent("m@tca", &format!("SUMMARY:Review\r\n{THEIRS}")));
+    let own = world.seed("a@tca");
+    world.retitle(&own, "Retro");
+    let id = world.id("m@tca");
+    contract::reply_event(
+        &mut lock(&world.store),
+        &id,
+        contract::Partstat::Accepted,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    world.push();
+    world.delete(&id);
+    assert_eq!(world.undoable(), Some(ActionKind::DeleteInvitation));
+    assert_eq!(world.refused(), Refusal::Unsupported);
+    assert_eq!(world.undoable(), Some(ActionKind::Reply));
+    assert_eq!(world.refused(), Refusal::Unsupported);
+    world.undo();
+    assert_eq!(world.shown(), ["Standup"]);
+}
+
+#[test]
+fn an_import_keeps_the_meetings_of_others_it_brought() {
+    let world = world();
+    let theirs = vevent("i@tca", &format!("SUMMARY:Theirs\r\n{THEIRS}"));
+    let own = vevent("o@tca", "SUMMARY:Mine\r\n");
+    let from = own.find("BEGIN:VEVENT").unwrap();
+    let to = own.find("END:VCALENDAR").unwrap();
+    let file = theirs.replace("END:VCALENDAR", &format!("{}END:VCALENDAR", &own[from..to]));
+    contract::import_ics(
+        &mut lock(&world.store),
+        world.cal.raw(),
+        file.as_bytes(),
+        "UTC",
+    )
+    .unwrap();
+    world.push();
+    let outcome = world.try_undo().outcome;
+    assert!(
+        matches!(
+            outcome,
+            UndoOutcome::Partly {
+                turned: 1,
+                kept: 1,
+                reason: Some(Refusal::Unsupported),
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(world.shown(), ["Theirs"]);
+}

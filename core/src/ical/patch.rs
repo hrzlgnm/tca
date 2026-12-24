@@ -9,8 +9,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Clock, EventResource, IcalCst, IcalItem, IcalLine, TZID, has_recurrence_id, identity_of,
-    is_component, is_vevent, prop_line,
+    Clock, EventResource, IcalCst, IcalItem, IcalLine, PARTSTAT, RSVP, TZID, bare_address,
+    has_recurrence_id, identity_of, is_component, is_vevent, prop_line, set_param, set_prop,
+    shared_text,
 };
 
 /// Fields the server or the scheduling rules maintain: a change to one is
@@ -27,6 +28,8 @@ const EXCLUDED: &str = "EXDATE";
 const OVERRIDE: &str = "override";
 const PEOPLE: &str = "people";
 const REMINDERS: &str = "reminders";
+/// The user's own marks: a change to them is no news to the attendees.
+const OWN: [&str; 3] = [REMINDERS, "CATEGORIES", "TRANSP"];
 
 /// One field's value before and after an action, as its content lines.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +225,13 @@ impl Patch {
         !self.is_empty() && self.fields.iter().all(|field| field.name == REMINDERS)
     }
 
+    /// Whether attendees get to see none of it.
+    pub(crate) fn only_own(&self) -> bool {
+        self.fields
+            .iter()
+            .all(|field| OWN.contains(&field.name.as_str()))
+    }
+
     /// Writes every field, or none: one that holds neither the value
     /// expected nor the one to write was changed by somebody else.
     pub(crate) fn apply(&self, event: &mut EventResource) -> Result<(), Clash> {
@@ -247,7 +257,17 @@ impl Patch {
             .iter()
             .map(|field| parsed(&field.after).ok_or(Clash))
             .collect::<Result<Vec<_>, _>>()?;
-        for (field, items) in missing.iter().zip(items) {
+        // An Override that was cancelled asks its attendees anew.
+        let returns = missing
+            .iter()
+            .any(|field| field.name == WHEN || field.name.starts_with(EXCLUDED));
+        let was = event.clone();
+        for (field, mut items) in missing.iter().zip(items) {
+            let there = match &field.at {
+                Some(key) => event.override_at(key),
+                None => event.edited(),
+            };
+            settle_answers(&mut items, there, returns);
             match &field.at {
                 Some(key) if field.name == OVERRIDE => event.write_override(key, items),
                 Some(key) => write_field(event.override_mut(key).ok_or(Clash)?, &field.name, items),
@@ -260,6 +280,7 @@ impl Patch {
         {
             event.define_zones();
         }
+        event.revised_since(&was);
         Ok(())
     }
 
@@ -360,6 +381,61 @@ impl EventResource {
 }
 
 impl EventResource {
+    /// Gives each component of a Meeting that differs from `was` a later
+    /// SEQUENCE than any it had: that is how attendees tell the update from
+    /// what they have (RFC 5546 §2.1.4).
+    fn revised_since(&mut self, was: &Self) {
+        if !was.organizer_with_attendees() && !self.organizer_with_attendees() {
+            return;
+        }
+        let before: Vec<String> = was.vevents().map(shared_text).collect();
+        // An Override that is gone leaves its Occurrence to the Series.
+        let left = was
+            .override_keys()
+            .any(|key| self.override_at(&key).is_none());
+        let next = was.last_sequence().saturating_add(1).to_string();
+        let primary = self.primary_mut();
+        if left || !before.contains(&shared_text(primary)) {
+            write_sequence(primary, &next);
+        }
+        for component in self.vevents_mut() {
+            if has_recurrence_id(component) && !before.contains(&shared_text(component)) {
+                write_sequence(component, &next);
+            }
+        }
+    }
+
+    fn last_sequence(&self) -> u32 {
+        self.vevents()
+            .filter_map(|event| {
+                let line = prop_line(event, "SEQUENCE")?;
+                line.raw_value_str().trim().parse().ok()
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn vevents_mut(&mut self) -> impl Iterator<Item = &mut IcalCst<'static>> {
+        self.cst.items.iter_mut().filter_map(|item| match item {
+            IcalItem::Component(child) if is_vevent(child) => Some(&mut **child),
+            _ => None,
+        })
+    }
+
+    /// This Event as it goes back on a server that had it deleted. The
+    /// cancellation of a Meeting ended its attendees' Replies, and was one
+    /// revision itself: they are asked again, by a later one.
+    pub(crate) fn brought_back(mut self) -> Self {
+        if self.organizer_with_attendees() {
+            let next = self.last_sequence().saturating_add(2).to_string();
+            for component in self.vevents_mut() {
+                settle_answers(&mut component.items, None, true);
+                write_sequence(component, &next);
+            }
+        }
+        self
+    }
+
     /// Whether the user would call both the same Event: every field equal
     /// but those the server or the scheduling rules maintain. A zone counts
     /// by the times it gives, for a server may spell its definition anew.
@@ -368,13 +444,95 @@ impl EventResource {
     }
 }
 
+fn write_sequence(component: &mut IcalCst<'static>, next: &str) {
+    if prop_line(component, "SEQUENCE").is_none() {
+        component.push_line(IcalLine::text("SEQUENCE", next.to_owned()));
+    } else {
+        set_prop(component, "SEQUENCE", next);
+    }
+}
+
+fn is_attendee(line: &IcalLine<'_>) -> bool {
+    line.name.get().eq_ignore_ascii_case("ATTENDEE")
+}
+
+fn address(line: &IcalLine<'_>) -> String {
+    bare_address(line.raw_value_str().trim()).to_ascii_lowercase()
+}
+
+/// Gives the attendees in `items`, about to be written, the answers they
+/// have in `there`, the component they go to. One that is not in it was
+/// cancelled, and so was everybody if the whole component `returns`: those
+/// have to answer again.
+fn settle_answers(
+    items: &mut [IcalItem<'static>],
+    there: Option<&IcalCst<'static>>,
+    returns: bool,
+) {
+    let organizer = items.iter().find_map(|item| match item {
+        IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case("ORGANIZER") => {
+            Some(address(line))
+        }
+        _ => None,
+    });
+    let Some(organizer) = organizer else { return };
+    for item in items {
+        let IcalItem::Prop(line) = item else { continue };
+        if !is_attendee(line) || address(line) == organizer {
+            continue;
+        }
+        let now = there.and_then(|there| {
+            there.items.iter().find_map(|item| match item {
+                IcalItem::Prop(one) if is_attendee(one) && address(one) == address(line) => {
+                    Some(one)
+                }
+                _ => None,
+            })
+        });
+        if let Some(now) = now {
+            line.params.retain(|param| !is_answer(param.name.get()));
+            let answer = now.params.iter().filter(|one| is_answer(one.name.get()));
+            line.params.extend(answer.cloned());
+        } else if there.is_some() || returns {
+            set_param::<PARTSTAT>(line, "NEEDS-ACTION");
+            set_param::<RSVP>(line, "TRUE");
+        }
+    }
+}
+
+/// Whether a parameter says what an attendee answered: a server takes RSVP
+/// away once they did.
+fn is_answer(param: &str) -> bool {
+    ["PARTSTAT", "RSVP"]
+        .iter()
+        .any(|answer| param.eq_ignore_ascii_case(answer))
+}
+
+/// A stored line as it is compared: what an attendee answered is not the
+/// organizer's change.
+fn compared(line: &str) -> String {
+    if !line.starts_with("ATTENDEE") {
+        return line.to_owned();
+    }
+    let Some(Some(IcalItem::Prop(mut parsed))) =
+        parsed(&[line.to_owned()]).map(|items| items.into_iter().next())
+    else {
+        return line.to_owned();
+    };
+    parsed.params.retain(|param| !is_answer(param.name.get()));
+    written(&parsed)
+}
+
 /// Every VEVENT's fields, sorted: their order is no content.
 fn whole(event: &EventResource) -> Vec<Vec<(String, Vec<String>)>> {
     let mut all: Vec<_> = event
         .vevents()
         .map(|component| {
             let mut fields = component_fields(component);
-            fields.iter_mut().for_each(|(_, lines)| lines.sort());
+            for (_, lines) in &mut fields {
+                lines.iter_mut().for_each(|line| *line = compared(line));
+                lines.sort();
+            }
             fields.sort();
             fields
         })
@@ -441,7 +599,7 @@ fn value_in(event: &EventResource, field: &Field) -> Option<Vec<String>> {
 /// Whether two values are the same whatever order their lines are in.
 fn same(a: &[String], b: &[String]) -> bool {
     let sorted = |lines: &[String]| {
-        let mut lines = lines.to_vec();
+        let mut lines: Vec<String> = lines.iter().map(|line| compared(line)).collect();
         lines.sort();
         lines
     };
