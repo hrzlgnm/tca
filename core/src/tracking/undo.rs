@@ -262,6 +262,9 @@ fn turn_parts(
                 }
             }
         }
+        // What was turned or refused is told now or never, so an error behind
+        // it only leaves the rest waiting.
+        let told = !turned.is_empty() || !refusals.is_empty();
         let tally = Tally {
             turned: turned.len(),
             refusals,
@@ -273,8 +276,8 @@ fn turn_parts(
             .history()
             .turned(direction, &action, left, turned);
         match error {
-            Some(err) => Err(err),
-            None => Ok(tally.outcome(view)),
+            Some(err) if !told => Err(err),
+            _ => Ok(tally.outcome(view)),
         }
     })
 }
