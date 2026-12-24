@@ -215,3 +215,11 @@ _Avoid_: Break, coffee entry
 **Diagnostic log**:
 The redacted, shareable record of what tca did: structured records only, kept in one size-bounded rotating file. It never contains Event, Account, Calendar or Time tracker content, at any verbosity, so it can be attached to a report as is. A failure the user cannot act on carries a short **Diagnostic reference** into it.
 _Avoid_: Debug log, trace, dump
+
+**Settings**:
+The dialog that configures tca, in two tabs: **Preferences**, and Accounts, which manages Accounts, Subscriptions, each Calendar's own settings and the Time tracker.
+_Avoid_: Options, configuration
+
+**Preferences**:
+The tab of **Settings** for what belongs to this installation rather than to an Account, Subscription or Calendar: **Category colours**, the spell checker's **Known words** and the **Reminder sound**. Stored locally, never synced.
+_Avoid_: General settings

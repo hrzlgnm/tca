@@ -15,6 +15,9 @@
   // Settings opens over it, from the palette or its chord.
   let screen = $state<'loading' | 'setup' | 'week'>('loading')
   let settingsOpen = $state(false)
+  // Counts openings: one during the closing transition revives the dialog
+  // still fading out, whose Settings must start over.
+  let settingsOpenings = $state(0)
   // Something in Settings is still running: leaving would hide its answer.
   let settingsWorking = $state(false)
   // The same for the two parts of first-run setup.
@@ -121,6 +124,7 @@
     settingsAnchor = anchor
     settingsTab = tab
     settingsFocus = focus ?? null
+    settingsOpenings++
     settingsOpen = true
   }
 
@@ -214,7 +218,9 @@
           <button class="back" onclick={closeSettings} disabled={settingsWorking}>
             Back to the calendar
           </button>
-          <Settings tab={settingsTab} focus={settingsFocus} bind:working={settingsWorking} />
+          {#key settingsOpenings}
+            <Settings tab={settingsTab} focus={settingsFocus} bind:working={settingsWorking} />
+          {/key}
         </Popover>
       {/if}
     {/if}

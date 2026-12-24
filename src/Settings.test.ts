@@ -123,3 +123,31 @@ test('asking to subscribe focuses the form once, not on returning to Accounts', 
   await new Promise((resolve) => setTimeout(resolve, 40))
   expect(document.activeElement).toBe(tab('Accounts'))
 })
+
+test('the tabs lock while a Customer booking preference is being saved', async () => {
+  let fail: (reason: unknown) => void = () => {}
+  serve({
+    get_clockodo_status: () => ({
+      email: 'ada@example.org',
+      userName: 'Ada',
+      needsLogin: false,
+      editLock: null,
+    }),
+    get_clockodo_pickers: () => ({
+      customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+      projects: [],
+      subprojects: [],
+      services: [],
+    }),
+    set_customer_hidden_from_picker: () => new Promise((_, reject) => (fail = reject)),
+  })
+  render(Settings, { tab: 'accounts' })
+  const hide = (await screen.findByRole('checkbox', { name: /Acme/ })) as HTMLInputElement
+  await vi.waitFor(() => expect(hide.disabled).toBe(false))
+  await fireEvent.click(hide)
+  await vi.waitFor(() => expect(tab('Preferences').disabled).toBe(true))
+
+  fail({ kind: 'internal', message: 'preference boom' })
+  expect(await screen.findByText('preference boom')).toBeTruthy()
+  await vi.waitFor(() => expect(tab('Preferences').disabled).toBe(false))
+})

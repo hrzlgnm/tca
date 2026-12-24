@@ -429,6 +429,26 @@ test('Add an Account on an empty week opens Settings on Accounts', async () => {
   expect(selectedTab()).toBe('Accounts')
 })
 
+test('Settings reopened while it still fades out opens on the tab asked for', async () => {
+  serve([], { get_clockodo_status: () => tracker })
+  render(App)
+  const add = await screen.findByRole('button', { name: 'Add an Account' })
+  // Hold the closing transition open: jsdom has no animations of its own.
+  const animate = Element.prototype.animate
+  Element.prototype.animate = () =>
+    ({ cancel() {}, finished: new Promise(() => {}), currentTime: 0 }) as unknown as Animation
+  try {
+    await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' })
+    await fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Settings' })).toBe(dialog)
+    await fireEvent.click(add)
+    expect(selectedTab()).toBe('Accounts')
+  } finally {
+    Element.prototype.animate = animate
+  }
+})
+
 test('with a Subscription and no Account, Preferences is reachable', async () => {
   serve([], { list_calendars: () => [aCalendar({ id: 7, accountId: null, name: 'Holidays' })] })
   render(App)

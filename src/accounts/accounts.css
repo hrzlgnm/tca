@@ -2,11 +2,17 @@
    SPDX-License-Identifier: MIT */
 
 /* What only Accounts draws, on top of `shared/settings-section.css`: the
-   setup form and the Calendar rows. `:where(.accounts)` keeps each rule as
+   setup form, the badges and the Calendar rows. `:where(.accounts)` keeps each rule as
    weak as a bare selector, so a component's own scoped rules win over it. */
 
 :where(.accounts) .setup {
+  display: grid;
+  gap: 0.5rem;
   margin-top: 1rem;
+}
+:where(.accounts) .badge {
+  color: var(--accent);
+  font-weight: 600;
 }
 /* The Account setup form right under the heading, which already spaces it;
    below a loading status or an error it keeps its gap. */
@@ -37,7 +43,7 @@
   gap: 0.5rem;
   padding: 0.5rem 0;
 }
-/* Compact (the popover): after every base rule, which :where() makes
+/* Compact (the Settings dialog): after every base rule, which :where() makes
    exactly as strong, so these win by source order. */
 :where(.accounts.compact) > ul > li {
   border: 1px solid var(--line);
