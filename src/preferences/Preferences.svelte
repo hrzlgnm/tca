@@ -69,9 +69,9 @@
     <p class="error" role="alert">{readError.message}</p>
   {/if}
 
+  <ReminderSound bind:working={reminderSoundWorking} />
+
   <Categories {known} bind:colors {refresh} bind:working={categoriesWorking} />
 
   <KnownWords bind:working={knownWordsWorking} />
-
-  <ReminderSound bind:working={reminderSoundWorking} />
 </section>
