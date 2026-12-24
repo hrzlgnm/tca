@@ -37,7 +37,10 @@ const REASONS: Record<Exclude<Refusal, 'unsupported'>, string> = {
   trackerRefused: 'Clockodo refused it.',
 }
 
-function unsupported(kind: ActionKind): string {
+const isEntry = (kind: ActionKind) =>
+  kind === 'bookEntry' || kind === 'editEntry' || kind === 'deleteEntry'
+
+function unsupported({ kind, reversible }: UndoAction): string {
   switch (kind) {
     case 'reply':
       return 'the organizer may already have it. Reply again to change your answer.'
@@ -48,7 +51,9 @@ function unsupported(kind: ActionKind): string {
     case 'bookEntry':
     case 'editEntry':
     case 'deleteEntry':
-      return 'Clockodo never confirmed it. Check your Time entries.'
+      return reversible
+        ? 'the Time entry has no customer or no service to book it on.'
+        : 'Clockodo never confirmed it. Check your Time entries.'
     case 'bookAbsence':
       return 'change or delete the Absence in Clockodo.'
     default:
@@ -58,7 +63,7 @@ function unsupported(kind: ActionKind): string {
 
 const NOTIFIES = ' Attendees may be notified again.'
 
-function leftOver(kept: number, reason: Refusal | null | undefined): string {
+function leftOver(kept: number, kind: ActionKind, reason: Refusal | null | undefined): string {
   const one = kept === 1
   switch (reason) {
     case 'changed':
@@ -66,6 +71,8 @@ function leftOver(kept: number, reason: Refusal | null | undefined): string {
     case 'gone':
       return `${kept} ${one ? 'was' : 'were'} already gone.`
     case 'unsupported':
+      if (isEntry(kind))
+        return `${kept} ${one ? 'has' : 'have'} no customer or no service to book ${one ? 'it' : 'them'} on.`
       return `${kept} ${one ? "is another organizer's Meeting and was" : "are other organizers' Meetings and were"} kept.`
     default:
       return `${kept} ${one ? 'was' : 'were'} left as ${one ? 'it is' : 'they are'}.`
@@ -117,7 +124,7 @@ export function outcomeText(
       const { turned, kept, reason, waiting, notifies } = outcome
       const all = turned + kept + waiting
       const rest = [
-        kept && leftOver(kept, reason),
+        kept && leftOver(kept, outcome.action.kind, reason),
         waiting && `${waiting} couldn't be changed yet: ${verb} again later.`,
       ].filter(Boolean)
       return {
@@ -127,9 +134,7 @@ export function outcomeText(
     }
     case 'refused': {
       const why =
-        outcome.reason === 'unsupported'
-          ? unsupported(outcome.action.kind)
-          : REASONS[outcome.reason]
+        outcome.reason === 'unsupported' ? unsupported(outcome.action) : REASONS[outcome.reason]
       return { message: `Can't ${verb} ${actionName(outcome.action)}: ${why}`, refused: true }
     }
     case 'failed':

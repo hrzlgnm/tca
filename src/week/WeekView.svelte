@@ -1322,7 +1322,8 @@
   }
   const say = (message: string, undo?: number | null) =>
     showToast({ message, kind: 'ordinary', undo })
-  const sayError = (message: string) => showToast({ message, kind: 'error' })
+  const sayError = (message: string, undo?: number | null) =>
+    showToast({ message, kind: 'error', undo })
   const fail = (err: unknown) => sayError(apiError(err).message)
 
   const removedBy = (id: OccurrenceId, occurrence: OccurrenceView) =>
@@ -1626,7 +1627,7 @@
     // A covered deletion that stopped the run gets the one toast (#616):
     // the booking stands, the entry comes back from Clockodo.
     if (outcome?.failure) {
-      sayError(outcome.failure)
+      sayError(outcome.failure, result.undo)
       void resync()
       return
     }
@@ -1708,7 +1709,7 @@
     // A covered deletion that stopped the run gets the one toast (#616),
     // as in `booked` above.
     if (outcome?.failure) {
-      sayError(outcome.failure)
+      sayError(outcome.failure, result.undo)
       void resync().then(() => {
         if (returnFocus) void focusEntry(result.entry.id)
       })
@@ -4785,11 +4786,12 @@
     >
       {#if toast.kind === 'error'}<strong class="toast-error-cue">Error</strong>{/if}
       <span>{toast.message}</span>
-      {#if toast.kind === 'error'}
-        <button onclick={dismissToast}>Dismiss</button>
-      {:else if toast.undo != null}
+      {#if toast.undo != null}
         {const action = $derived(toast.undo)}
         <button title={undoChord.label} onclick={() => turn('undo', action)}>Undo</button>
+      {/if}
+      {#if toast.kind === 'error'}
+        <button onclick={dismissToast}>Dismiss</button>
       {/if}
     </div>
   {/if}

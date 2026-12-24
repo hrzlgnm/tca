@@ -161,9 +161,19 @@ fn record(
     Ok(Some(history.latest()))
 }
 
-/// Records an action Undo can only explain.
-pub(super) fn irreversible(store: &Mutex<Store>, kind: ActionKind, title: String) {
-    lock(store)
+/// Records an action Undo can only explain, unless another login is
+/// connected by now: its history is not this one's.
+pub(super) fn irreversible(
+    store: &Mutex<Store>,
+    kind: ActionKind,
+    title: String,
+    connection: &Connection<'_>,
+) {
+    let store = lock(store);
+    if !matches!(connection.is_same_login(&store), Ok(true)) {
+        return;
+    }
+    store
         .history()
         .record::<Part>(Domain::Tracking, kind, title, None);
 }
@@ -174,10 +184,11 @@ pub(super) fn unknown(
     store: &Mutex<Store>,
     kind: ActionKind,
     title: &str,
+    connection: &Connection<'_>,
 ) -> impl FnOnce(&ApiError) {
     move |err| {
         if err.kind == ErrorKind::BookingUncertain {
-            irreversible(store, kind, title.trim().to_owned());
+            irreversible(store, kind, title.trim().to_owned(), connection);
         }
     }
 }

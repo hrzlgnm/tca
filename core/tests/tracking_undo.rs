@@ -53,6 +53,8 @@ struct Clockodo {
     unlisted: Option<i64>,
     /// The status for the next write.
     refuse: Option<u16>,
+    /// Holds the next DELETE until the server is told to go on.
+    hold: bool,
     /// The writes that came in.
     writes: Vec<String>,
 }
@@ -186,7 +188,7 @@ impl Clockodo {
 
 struct World {
     _dir: tempfile::TempDir,
-    _server: Handle,
+    server: Handle,
     clockodo: Arc<Mutex<Clockodo>>,
     store: Mutex<Store>,
     tracker: TimeTracker,
@@ -205,6 +207,9 @@ fn world() -> World {
         let mut line = raw.split_whitespace();
         let (method, target) = (line.next()?, line.next()?);
         let path = target.split('?').next()?;
+        if method == "DELETE" && std::mem::take(&mut lock(&on).hold) {
+            exchange.hold();
+        }
         let (status, body) = lock(&on).answer(method, path, request.body())?;
         Some(Reply::new(status, body.to_string()).header("Content-Type", "application/json"))
     });
@@ -218,7 +223,7 @@ fn world() -> World {
         .unwrap();
     World {
         _dir: dir,
-        _server: server,
+        server,
         clockodo,
         store,
         tracker,
@@ -709,6 +714,8 @@ fn a_covered_entry_that_could_not_be_deleted_stops_the_save_there() {
     let covered = booked.covered.unwrap();
     assert_eq!(covered.deleted, [900]);
     assert_eq!(covered.failure.unwrap().entry_id, 901);
+    // The toast offers no Undo: it would name the older action.
+    assert_eq!(booked.undo, None);
     world.online();
     // That one is explained, and then the rest is undone.
     assert_eq!(world.undoable(), Some(ActionKind::DeleteEntry));
@@ -843,4 +850,28 @@ fn a_booking_that_stays_is_told_even_if_clockodo_drops_out() {
         ),
         "{outcome:?}"
     );
+}
+
+#[test]
+fn an_unconfirmed_delete_is_no_action_of_the_login_connected_since() {
+    let world = world();
+    let booked = world.book("Standup", "08:00", "08:15", vec![]);
+    lock(&world.clockodo).hold = true;
+    world.lose(1, Fault::Lands, true);
+    std::thread::scope(|scope| {
+        let delete = scope.spawn(|| {
+            tracking::delete_time_entry(&world.tracker, &world.store, booked.entry.id, "UTC")
+        });
+        world.server.arrival();
+        lock(&world.clockodo).user = 43;
+        world.tracker.disconnect(&world.store).unwrap();
+        world
+            .tracker
+            .connect(&world.store, "bob@example.org", "other")
+            .unwrap();
+        world.server.release();
+        let err = delete.join().unwrap().unwrap_err();
+        assert_eq!(err.kind, contract::ErrorKind::BookingUncertain);
+    });
+    assert_ne!(world.undoable(), Some(ActionKind::DeleteEntry));
 }

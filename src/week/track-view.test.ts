@@ -1901,7 +1901,7 @@ test('a failed covered deletion keeps the booking and reports what remains (#616
     tracker: ada,
     occurrences: [planning],
     entries: [smallEntry],
-    booked,
+    booked: { ...booked, undo: 31 },
     suggestion: coveringSuggestion,
     deleteError: { kind: 'internal', message: 'Clockodo refused the deletion' },
   })
@@ -1917,7 +1917,11 @@ test('a failed covered deletion keeps the booking and reports what remains (#616
   )
   const toast = await screen.findByText(/could not be deleted/)
   expect(toast.textContent).toContain('Clockodo refused the deletion')
+  expect(toast.textContent).toContain('Booking saved')
   expect(toast.textContent).toContain('1 covered entry was not deleted')
+  // What was saved can be undone from here.
+  await fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+  await waitFor(() => expect(core!.calls('undo')).toMatchObject([['undo', { actionId: 31 }]]))
   // The booking stands and the covered entry came back from Clockodo.
   expect(await screen.findByRole('button', { name: /Stand-up/ })).toBeTruthy()
 })

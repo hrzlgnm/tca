@@ -288,7 +288,7 @@ export interface CoveredOutcome {
 }
 
 /** Words what the core said about the `covered` entries of a save. */
-export function coveredOutcome(result: Booked, covered: number): CoveredOutcome {
+export function coveredOutcome(result: Booked, covered: number, edited: boolean): CoveredOutcome {
   const { deleted = [], failure } = result.covered ?? {}
   if (!failure) return { deleted }
   const entries = (count: number) =>
@@ -296,7 +296,7 @@ export function coveredOutcome(result: Booked, covered: number): CoveredOutcome 
   const gone = deleted.length ? ` ${entries(deleted.length)} already deleted.` : ''
   return {
     deleted,
-    failure: `Booking saved, but a covered Time entry could not be deleted: ${failure.message.replace(/\.$/, '')}.${gone} ${entries(covered - deleted.length)} not deleted.`,
+    failure: `${edited ? 'Time entry' : 'Booking'} saved, but a covered Time entry could not be deleted: ${failure.message.replace(/\.$/, '')}.${gone} ${entries(covered - deleted.length)} not deleted.`,
   }
 }
 

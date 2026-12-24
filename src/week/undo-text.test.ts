@@ -28,3 +28,15 @@ test('a partly done Undo of a covering save counts its Time entries', () => {
     'Undid 2 of 3 Time entry changes. 1 could not be reached: undo again to retry.',
   )
 })
+
+test('a Time entry with nothing to book it on is told as that', () => {
+  const partly = { outcome: 'partly', action, turned: 1, kept: 1, waiting: 0 } as const
+  expect(
+    outcomeText('undo', { ...partly, reason: 'unsupported', notifies: false }).message,
+  ).toContain('1 has no customer or no service to book it on.')
+  const refused = { outcome: 'refused', reason: 'unsupported' } as const
+  expect(outcomeText('undo', { ...refused, action }).message).toContain('no customer or no service')
+  expect(
+    outcomeText('undo', { ...refused, action: { ...action, reversible: false } }).message,
+  ).toContain('never confirmed it')
+})

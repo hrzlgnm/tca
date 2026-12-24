@@ -512,8 +512,9 @@ pub fn book(
         || {
             let connection = require_connection(tracker, store)?;
             connection.exclusively(|| {
-                let booked = book_locked(tracker, store, booking, &connection)
-                    .inspect_err(undo::unknown(store, ActionKind::BookEntry, &booking.text))?;
+                let booked = book_locked(tracker, store, booking, &connection).inspect_err(
+                    undo::unknown(store, ActionKind::BookEntry, &booking.text, &connection),
+                )?;
                 saved(
                     tracker,
                     store,
@@ -561,7 +562,12 @@ fn saved(
     }
     let undo = undo::saved(store, &after, changes, connection)?;
     if let Some(entry) = &unknown {
-        undo::irreversible(store, ActionKind::DeleteEntry, undo::title(entry));
+        undo::irreversible(
+            store,
+            ActionKind::DeleteEntry,
+            undo::title(entry),
+            connection,
+        );
     }
     let color = lock(store).effective_time_customer_color(after.customer_id)?;
     Ok(Booked {
@@ -935,8 +941,9 @@ pub fn update_time_entry(
             let connection = require_connection(tracker, store)?;
             connection.exclusively(|| {
                 let (before, after) =
-                    update_time_entry_locked(tracker, store, edit, &connection)
-                        .inspect_err(undo::unknown(store, ActionKind::EditEntry, &edit.text))?;
+                    update_time_entry_locked(tracker, store, edit, &connection).inspect_err(
+                        undo::unknown(store, ActionKind::EditEntry, &edit.text, &connection),
+                    )?;
                 saved(
                     tracker,
                     store,
@@ -1118,7 +1125,12 @@ pub fn delete_time_entry(
                 let title =
                     cached(store, entry_id)?.map_or_else(String::new, |entry| undo::title(&entry));
                 let gone = delete_time_entry_locked(tracker, store, entry_id, zone, &connection)
-                    .inspect_err(undo::unknown(store, ActionKind::DeleteEntry, &title))?;
+                    .inspect_err(undo::unknown(
+                        store,
+                        ActionKind::DeleteEntry,
+                        &title,
+                        &connection,
+                    ))?;
                 undo::deleted(store, gone, &connection)
             })
         },
@@ -1339,8 +1351,8 @@ pub fn book_absence(
             connection.exclusively(|| {
                 let kind = ActionKind::BookAbsence;
                 let absence = book_absence_locked(tracker, store, booking, valid, &connection)
-                    .inspect_err(undo::unknown(store, kind, ""))?;
-                undo::irreversible(store, kind, String::new());
+                    .inspect_err(undo::unknown(store, kind, "", &connection))?;
+                undo::irreversible(store, kind, String::new(), &connection);
                 Ok(absence)
             })
         },

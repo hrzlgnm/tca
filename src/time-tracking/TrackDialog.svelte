@@ -1008,8 +1008,9 @@
           covered: toDelete,
         })
       }
-      const outcome = coveredOutcome(result, toDelete.length)
-      if (entryTarget?.apply === 'update') onedited?.(result, outcome)
+      const updates = entryTarget?.apply === 'update'
+      const outcome = coveredOutcome(result, toDelete.length, updates)
+      if (updates) onedited?.(result, outcome)
       else onbooked(result, pendingKey, outcome)
     } catch (err) {
       const failed = apiError(err)
