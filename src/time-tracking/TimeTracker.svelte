@@ -184,7 +184,7 @@
 
 <style>
   .tracker {
-    max-width: 36rem;
+    max-width: 48rem;
     margin: 2rem auto;
     padding: 0 1rem;
   }

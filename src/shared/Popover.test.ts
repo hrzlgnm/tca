@@ -27,18 +27,18 @@ function mockAnchor() {
   return { anchor, box }
 }
 
-test('a half-window width wears half the window and follows a resize', async () => {
+test('a share of the window wears that share and follows a resize', async () => {
   const { anchor } = mockAnchor()
   const { container } = render(Popover, {
-    props: { anchor, label: 'Test', width: '50%', onclose: () => {}, children },
+    props: { anchor, label: 'Test', width: '60%', onclose: () => {}, children },
   })
   const popover = container.querySelector('[role="dialog"]') as HTMLElement
-  expect(popover.style.width).toBe('512px')
+  expect(popover.style.width).toBe('614.4px')
 
   const innerWidth = vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(800)
   window.dispatchEvent(new Event('resize'))
   await tick()
-  expect(popover.style.width).toBe('400px')
+  expect(popover.style.width).toBe('480px')
   innerWidth.mockRestore()
 })
 
