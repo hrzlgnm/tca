@@ -1287,6 +1287,36 @@ fn at_every_push(act: impl Fn(&World), before: &[&str], after: &[&str]) {
     }
 }
 
+/// A sync may fetch a newer Event while its deletion still waits: that one is
+/// what the Undo brings back.
+#[test]
+fn an_undone_delete_is_redone_after_a_sync_brought_a_newer_event() {
+    let world = world();
+    let id = world.seed("a@tca");
+    world.delete(&id);
+    world.elsewhere("SUMMARY:Standup", "SUMMARY:Newer");
+    let (href, (etag, raw)) = lock(&world.shelf.events)
+        .iter()
+        .next()
+        .map(|(href, event)| (href.clone(), event.clone()))
+        .unwrap();
+    lock(&world.store)
+        .record_server_copy_keeping_delete(
+            world.cal,
+            &href,
+            Some(&format!("\"{etag}\"")),
+            raw.as_bytes(),
+            None,
+        )
+        .unwrap();
+    world.undo();
+    assert_eq!(world.shown(), ["Newer"]);
+    world.redo();
+    assert_eq!(world.shown(), [""; 0]);
+    world.undo();
+    assert_eq!(world.shown(), ["Newer"]);
+}
+
 #[test]
 fn an_edit_is_redone_before_and_after_each_push() {
     let edit = |world: &World| {

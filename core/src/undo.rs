@@ -379,7 +379,16 @@ fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
             return match pending::discard_change(store, change.id) {
                 // What a withdrawn Undo took back may still be queued: it
                 // carries the action again.
-                Ok(()) => Ok(turned(change.reverses)),
+                Ok(()) => {
+                    let mut turned = turned(change.reverses);
+                    // A sync may have fetched a newer Event since its deletion.
+                    if let Step::Removed(_) = &part.step
+                        && let Some(back) = store.local_event(part.calendar, &part.uid)?
+                    {
+                        turned.step = Step::Created(text(&back.event));
+                    }
+                    Ok(turned)
+                }
                 // Half of it may stand on the server: only finishing it can
                 // tell what there is to take back.
                 Err(PendingError::WrongState(_) | PendingError::InFlight) => {
