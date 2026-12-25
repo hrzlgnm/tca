@@ -2344,3 +2344,70 @@ fn a_sync_run_emits_one_record_per_phase_without_names() {
         "a Calendar name is never logged: {lines}"
     );
 }
+
+/// What the user reads beside a Calendar whose sync failed, for a server
+/// that answers with `exchanges`.
+fn shown_failure(exchanges: Vec<Exchange>) -> String {
+    let (base, _requests) = scripted(exchanges);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    state_with_a(&store, cal);
+    let reports = Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap();
+    assert_eq!(reports.len(), 1);
+    reports[0].failed.clone().expect("the sync failed")
+}
+
+fn answer(method: &'static str, status: &'static str, body: &'static str) -> Exchange {
+    Exchange {
+        method,
+        path: "/cal/",
+        status,
+        body,
+        headers: Vec::new(),
+    }
+}
+
+#[test]
+fn a_calendar_the_server_refuses_or_fails_to_open_says_so() {
+    assert_eq!(
+        shown_failure(vec![answer("PROPFIND", "403 Forbidden", "")]),
+        "the server forbade the write: read-only, or a trashed href refusing its second delete"
+    );
+    assert_eq!(
+        shown_failure(vec![answer("PROPFIND", "503 Service Unavailable", "")]),
+        "the server failed: the server answered 503 Service Unavailable"
+    );
+}
+
+#[test]
+fn a_calendar_redirected_to_another_server_is_not_followed_and_says_so() {
+    let mut elsewhere = answer("PROPFIND", "302 Found", "");
+    elsewhere.headers = vec![("Location", "https://calendar.example.org/cal/")];
+    assert_eq!(
+        shown_failure(vec![elsewhere]),
+        "the server failed: redirected to https://calendar.example.org/cal/, \
+         which is not allowed"
+    );
+}
+
+/// A rejected sync token is asked again without one: a server that refuses
+/// that too can't be synced, and the user is told which way it refused.
+#[test]
+fn a_server_that_refuses_a_fresh_start_after_a_rejected_token_says_so() {
+    let retried = |status| {
+        shown_failure(vec![
+            answer("PROPFIND", "207 Multi-Status", CTAG_C2),
+            answer("REPORT", "403 Forbidden", ""),
+            answer("REPORT", status, ""),
+        ])
+    };
+    assert_eq!(
+        retried("403 Forbidden"),
+        "the server failed: the server rejected the sync token; a full reconcile follows"
+    );
+    assert_eq!(
+        retried("405 Method Not Allowed"),
+        "the server failed: the server has no sync-collection; reconciling instead"
+    );
+}

@@ -20,6 +20,7 @@ use jiff::Timestamp;
 use serde_json::json;
 use tca_core::{
     contract::{self, CalendarRangeQuery, ErrorKind, OccurrenceId, Scope},
+    logging::{Category, Field, Level, Operation, Record},
     store::{CalendarId, FeedValidators, Store, SubscriptionKind},
     subscription::{SubscriptionError, Subscriptions},
 };
@@ -899,6 +900,93 @@ fn a_gone_caldav_collection_keeps_its_events_and_records_the_error() {
     let view = listed(&store, id);
     assert!(view.subscription.unwrap().last_error.is_some());
     assert!(!view.gone);
+}
+
+/// Subscribes to a public CalDAV collection that answered its first probe.
+fn add_collection(source: &Source, store: &Mutex<Store>, base: &str) -> CalendarId {
+    source.on(
+        "PROPFIND",
+        base,
+        reply(207, "application/xml", &collection("Team", "c1")),
+    );
+    Subscriptions::new()
+        .add(store, &source.url(base), None, now())
+        .unwrap()
+        .calendar
+}
+
+#[test]
+fn a_collection_that_cannot_be_listed_says_why() {
+    let elsewhere = Reply {
+        headers: vec![("Location".into(), "http://calendar.example.org/".into())],
+        ..reply(302, "text/plain", "")
+    };
+    let foreign = sync_report("t1", &[("http://[broken/a.ics", "\"a1\"")], &[]);
+    let cases = [
+        (
+            reply(401, "text/plain", "log in"),
+            "this calendar on 127.0.0.1 needs a login; add it as an Account",
+        ),
+        (
+            reply(404, "text/plain", "gone"),
+            "127.0.0.1 could not be refreshed: the calendar is no longer there (404)",
+        ),
+        (
+            elsewhere,
+            "127.0.0.1 could not be refreshed: it redirected somewhere tca does not follow",
+        ),
+        (
+            reply(503, "text/plain", "busy"),
+            "127.0.0.1 could not be refreshed: the server failed: \
+             the server answered 503 Service Unavailable",
+        ),
+        (
+            reply(207, "application/xml", &foreign),
+            "127.0.0.1 could not be refreshed: it listed an Event tca can't resolve",
+        ),
+    ];
+    for (answer, expected) in cases {
+        let source = Source::start();
+        let (_dir, store) = new_store();
+        let base = "/dav/public/team/";
+        let id = add_collection(&source, &store, base);
+        source.on("REPORT", base, answer);
+
+        assert!(Subscriptions::new().refresh(&store, id, now()).is_err());
+        let shown = listed(&store, id).subscription.unwrap().last_error;
+        assert_eq!(shown.as_deref(), Some(expected));
+    }
+}
+
+/// A refresh runs in the background, so its record is all a bug report has
+/// of a failure: the kind tells failures apart without naming the source.
+#[test]
+fn a_failed_refresh_is_logged_by_kind_without_its_source() {
+    let source = Source::start();
+    let (_dir, store) = new_store();
+    let id = add_feed(&source, &store);
+    let subscriptions = Subscriptions::new();
+    let cancelled = calendar(&format!(
+        "METHOD:CANCEL\r\n{}",
+        event("a@feed", "Alpha", "20261215T100000Z")
+    ));
+    let logged = |calendar| {
+        let err = subscriptions.refresh(&store, calendar, now()).unwrap_err();
+        Record::new(Level::Warn, Category::Sync, Operation::SYNC_PULL)
+            .with_error(&err)
+            .fields
+    };
+    for (answer, kind) in [
+        (reply(401, "text/plain", "log in"), "needs_login"),
+        (reply(500, "text/plain", "broken"), "unreachable"),
+        (reply(200, "text/html", "<html></html>"), "not_a_calendar"),
+        (ics(&cancelled), "message"),
+    ] {
+        source.on("GET", "/holidays.ics", answer);
+        assert_eq!(logged(id), [Field::Kind(kind)]);
+    }
+    subscriptions.remove(&store, id).unwrap();
+    assert_eq!(logged(id), [Field::Kind("unknown_subscription")]);
 }
 
 #[test]

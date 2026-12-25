@@ -444,4 +444,36 @@ mod tests {
         assert!(lines[0].contains("warn sync"), "{written}");
         assert!(lines[1].contains("error startup"), "{written}");
     }
+
+    #[test]
+    fn a_panic_is_logged_with_the_kind_of_thread_but_neither_its_name_nor_its_text() {
+        install_panic_hook();
+        let logged = |name: &str| {
+            thread::Builder::new()
+                .name(name.into())
+                .spawn(|| {
+                    let (_, records) = tca_core::logging::capture(|| {
+                        std::panic::catch_unwind(|| panic!("CANARY")).unwrap_err()
+                    });
+                    records[0].to_string()
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        let lines = [
+            ("main", "main"),
+            ("tca-log", "log"),
+            ("tca-sync-schedule", "sync_schedule"),
+            ("tca-CANARY", "worker"),
+            ("CANARY", "other"),
+        ]
+        .map(|(name, kind)| (logged(name), kind));
+        drop(std::panic::take_hook());
+        for (line, kind) in lines {
+            assert!(line.contains(&format!("thread={kind}")), "{line}");
+            assert!(line.contains("payload=6"), "{line}");
+            assert!(!line.contains("CANARY"), "{line}");
+        }
+    }
 }

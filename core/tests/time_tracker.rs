@@ -1409,3 +1409,78 @@ fn target_hours_belong_to_the_connected_login() {
     tracker.connect(&store, "bob@example.org", "key").unwrap();
     assert_eq!(cached(), [], "nothing is kept for another login");
 }
+
+/// What a refused connect shows in Settings, for Clockodo answering `status`.
+fn connect_refusal(status: &'static str) -> String {
+    let (base, _requests) = fake_clockodo(vec![(status, "{}")]);
+    let (tracker, _keyring, _dir, store) = setup(base);
+    tracker
+        .connect(&store, "ada@example.org", "key")
+        .unwrap_err()
+        .to_string()
+}
+
+#[test]
+fn a_connect_that_fails_tells_the_user_what_to_do() {
+    assert_eq!(
+        connect_refusal("401 Unauthorized"),
+        "Clockodo refused this email address and API key"
+    );
+    assert_eq!(
+        connect_refusal("429 Too Many Requests"),
+        "Clockodo asked tca to slow down; try again later"
+    );
+    assert_eq!(
+        connect_refusal("500 Internal Server Error"),
+        "Clockodo failed: v4/users/me answered 500 Internal Server Error"
+    );
+
+    let base = Url::parse("http://127.0.0.1:9/api/").unwrap();
+    let (tracker, _keyring, _dir, store) = setup(base.clone());
+    assert_eq!(
+        tracker
+            .connect(&store, "ada", "key")
+            .unwrap_err()
+            .to_string(),
+        "enter the email address you log in to Clockodo with"
+    );
+    let without_keyring = TimeTracker::new(None, base, APP_ID);
+    assert_eq!(
+        without_keyring
+            .connect(&store, "ada@example.org", "key")
+            .unwrap_err()
+            .to_string(),
+        "no keyring is available to keep the API key in; start a Secret Service \
+         provider such as gnome-keyring and try again"
+    );
+}
+
+/// Nothing else reports a failed best-effort read, so its record has to
+/// tell an endpoint that is missing from one that never answered.
+#[test]
+fn a_best_effort_read_logs_whether_clockodo_refused_or_never_answered() {
+    // No reply is left for the Customers read: the connection closes.
+    let (base, _requests) = fake_clockodo_with_absences(
+        vec![("200 OK", ME), ("200 OK", COLORED_ENTRY)],
+        ("404 Not Found", "{}"),
+    );
+    let (tracker, _keyring, _dir, store) = setup(base);
+    tracker
+        .connect(&store, "ada@example.org", "secret-key")
+        .unwrap();
+    let (from, to) = (at("2026-12-14T00:00:00Z"), at("2026-12-16T00:00:00Z"));
+    let (refreshed, records) = logging::capture(|| tracker.refresh(&store, from, to));
+    assert_eq!(refreshed.unwrap(), Refresh::Changed);
+    let logged = |operation| {
+        &records
+            .iter()
+            .find(|record| record.operation == Operation::new(operation))
+            .expect("the failure is recorded")
+            .fields
+    };
+    assert_eq!(logged("customer_colors"), &[Field::Kind("unreachable")]);
+    assert_eq!(
+        logged("absences"),
+        &[Field::Kind("not_found"), Field::Status(404)]
+    );
+}
