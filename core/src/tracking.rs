@@ -1171,19 +1171,21 @@ fn delete_time_entry_locked(
         Live::Elsewhere {
             billed,
             since,
-            until,
+            entry,
         } => {
             let since = since.unwrap_or(current.since);
             unlocked(since, edit_lock.as_deref(), zone)?;
-            match until {
-                Some(until) => (
+            match entry {
+                Some(entry) if entry.customer.is_empty() => (
                     StoredTimeEntry {
-                        since,
-                        until,
-                        ..current
+                        customer: current.customer,
+                        project: current.project,
+                        service: current.service,
+                        ..entry
                     },
                     on_bill(billed),
                 ),
+                Some(entry) => (entry, on_bill(billed)),
                 // A lump sum or a running clock: nothing tca can book.
                 None => (current, on_bill(billed).or(Some(Refusal::Unsupported))),
             }

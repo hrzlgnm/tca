@@ -566,7 +566,7 @@ impl Api {
                     Live::Elsewhere {
                         billed,
                         since,
-                        until: None,
+                        entry: None,
                     },
                     |entry| Live::There { entry, billed },
                 ))
@@ -591,9 +591,7 @@ impl Api {
                 Ok(Live::Elsewhere {
                     billed,
                     since: raw.as_ref().and_then(RawEntry::started),
-                    until: raw
-                        .and_then(|raw| raw.time_entry().ok().flatten())
-                        .map(|entry| entry.until),
+                    entry: raw.and_then(|raw| raw.time_entry().ok().flatten()),
                 })
             }
             Err(TrackerError::NotFound(_)) => Ok(Live::Gone),
@@ -1345,8 +1343,8 @@ pub(crate) enum Live {
     Elsewhere {
         billed: bool,
         since: Option<i64>,
-        /// `None` if it is no span of work any more.
-        until: Option<i64>,
+        /// `None` if it is no span of work any more. Its names may be missing.
+        entry: Option<StoredTimeEntry>,
     },
     Gone,
 }

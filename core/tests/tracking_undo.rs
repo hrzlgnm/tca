@@ -653,6 +653,40 @@ fn a_deleted_entry_that_had_moved_far_comes_back_where_it_was() {
     assert_eq!(since, "2026-11-02T10:00:00Z");
 }
 
+/// So does what else was changed there. Without a text it goes by the name of
+/// its customer, which the answer for a single entry may leave out.
+#[test]
+fn a_deleted_entry_that_had_moved_far_comes_back_as_it_was_changed() {
+    for text in [Value::from("Retro"), Value::Null] {
+        let world = world();
+        let booked = world.book("Standup", "08:00", "08:15", vec![]);
+        let mut clockodo = lock(&world.clockodo);
+        clockodo.moved = Some(900);
+        let entry = clockodo.entries.get_mut(&900).unwrap();
+        entry["time_since"] = "2026-11-02T10:00:00Z".into();
+        entry["time_until"] = "2026-11-02T10:15:00Z".into();
+        entry["text"] = text.clone();
+        entry["services_id"] = 6.into();
+        entry["billable"] = 0.into();
+        entry["customers_name"] = Value::Null;
+        drop(clockodo);
+        world.delete(booked.entry.id);
+        let title = lock(&world.store).history().state().undo.unwrap().title;
+        assert_eq!(title, text.as_str().unwrap_or("Acme"));
+        world.undo();
+        let clockodo = lock(&world.clockodo);
+        let back = &clockodo.entries[&901];
+        assert_eq!(
+            back["text"].as_str().unwrap_or_default(),
+            text.as_str().unwrap_or_default()
+        );
+        assert_eq!(
+            (&back["services_id"], &back["billable"]),
+            (&6.into(), &0.into())
+        );
+    }
+}
+
 /// What became a lump sum, or a clock that runs, has no end: it goes unless
 /// the edit lock holds it, and is never booked again as a span of work.
 #[test]
