@@ -1800,7 +1800,7 @@ fn an_absence_refusal_is_read_in_every_shape_clockodo_may_send() {
     );
 }
 
-/// What the user reads when Clockodo refuses a booked Absence with `body`.
+/// What the user reads when Clockodo refuses to book an Absence, answering `body`.
 fn absence_refusal(body: &'static str) -> String {
     let f = fixture_scripted(vec![
         ("200 OK", NO_ABSENCES),

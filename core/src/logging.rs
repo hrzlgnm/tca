@@ -912,6 +912,7 @@ mod tests {
     fn every_error_kind_the_frontend_reports_reaches_the_log() {
         for (reported, logged) in [
             ("validation", "validation"),
+            ("notFound", "not_found"),
             ("readOnly", "read_only"),
             ("needsLogin", "needs_login"),
             ("network", "network"),

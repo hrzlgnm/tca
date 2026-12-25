@@ -958,10 +958,10 @@ fn a_collection_that_cannot_be_listed_says_why() {
     }
 }
 
-/// A refresh runs in the background, so its record is all a bug report has
-/// of a failure: the kind tells failures apart without naming the source.
+/// The shell logs a failed background refresh by these fields alone: the
+/// kind has to tell failures apart without naming the source.
 #[test]
-fn a_failed_refresh_is_logged_by_kind_without_its_source() {
+fn a_failed_refresh_has_a_kind_to_log_that_leaves_out_its_source() {
     let source = Source::start();
     let (_dir, store) = new_store();
     let id = add_feed(&source, &store);
