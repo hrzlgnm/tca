@@ -2005,6 +2005,9 @@ impl TimeTracker {
                         && made.since == since.as_second()
                         && made.until == until.as_second()
                         && made.text.as_deref() == entry.text
+                        && made.customer_id == Some(entry.customers_id)
+                        && made.project_id == entry.projects_id
+                        && made.service_id == Some(entry.services_id)
                 })
                 .map(|made| Created {
                     id: made.id,

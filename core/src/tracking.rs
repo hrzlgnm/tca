@@ -539,14 +539,18 @@ fn saved(
     zone: &str,
     connection: &Connection<'_>,
 ) -> Result<Booked, ApiError> {
-    let mut changes = vec![(before, Some(after.clone()))];
+    let mut changes = vec![undo::Change {
+        before,
+        after: Some(after.clone()),
+        billed: false,
+    }];
     let mut outcome = Covered::default();
     let mut unknown = None;
     for &entry_id in covered {
         match delete_time_entry_locked(tracker, store, entry_id, zone, connection) {
             Ok(gone) => {
                 outcome.deleted.push(entry_id);
-                changes.push((Some(gone), None));
+                changes.push(gone);
             }
             Err(err) => {
                 if err.kind == ErrorKind::BookingUncertain {
@@ -1138,15 +1142,15 @@ pub fn delete_time_entry(
     )
 }
 
-/// [`delete_time_entry`], holding the tracker's exclusive lock: the entry as
-/// Clockodo had it last.
+/// [`delete_time_entry`], holding the tracker's exclusive lock: what it did,
+/// with the entry as Clockodo had it last.
 fn delete_time_entry_locked(
     tracker: &TimeTracker,
     store: &Mutex<Store>,
     entry_id: i64,
     zone: &str,
     connection: &Connection<'_>,
-) -> Result<StoredTimeEntry, ApiError> {
+) -> Result<undo::Change, ApiError> {
     connection.ensure_same_tracker(&lock(store))?;
     let current = cached(store, entry_id)?
         .ok_or_else(|| ApiError::validation("this Time entry is not in the lane"))?;
@@ -1154,9 +1158,9 @@ fn delete_time_entry_locked(
     editable(&current, edit_lock.as_deref(), zone)?;
     // Undo books it again with what Clockodo has, not with what the lane
     // showed. One that moved away is deleted all the same.
-    let gone = match tracker.live(store, &current)? {
-        Live::There { entry, .. } => entry,
-        Live::Elsewhere | Live::Gone => current,
+    let (gone, billed) = match tracker.live(store, &current)? {
+        Live::There { entry, billed } => (entry, billed),
+        Live::Elsewhere | Live::Gone => (current, false),
     };
     connection.ensure_same_tracker(&lock(store))?;
     // The DELETE reconciles its own lost answer under its login.
@@ -1171,7 +1175,11 @@ fn delete_time_entry_locked(
         ));
     }
     store.remove_time_entry(entry_id)?;
-    Ok(gone)
+    Ok(undo::Change {
+        before: Some(gone),
+        after: None,
+        billed,
+    })
 }
 
 /// One Absence booking (#128): a span of plain calendar dates for the

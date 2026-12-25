@@ -1376,7 +1376,7 @@ fn clockodo_refusing_a_booking_says_why_and_tracks_nothing() {
 /// Clockodo made after all.
 const FOUND: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
 "entries":[{"id":900,"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T08:15:00Z",
-"duration":900,"customers_name":"Acme","projects_name":"tca","services_name":"Meetings",
+"duration":900,"customers_id":1,"projects_id":10,"services_id":5,"customers_name":"Acme","projects_name":"tca","services_name":"Meetings",
 "text":"Standup","billable":1}]}"#;
 const NOTHING: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":0},"entries":[]}"#;
 

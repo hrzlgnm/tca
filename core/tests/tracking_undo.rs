@@ -521,6 +521,55 @@ fn a_booking_clockodo_lists_late_is_not_made_twice() {
 }
 
 #[test]
+fn an_entry_like_it_on_another_service_is_not_taken_for_the_lost_booking() {
+    let world = world();
+    let booked = world.book("Standup", "08:00", "08:15", vec![]);
+    let mut theirs = lock(&world.clockodo).entries[&900].clone();
+    world.delete(booked.entry.id);
+    world.lose(1, Fault::Vanishes, false);
+    world.failed(Direction::Undo);
+    let mut clockodo = lock(&world.clockodo);
+    theirs["id"] = 990.into();
+    theirs["services_id"] = 6.into();
+    clockodo.entries.insert(990, theirs);
+    drop(clockodo);
+    world.undo();
+    assert_eq!(lock(&world.clockodo).entries.len(), 2);
+}
+
+/// Booked again it would be billed twice. What was deleted along with it
+/// comes back.
+#[test]
+fn a_deleted_entry_that_was_billed_is_not_booked_again() {
+    let world = world();
+    let booked = world.book("Standup", "08:00", "08:15", vec![]);
+    lock(&world.clockodo).entries.get_mut(&900).unwrap()["billable"] = 2.into();
+    world.delete(booked.entry.id);
+    assert_eq!(world.refused(), Refusal::Billed);
+
+    let world = self::world();
+    world.book("One", "08:15", "08:30", vec![]);
+    world.book("Two", "08:30", "08:45", vec![]);
+    lock(&world.clockodo).entries.get_mut(&900).unwrap()["billable"] = 2.into();
+    world.book("Workshop", "08:00", "09:00", vec![900, 901]);
+    let outcome = world.turn(Direction::Undo);
+    assert!(
+        matches!(
+            outcome,
+            UndoOutcome::Partly {
+                turned: 2,
+                kept: 1,
+                reason: Some(Refusal::Billed),
+                waiting: 0,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(world.there(), ["Two 08:30"]);
+}
+
+#[test]
 fn an_entry_changed_or_deleted_elsewhere_refuses_the_undo() {
     let world = world();
     let booked = world.book("Standup", "08:00", "08:15", vec![]);

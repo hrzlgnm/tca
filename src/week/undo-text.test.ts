@@ -40,3 +40,17 @@ test('a Time entry with nothing to book it on is told as that', () => {
     outcomeText('undo', { ...refused, action: { ...action, reversible: false } }).message,
   ).toContain('never confirmed it')
 })
+
+test('a billed Time entry that stayed is named as the reason', () => {
+  expect(
+    outcomeText('undo', {
+      outcome: 'partly',
+      action,
+      turned: 2,
+      kept: 1,
+      reason: 'billed',
+      waiting: 0,
+      notifies: false,
+    }).message,
+  ).toBe('Undid 2 of 3 Time entry changes. 1 is billed already and was left as it is.')
+})

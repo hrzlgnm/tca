@@ -5702,7 +5702,9 @@
     font-size: 12.5px;
   }
   .toast.toast-error {
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    /* One row, with one button or two. */
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-auto-flow: column;
     background: var(--surface);
     color: var(--fg);
     border: 1px solid var(--danger);

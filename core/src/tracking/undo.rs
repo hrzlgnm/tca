@@ -31,9 +31,21 @@ struct Part {
     /// The entry before the action and after it; `None` where there is none.
     before: Option<StoredTimeEntry>,
     after: Option<StoredTimeEntry>,
+    /// The entry it deleted was on a bill: booked again, it would be billed
+    /// a second time.
+    billed: bool,
     /// Reversing it was tried and not answered. For an entry to book again,
     /// the ids Clockodo listed before that.
     tried: Option<Vec<i64>>,
+}
+
+/// What a write did to one Time entry, which had a side `None` where there
+/// was none.
+pub(super) struct Change {
+    pub before: Option<StoredTimeEntry>,
+    pub after: Option<StoredTimeEntry>,
+    /// The entry it deleted was on a bill.
+    pub billed: bool,
 }
 
 /// Why a part was not reversed.
@@ -101,11 +113,13 @@ fn same(one: &StoredTimeEntry, other: &StoredTimeEntry) -> bool {
 pub(super) fn saved(
     store: &Mutex<Store>,
     entry: &StoredTimeEntry,
-    changes: Vec<(Option<StoredTimeEntry>, Option<StoredTimeEntry>)>,
+    changes: Vec<Change>,
     connection: &Connection<'_>,
 ) -> Result<Option<u32>, ApiError> {
     let kind = match changes.first() {
-        Some((Some(_), _)) => ActionKind::EditEntry,
+        Some(Change {
+            before: Some(_), ..
+        }) => ActionKind::EditEntry,
         _ => ActionKind::BookEntry,
     };
     record(store, kind, title(entry), changes, connection)
@@ -114,15 +128,15 @@ pub(super) fn saved(
 /// Records the deletion of `entry`.
 pub(super) fn deleted(
     store: &Mutex<Store>,
-    entry: StoredTimeEntry,
+    gone: Change,
     connection: &Connection<'_>,
 ) -> Result<Option<u32>, ApiError> {
-    let title = title(&entry);
+    let title = gone.before.as_ref().map_or_else(String::new, title);
     record(
         store,
         ActionKind::DeleteEntry,
         title,
-        vec![(Some(entry), None)],
+        vec![gone],
         connection,
     )
 }
@@ -131,7 +145,7 @@ fn record(
     store: &Mutex<Store>,
     kind: ActionKind,
     title: String,
-    changes: Vec<(Option<StoredTimeEntry>, Option<StoredTimeEntry>)>,
+    changes: Vec<Change>,
     connection: &Connection<'_>,
 ) -> Result<Option<u32>, ApiError> {
     let store = lock(store);
@@ -145,11 +159,14 @@ fn record(
     let parts: Vec<Part> = changes
         .into_iter()
         // A save that changed nothing is no action.
-        .filter(|change| !matches!(change, (Some(before), Some(after)) if same(before, after)))
-        .map(|(before, after)| Part {
+        .filter(|change| {
+            !matches!((&change.before, &change.after), (Some(before), Some(after)) if same(before, after))
+        })
+        .map(|change| Part {
             user,
-            before,
-            after,
+            before: change.before,
+            after: change.after,
+            billed: change.billed,
             tried: None,
         })
         .collect();
@@ -318,6 +335,9 @@ fn reverse(
         Ok(())
     };
     ours()?;
+    if part.billed {
+        return Err(Stop::Refused(Refusal::Billed));
+    }
     let edit_lock = lock(store).edit_lock().map_err(ApiError::from)?;
     for entry in [&part.before, &part.after].into_iter().flatten() {
         if spans_days(entry.since, entry.until, zone) {
@@ -456,6 +476,7 @@ impl Part {
             user: self.user,
             before: self.after.clone(),
             after: restored,
+            billed: false,
             tried: None,
         })
     }

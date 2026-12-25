@@ -70,6 +70,8 @@ function leftOver(kept: number, kind: ActionKind, reason: Refusal | null | undef
       return `${kept} ${one ? 'was' : 'were'} changed since and ${one ? 'was' : 'were'} kept.`
     case 'gone':
       return `${kept} ${one ? 'was' : 'were'} already gone.`
+    case 'billed':
+      return `${kept} ${one ? 'is' : 'are'} billed already and ${one ? 'was' : 'were'} left as ${one ? 'it is' : 'they are'}.`
     case 'unsupported':
       if (isEntry(kind))
         return `${kept} ${one ? 'has' : 'have'} no customer or no service to book ${one ? 'it' : 'them'} on.`
