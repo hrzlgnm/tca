@@ -207,6 +207,9 @@ importers:
         specifier: ^2.1.5
         version: 2.1.5
     devDependencies:
+      '@minikin_/crapts':
+        specifier: 0.2.0
+        version: 0.2.0
       '@sveltejs/vite-plugin-svelte':
         specifier: 7.4.0
         version: 7.4.0(svelte@5.63.0)(vite@8.4.5(@types/node@26.6.12))
@@ -308,6 +311,44 @@ packages:
 
   '@mdi/js@7.4.47':
     resolution: {integrity: sha512-KPnNOtm5i2pMabqZxpUz7iQf+mfrYZyKCZ8QNz85czgEt7cuHcGorWfdzUMWYA0SD+a6Hn4FmJ+YhzzzjkTZrQ==}
+
+  '@minikin_/crapts-darwin-arm64@0.2.0':
+    resolution: {integrity: sha512-SofgkV+x6fIMuvBeFApHqfKTboUVqtUwI2fVq1iJdlbg6GZ5FBEKnpLd0Wa4v5MjfDGi2SmGR8xyQfASxwSOAQ==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@minikin_/crapts-darwin-x64@0.2.0':
+    resolution: {integrity: sha512-eZu1rGB5oz017dT9Gdh+2yRPcr4ENLdn9hO0c2TAOXXSDwyxMhCGwbX4i+y6puhfNKHjJRuZUVuOtLzZKHJxig==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@minikin_/crapts-linux-arm64-gnu@0.2.0':
+    resolution: {integrity: sha512-QPGikOMSOOumqueqK2mptvxT2dZKUquBL/rdkHPib81L/pEuyeKf6XKMLlcP1jSKQMMzHJiHfARSvqNQmM5n8Q==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@minikin_/crapts-linux-x64-gnu@0.2.0':
+    resolution: {integrity: sha512-U8q3IT6NjNHRAi9iU0gmgSb8Mh/fk//yfXBBD4ILtBlDbyh5HArJIBIDAQPFS13Ag+AW7wJuMxR2boz5YZ5/+w==}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@minikin_/crapts-linux-x64-musl@0.2.0':
+    resolution: {integrity: sha512-wD3fMM6kKjFMkv7jhmOK9VfHR6OP+dEWybjpkuZ1W+IpcI2Waul0aqVIHNHzTGVSp8LSrvPqZ+b6Jenb8MjBLw==}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@minikin_/crapts-win32-x64-msvc@0.2.0':
+    resolution: {integrity: sha512-/awEPTguHlgd9yEMI9wDyCWIFA3jVL0KSG5X3OcOL5a602nlru8lOg3y64adDfRU1Q/qjpxUp7kv5sQlPQo1yA==}
+    cpu: [x64]
+    os: [win32]
+
+  '@minikin_/crapts@0.2.0':
+    resolution: {integrity: sha512-Rq1lABFTvbnsLEwB3WZnVmfWyR1RlBjxIoLs7Bikn7l/KGDAgzMqFDS3T597Ok+l6Q5ZNTcJ+y0AmZV9KF8ZzQ==}
+    engines: {node: '>=18'}
+    hasBin: true
 
   '@oxc-project/types@0.163.0':
     resolution: {integrity: sha512-qhrnX/CaAe5hmDfzReWpZifJ7hJ7hfR4ChsDF355GjyoQAJjB2wXy5aFvJqpNCu1sEevUO45REl7JgtF1X+y8w==}
@@ -1146,6 +1187,33 @@ snapshots:
       '@jridgewell/sourcemap-codec': 1.6.0
 
   '@mdi/js@7.4.47': {}
+
+  '@minikin_/crapts-darwin-arm64@0.2.0':
+    optional: true
+
+  '@minikin_/crapts-darwin-x64@0.2.0':
+    optional: true
+
+  '@minikin_/crapts-linux-arm64-gnu@0.2.0':
+    optional: true
+
+  '@minikin_/crapts-linux-x64-gnu@0.2.0':
+    optional: true
+
+  '@minikin_/crapts-linux-x64-musl@0.2.0':
+    optional: true
+
+  '@minikin_/crapts-win32-x64-msvc@0.2.0':
+    optional: true
+
+  '@minikin_/crapts@0.2.0':
+    optionalDependencies:
+      '@minikin_/crapts-darwin-arm64': 0.2.0
+      '@minikin_/crapts-darwin-x64': 0.2.0
+      '@minikin_/crapts-linux-arm64-gnu': 0.2.0
+      '@minikin_/crapts-linux-x64-gnu': 0.2.0
+      '@minikin_/crapts-linux-x64-musl': 0.2.0
+      '@minikin_/crapts-win32-x64-msvc': 0.2.0
 
   '@oxc-project/types@0.163.0': {}
 

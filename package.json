@@ -16,6 +16,7 @@
     "tauri": "tauri"
   },
   "devDependencies": {
+    "@minikin_/crapts": "0.2.0",
     "@sveltejs/vite-plugin-svelte": "7.4.0",
     "@tauri-apps/cli": "2.13.1",
     "@testing-library/svelte": "5.4.2",
