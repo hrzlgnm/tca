@@ -82,6 +82,8 @@ interface Served {
   /** An entry Clockodo created before its answer arrived (#221): a range
    * read lists it while the booking is still in flight. */
   landedBeforeAnswer?: TimeEntryView
+  /** The action `delete_time_entry` answers with, for Undo. */
+  deleteUndo?: number
   /** Holds `delete_time_entry` answers until resolved (#221). */
   deleteGate?: Promise<void>
   /** Occurrences on a hidden Calendar: left out of the range, but found
@@ -243,7 +245,7 @@ function serve(served: Served) {
       const remove = () => {
         const index = live.findIndex((one) => one.id === entryId)
         if (index >= 0) live.splice(index, 1)
-        return null
+        return served.deleteUndo ?? null
       }
       if (
         served.deleteError &&
@@ -1827,7 +1829,16 @@ test('booking over a smaller entry offers to delete it, and does (#616)', async 
   await waitFor(() => expect(screen.queryByRole('button', { name: /Stand-up/ })).toBeNull())
 })
 
-test('the toasts after booking and deleting offer Undo (#683)', async () => {
+test('the toast after deleting offers Undo (#683)', async () => {
+  serve({ tracker: ada, entries: [mockups, review], pickers: entryPickers, deleteUndo: 5 })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: /Mockups/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+  await screen.findByText('Deleted the Time entry')
+  expect(screen.getByRole('button', { name: /^Undo/ })).toBeTruthy()
+})
+
+test('the toast after booking offers Undo (#683)', async () => {
   const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T12:00:00Z')
   serve({
     tracker: ada,

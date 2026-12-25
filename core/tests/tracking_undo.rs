@@ -606,6 +606,29 @@ fn an_entry_changed_or_deleted_elsewhere_refuses_the_undo() {
     assert_eq!(world.undoable(), None);
 }
 
+/// The lane may show an entry as it was before it moved in Clockodo.
+#[test]
+fn an_entry_moved_before_the_edit_lock_or_over_midnight_is_not_deleted() {
+    for (since, until, seconds) in [
+        ("2026-12-13T23:00:00Z", "2026-12-13T23:15:00Z", 900),
+        ("2026-12-14T23:00:00Z", "2026-12-15T01:00:00Z", 7200),
+    ] {
+        let world = world();
+        let booked = world.book("Standup", "08:00", "08:15", vec![]);
+        let mut clockodo = lock(&world.clockodo);
+        clockodo.edit_lock = Some("2026-12-14");
+        let entry = clockodo.entries.get_mut(&900).unwrap();
+        entry["time_since"] = since.into();
+        entry["time_until"] = until.into();
+        entry["duration"] = seconds.into();
+        drop(clockodo);
+        world.tracker.refresh_edit_lock(&world.store).unwrap();
+        tracking::delete_time_entry(&world.tracker, &world.store, booked.entry.id, "UTC")
+            .unwrap_err();
+        assert_eq!(lock(&world.clockodo).entries.len(), 1, "{since}");
+    }
+}
+
 #[test]
 fn clockodos_rules_refuse_the_undo_for_good() {
     // On a bill.

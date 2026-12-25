@@ -25,7 +25,7 @@ test('a Time entry Undo says what Clockodo did', () => {
 test('a partly done Undo of a covering save counts its Time entries', () => {
   const partly = { outcome: 'partly', action, turned: 2, kept: 0, waiting: 1 } as const
   expect(outcomeText('undo', { ...partly, reason: null, notifies: false }).message).toBe(
-    'Undid 2 of 3 Time entry changes. 1 could not be reached: undo again to retry.',
+    "Undid 2 of 3 Time entry changes. 1 couldn't be changed yet: undo again later.",
   )
 })
 
