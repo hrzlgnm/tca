@@ -6,6 +6,7 @@
 
 use std::{
     collections::HashMap,
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -118,6 +119,41 @@ impl ReminderRuntime {
         lock(&self.summaries).remove(&id);
     }
 
+    /// Keeps what a notification covers before it shows, so a tap right away
+    /// finds it.
+    fn showing(&self, notification: &Notification) {
+        if notification.summary {
+            self.hold_summary(notification.id, notification.reminders.clone());
+        } else if let Some(reminder) = notification.reminders.first() {
+            self.remember(notification.id, reminder.clone());
+        }
+    }
+
+    /// Reports to the planner whether a notification showed. One that didn't
+    /// can't be tapped, so what it covers is forgotten.
+    fn settle(
+        &self,
+        planner: &mut Planner,
+        store: &Mutex<Store>,
+        notification: &Notification,
+        shown: bool,
+    ) {
+        let id = notification.id;
+        if shown {
+            planner.shown(id);
+            if notification.summary {
+                self.remember_summary(id, notification.reminders.clone());
+            }
+            return;
+        }
+        if notification.summary {
+            self.forget_summary(id);
+        } else {
+            self.forget(id);
+        }
+        planner.failed(store, id);
+    }
+
     fn is_summary(&self, id: i32) -> bool {
         lock(&self.summaries).contains_key(&id)
     }
@@ -154,18 +190,28 @@ fn sleep_for(now: Timestamp, upcoming: Option<Timestamp>, cap: Duration) -> Dura
 }
 
 fn display_zone() -> String {
-    if let Ok(zone) = std::env::var("TZ")
+    zone_named_by(
+        std::env::var("TZ").ok().as_deref(),
+        std::fs::read_to_string("/etc/timezone").ok().as_deref(),
+        std::fs::read_link("/etc/localtime").ok().as_deref(),
+    )
+}
+
+/// The first of `TZ`, `/etc/timezone` and the `/etc/localtime` link that
+/// names a zone.
+fn zone_named_by(tz: Option<&str>, timezone: Option<&str>, localtime: Option<&Path>) -> String {
+    if let Some(zone) = tz
         && !zone.is_empty()
     {
         return zone.trim_start_matches(':').to_owned();
     }
-    if let Ok(zone) = std::fs::read_to_string("/etc/timezone") {
+    if let Some(zone) = timezone {
         let zone = zone.trim();
         if !zone.is_empty() {
             return zone.to_owned();
         }
     }
-    if let Ok(link) = std::fs::read_link("/etc/localtime") {
+    if let Some(link) = localtime {
         let path = link.to_string_lossy();
         if let Some(zone) = path.rsplit_once("/zoneinfo/").map(|(_, zone)| zone)
             && !zone.is_empty()
@@ -213,17 +259,11 @@ fn show(
     notification: &Notification,
     sound: Option<&'static str>,
 ) {
-    let id = notification.id;
-    if notification.summary {
-        // Known before it shows, so a tap right away lists them.
-        runtime.hold_summary(id, notification.reminders.clone());
-    } else if let Some(reminder) = notification.reminders.first() {
-        runtime.remember(id, reminder.clone());
-    }
+    runtime.showing(notification);
     let mut builder = app
         .notification()
         .builder()
-        .id(id)
+        .id(notification.id)
         .title(notification.title.clone());
     if !notification.body.is_empty() {
         builder = builder.body(notification.body.clone());
@@ -231,28 +271,20 @@ fn show(
     if let Some(name) = sound {
         builder = builder.sound(name);
     }
-    // A summary's own tap opens the list; only a single Reminder has the
-    // Snooze, Dismiss and meeting actions.
-    if !notification.summary {
-        builder = builder.action_type_id(if notification.meeting {
-            "tca-reminder-meeting"
-        } else {
-            "tca-reminder"
-        });
+    if let Some(actions) = actions_of(notification) {
+        builder = builder.action_type_id(actions);
     }
-    if builder.show().is_ok() {
-        planner.shown(id);
-        if notification.summary {
-            runtime.remember_summary(id, notification.reminders.clone());
-        }
-    } else {
-        if notification.summary {
-            // Never shown: nothing can tap it, and none was shown.
-            runtime.forget_summary(id);
-        } else {
-            runtime.forget(id);
-        }
-        planner.failed(store, id);
+    let shown = builder.show().is_ok();
+    runtime.settle(planner, store, notification, shown);
+}
+
+/// The buttons a notification gets. A summary's own tap opens the list; only
+/// a single Reminder has the Snooze, Dismiss and meeting actions.
+fn actions_of(notification: &Notification) -> Option<&'static str> {
+    match (notification.summary, notification.meeting) {
+        (true, _) => None,
+        (false, true) => Some("tca-reminder-meeting"),
+        (false, false) => Some("tca-reminder"),
     }
 }
 
@@ -711,5 +743,126 @@ mod tests {
         assert_eq!(sleep_for(now, at("2026-12-16T18:00:00Z"), cap), cap);
         assert_eq!(sleep_for(now, at("2026-12-16T17:59:59Z"), cap), cap);
         assert_eq!(sleep_for(now, None, cap), cap);
+    }
+
+    #[test]
+    fn the_zone_comes_from_tz_then_etc_timezone_then_the_localtime_link() {
+        let berlin = Some(Path::new("/usr/share/zoneinfo/Europe/Berlin"));
+        let paris = Some("Europe/Paris\n");
+        assert_eq!(
+            zone_named_by(Some("Asia/Tokyo"), paris, berlin),
+            "Asia/Tokyo"
+        );
+        assert_eq!(
+            zone_named_by(Some(":Asia/Tokyo"), paris, berlin),
+            "Asia/Tokyo"
+        );
+        assert_eq!(zone_named_by(Some(""), paris, berlin), "Europe/Paris");
+        assert_eq!(zone_named_by(None, paris, berlin), "Europe/Paris");
+        assert_eq!(zone_named_by(None, Some("\n"), berlin), "Europe/Berlin");
+        assert_eq!(zone_named_by(None, None, berlin), "Europe/Berlin");
+        // A copied file or a link elsewhere names no zone.
+        let elsewhere = Some(Path::new("/etc/my-zone"));
+        assert_eq!(zone_named_by(None, None, elsewhere), "UTC");
+        assert_eq!(zone_named_by(None, None, None), "UTC");
+    }
+
+    /// A store with an Event for each of `uids` whose Reminder is due at
+    /// 09:50, and a planner that has yet to plan it.
+    fn due(uids: &[&str]) -> (tempfile::TempDir, Mutex<Store>, Planner) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = store
+            .add_account(&tca_core::store::NewAccount {
+                base_url: "https://dav.example.org/".into(),
+                username: "me".into(),
+                email_address: "me@example.org".into(),
+            })
+            .unwrap();
+        let calendar = store.add_calendar(account, "/work/", "Work").unwrap();
+        for uid in uids {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\n\
+                 DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:{uid}\r\n\
+                 BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            store
+                .record_server_copy(
+                    calendar,
+                    &format!("/work/{uid}.ics"),
+                    Some("\"1\""),
+                    raw.as_bytes(),
+                )
+                .unwrap();
+        }
+        let planner = Planner::new("2026-12-14T09:49:00Z".parse().unwrap(), REFRESH);
+        (dir, Mutex::new(store), planner)
+    }
+
+    fn planned(planner: &mut Planner, store: &Mutex<Store>, now: &str) -> Vec<Notification> {
+        planner
+            .plan(Some(store), now.parse().unwrap(), "UTC")
+            .notifications
+    }
+
+    #[test]
+    fn a_reminder_that_fails_to_show_is_forgotten_and_shown_once_more() {
+        let runtime = ReminderRuntime::new();
+        let (_dir, store, mut planner) = due(&["a@tca"]);
+        let first = planned(&mut planner, &store, "2026-12-14T09:51:00Z");
+        assert_eq!(first.len(), 1);
+
+        runtime.showing(&first[0]);
+        assert_eq!(runtime.identity(first[0].id).unwrap().uid, "a@tca");
+        runtime.settle(&mut planner, &store, &first[0], false);
+        assert_eq!(runtime.identity(first[0].id), None);
+
+        let again = planned(&mut planner, &store, "2026-12-14T09:51:15Z");
+        assert_eq!(again.len(), 1);
+        runtime.showing(&again[0]);
+        runtime.settle(&mut planner, &store, &again[0], true);
+        // Kept, so Snooze and Dismiss know their Reminder.
+        assert_eq!(runtime.identity(again[0].id).unwrap().uid, "a@tca");
+        assert!(planned(&mut planner, &store, "2026-12-14T09:51:30Z").is_empty());
+    }
+
+    #[test]
+    fn a_summary_lists_its_reminders_once_shown_and_nothing_if_it_failed() {
+        for shown in [true, false] {
+            let runtime = ReminderRuntime::new();
+            let (_dir, store, mut planner) = due(&["a@tca", "b@tca", "c@tca", "d@tca"]);
+            let plan = planned(&mut planner, &store, "2026-12-14T09:51:00Z");
+            assert_eq!(plan.len(), 1);
+            let summary = &plan[0];
+
+            runtime.showing(summary);
+            assert_eq!(runtime.summary(summary.id).len(), 4);
+            runtime.settle(&mut planner, &store, summary, shown);
+            assert_eq!(runtime.summary(summary.id).len(), if shown { 4 } else { 0 });
+        }
+    }
+
+    #[test]
+    fn only_a_single_reminder_has_buttons_and_joining_needs_a_meeting() {
+        let notification = |summary, meeting| Notification {
+            id: 1,
+            title: "Standup".into(),
+            body: String::new(),
+            meeting,
+            summary,
+            reminders: vec![listed("a")],
+        };
+        assert_eq!(
+            actions_of(&notification(false, false)),
+            Some("tca-reminder")
+        );
+        assert_eq!(
+            actions_of(&notification(false, true)),
+            Some("tca-reminder-meeting")
+        );
+        assert_eq!(actions_of(&notification(true, true)), None);
+        assert_eq!(actions_of(&notification(true, false)), None);
     }
 }
