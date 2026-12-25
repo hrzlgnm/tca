@@ -77,7 +77,7 @@ pub fn start(app: &tauri::App) -> tauri::Result<()> {
                     background.queue_all(false);
                 }
             }
-            QUIT_ID => app.exit(0),
+            QUIT_ID => exit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -105,6 +105,18 @@ pub fn start(app: &tauri::App) -> tauri::Result<()> {
 /// `--hidden` launch must still show it.
 pub fn present(app: &AppHandle) -> bool {
     app.try_state::<TrayStatus>().is_some()
+}
+
+/// Ends tca, for the tray's Quit and the command palette's alike. The exit
+/// code tells it from a closed window, which leaves tca in the tray.
+fn exit(app: &AppHandle) {
+    app.exit(0);
+}
+
+/// "Quit" from the command palette: ends tca at once, with a tray or without.
+#[tauri::command]
+pub fn quit(app: AppHandle) {
+    exit(&app);
 }
 
 /// Shows the main window, raising it over others: the tray's "Open" and
