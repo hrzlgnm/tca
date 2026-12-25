@@ -614,7 +614,7 @@ impl BackgroundSync {
         self.announce(match sync_error {
             None => reports.iter().map(|report| report.calendar.raw()).collect(),
             Some(err) => {
-                settle_failure(setup, store, stored, credentials, &err);
+                handle_failure(setup, store, stored, credentials, &err);
                 account_calendar_ids(store, account)
             }
         });
@@ -795,19 +795,21 @@ fn refresh_calendar_list(
         Ok(report) => return Some(report.calendars),
         Err(err) => err,
     };
-    settle_failure(setup, store, stored, credentials, &err);
-    match err {
-        SyncError::Unauthorized | SyncError::Store(_) => None,
-        _ => Some(Vec::new()),
+    if let SyncError::Store(err) = err {
+        // The store's own error: its kind says more than the sync's.
+        warn(Category::Sync, credentials.account, &err);
+        return None;
     }
+    handle_failure(setup, store, stored, credentials, &err);
+    (!matches!(err, SyncError::Unauthorized)).then(Vec::new)
 }
 
-/// Logs what ended a run. A refused login needs no record: the core marked
+/// Logs what went wrong in a run. A refused login needs no record: the core marked
 /// the Account needs-login. But `log_in_again` may have succeeded with a new
 /// password while this run was in flight; clear the stale mark so the
 /// follow-up runs. (An authorized follow-up clears a stale mark on its own
 /// even for the same password, see [`login_for_run`].)
-fn settle_failure(
+fn handle_failure(
     setup: &AccountSetup,
     store: &Mutex<Store>,
     stored: &NewAccount,
@@ -909,15 +911,17 @@ pub fn acknowledge_sync_outcome(background: SharedSync<'_>, id: u64) {
 mod tests {
     use std::{
         cell::RefCell,
+        collections::HashMap,
         io::{Read, Write},
         net::TcpListener,
+        path::PathBuf,
         sync::{Arc, Mutex},
     };
 
-    use keyring_core::{CredentialStore, mock};
+    use keyring_core::{CredentialStore, Entry, api::CredentialStoreApi, mock};
     use tca_core::{
         account::AccountSetup,
-        logging::{self, Field},
+        logging::{self, Category, Field, Level},
         mutex::lock,
         store::{AccountId, CalendarId, NewAccount, Store},
         sync::{
@@ -928,7 +932,7 @@ mod tests {
 
     use super::{
         Activity, PendingOutcomes, RunLogin, Schedule, Source, Trigger, changes_in, drain,
-        login_for_run, owning_sources, refresh_calendar_list, settle_failure,
+        handle_failure, login_for_run, owning_sources, refresh_calendar_list,
     };
 
     fn account(raw: i64) -> Source {
@@ -1242,7 +1246,7 @@ mod tests {
     }
 
     impl World {
-        fn entry(&self) -> keyring_core::Entry {
+        fn entry(&self) -> Entry {
             self.keyring
                 .build("tca-test", "me@https://dav.example.org/", None)
                 .unwrap()
@@ -1270,7 +1274,7 @@ mod tests {
                 username: self.stored.username.clone(),
                 password: password.into(),
             };
-            let settle = || settle_failure(&self.setup, &self.store, &self.stored, &used, err);
+            let settle = || handle_failure(&self.setup, &self.store, &self.stored, &used, err);
             logging::capture(settle).1
         }
     }
@@ -1320,6 +1324,51 @@ mod tests {
         assert!(matches!(world.login(AFTER_LOGIN), RunLogin::Skip));
     }
 
+    /// A keyring that takes long enough for the user to remove the Account.
+    struct SlowKeyring {
+        inner: Arc<CredentialStore>,
+        db: PathBuf,
+        account: AccountId,
+    }
+
+    impl CredentialStoreApi for SlowKeyring {
+        fn vendor(&self) -> String {
+            self.inner.vendor()
+        }
+
+        fn id(&self) -> String {
+            self.inner.id()
+        }
+
+        fn build(
+            &self,
+            service: &str,
+            user: &str,
+            modifiers: Option<&HashMap<&str, &str>>,
+        ) -> keyring_core::Result<Entry> {
+            let mut store = Store::open(&self.db).unwrap();
+            store.remove_account(self.account).unwrap();
+            self.inner.build(service, user, modifiers)
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn an_account_removed_while_its_password_is_read_is_not_synced() {
+        let world = world();
+        let keyring: Arc<CredentialStore> = Arc::new(SlowKeyring {
+            inner: Arc::clone(&world.keyring),
+            db: world._dir.path().join("tca.db"),
+            account: world.account,
+        });
+        let setup = AccountSetup::new(Some(keyring), "tca-test");
+        let login = login_for_run(&setup, &world.store, world.account, PLAIN);
+        assert!(matches!(login, RunLogin::Skip));
+    }
+
     /// A run's 401 is about the password it used. Once the user has logged
     /// in with another one, the mark it left must not stop the next run.
     #[test]
@@ -1338,6 +1387,10 @@ mod tests {
         let world = world();
         let records = world.settle("old", &SyncError::Rejected(409));
         assert_eq!(records.len(), 1);
+        assert_eq!(
+            (records[0].level, records[0].category),
+            (Level::Warn, Category::Sync)
+        );
         assert_eq!(
             records[0].fields,
             [
@@ -1394,6 +1447,47 @@ mod tests {
         assert!(!world.needs_login());
         assert_eq!(refreshed("401 Unauthorized"), None);
         assert!(world.needs_login());
+    }
+
+    /// The store refuses the needs-login mark a 401 leaves.
+    #[test]
+    fn a_broken_store_ends_the_run_and_the_log_says_what_broke() {
+        let world = world();
+        rusqlite::Connection::open(world._dir.path().join("tca.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER broken BEFORE UPDATE ON accounts
+                 BEGIN SELECT RAISE(ABORT, 'broken'); END",
+            )
+            .unwrap();
+        let credentials = Credentials {
+            account: world.account,
+            base_url: server_answering("401 Unauthorized"),
+            username: "me".into(),
+            password: "current".into(),
+        };
+        let (changes, records) = logging::capture(|| {
+            refresh_calendar_list(
+                &Sync::new(),
+                &world.setup,
+                &world.store,
+                &world.stored,
+                &credentials,
+            )
+        });
+        assert_eq!(changes, None);
+        let warned: Vec<_> = records
+            .iter()
+            .filter(|record| record.level == Level::Warn && record.category == Category::Sync)
+            .collect();
+        assert_eq!(warned.len(), 1, "{records:?}");
+        assert_eq!(
+            warned[0].fields,
+            [
+                Field::Kind("store_sqlite"),
+                Field::Id("account", world.account.raw()),
+            ]
+        );
     }
 
     #[test]

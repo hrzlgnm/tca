@@ -131,7 +131,7 @@ impl ReminderRuntime {
 
     /// Reports to the planner whether a notification showed. One that didn't
     /// can't be tapped, so what it covers is forgotten.
-    fn settle(
+    fn report_shown(
         &self,
         planner: &mut Planner,
         store: &Mutex<Store>,
@@ -275,7 +275,7 @@ fn show(
         builder = builder.action_type_id(actions);
     }
     let shown = builder.show().is_ok();
-    runtime.settle(planner, store, notification, shown);
+    runtime.report_shown(planner, store, notification, shown);
 }
 
 /// The buttons a notification gets. A summary's own tap opens the list; only
@@ -816,31 +816,46 @@ mod tests {
 
         runtime.showing(&first[0]);
         assert_eq!(runtime.identity(first[0].id).unwrap().uid, "a@tca");
-        runtime.settle(&mut planner, &store, &first[0], false);
+        runtime.report_shown(&mut planner, &store, &first[0], false);
         assert_eq!(runtime.identity(first[0].id), None);
 
         let again = planned(&mut planner, &store, "2026-12-14T09:51:15Z");
         assert_eq!(again.len(), 1);
         runtime.showing(&again[0]);
-        runtime.settle(&mut planner, &store, &again[0], true);
+        runtime.report_shown(&mut planner, &store, &again[0], true);
         // Kept, so Snooze and Dismiss know their Reminder.
         assert_eq!(runtime.identity(again[0].id).unwrap().uid, "a@tca");
         assert!(planned(&mut planner, &store, "2026-12-14T09:51:30Z").is_empty());
     }
 
     #[test]
-    fn a_summary_lists_its_reminders_once_shown_and_nothing_if_it_failed() {
+    fn a_shown_summary_replaces_the_oldest_and_a_failed_one_is_shown_once_more() {
         for shown in [true, false] {
             let runtime = ReminderRuntime::new();
+            let older = -(SUMMARIES_KEPT as i32)..0;
+            for id in older.clone() {
+                runtime.remember_summary(id, vec![listed("older")]);
+            }
             let (_dir, store, mut planner) = due(&["a@tca", "b@tca", "c@tca", "d@tca"]);
             let plan = planned(&mut planner, &store, "2026-12-14T09:51:00Z");
             assert_eq!(plan.len(), 1);
             let summary = &plan[0];
 
             runtime.showing(summary);
-            assert_eq!(runtime.summary(summary.id).len(), 4);
-            runtime.settle(&mut planner, &store, summary, shown);
-            assert_eq!(runtime.summary(summary.id).len(), if shown { 4 } else { 0 });
+            assert_eq!(runtime.summary(summary.id).len(), 4, "a tap finds them");
+            runtime.report_shown(&mut planner, &store, summary, shown);
+
+            let kept = older.filter(|id| !runtime.summary(*id).is_empty()).count();
+            let again = planned(&mut planner, &store, "2026-12-14T09:51:15Z");
+            if shown {
+                assert_eq!(runtime.summary(summary.id).len(), 4);
+                assert_eq!(kept, SUMMARIES_KEPT - 1);
+                assert!(again.is_empty());
+            } else {
+                assert!(runtime.summary(summary.id).is_empty());
+                assert_eq!(kept, SUMMARIES_KEPT);
+                assert_eq!(again.len(), 1);
+            }
         }
     }
 
