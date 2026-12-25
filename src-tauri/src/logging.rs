@@ -471,8 +471,12 @@ mod tests {
         .map(|(name, kind)| (logged(name), kind));
         drop(std::panic::take_hook());
         for (line, kind) in lines {
-            assert!(line.contains(&format!("thread={kind}")), "{line}");
-            assert!(line.contains("payload=6"), "{line}");
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            assert!(
+                fields.contains(&format!("thread={kind}").as_str()),
+                "{line}"
+            );
+            assert!(fields.contains(&"payload=6B"), "{line}");
             assert!(!line.contains("CANARY"), "{line}");
         }
     }
