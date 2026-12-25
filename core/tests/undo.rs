@@ -2976,6 +2976,96 @@ fn an_undo_attendees_never_see_does_not_claim_to_tell_them() {
     assert!(!notifies(&world.try_undo().outcome));
 }
 
+/// The user's own mark on one Occurrence makes an Override of it, which its
+/// attendees need not hear of. A new title for it is news.
+#[test]
+fn only_what_attendees_see_of_an_occurrence_makes_its_undo_a_revision() {
+    let series = SERIES.replace("SUMMARY:", &format!("{ME}SUMMARY:"));
+    let mark = EventFields {
+        categories: Some(vec!["Deep work".into()]),
+        ..EventFields::default()
+    };
+    for (fields, news) in [(mark, false), (titled("Once"), true)] {
+        let world = meeting_world(&series);
+        world.change(&world.on(15), Scope::ThisOne, &fields);
+        for direction in [Direction::Undo, Direction::Redo, Direction::Undo] {
+            world.push();
+            let before = sequence(&world.on_server()[0]);
+            assert_eq!(notifies(&world.turn(direction).outcome), news);
+            world.push();
+            world.settled();
+            let raw = world.on_server().remove(0);
+            assert_eq!(sequence(&raw) > before, news, "{raw}");
+            assert_eq!(
+                raw.contains("Deep work"),
+                !news && direction == Direction::Redo
+            );
+        }
+    }
+}
+
+/// Nobody was asked yet, so nobody is asked again.
+#[test]
+fn a_meeting_that_was_never_sent_comes_back_as_it_was() {
+    let acts: [fn(&World); 2] = [
+        |world| {
+            world.delete(&world.id("n@tca"));
+            assert!(!notifies(&world.try_undo().outcome));
+        },
+        |world| {
+            assert!(!notifies(&world.try_undo().outcome));
+            assert!(!notifies(&world.turn(Direction::Redo).outcome));
+        },
+    ];
+    for act in acts {
+        let world = meeting_world(&meeting());
+        let file = meeting().replace("m@tca", "n@tca");
+        contract::import_ics(
+            &mut lock(&world.store),
+            world.cal.raw(),
+            file.as_bytes(),
+            "UTC",
+        )
+        .unwrap();
+        let sent_as = |world: &World| {
+            let store = lock(&world.store);
+            let there = store.local_event(world.cal, "n@tca").unwrap().unwrap();
+            String::from_utf8(there.event.to_bytes()).unwrap()
+        };
+        let imported = sent_as(&world);
+        act(&world);
+        assert_eq!(sent_as(&world), imported);
+        world.push();
+        world.settled();
+        assert_eq!(world.on_server().len(), 2);
+
+        // Once sent, a deletion is a cancellation: they are asked again.
+        world.delete(&world.id("n@tca"));
+        world.push();
+        assert!(notifies(&world.try_undo().outcome));
+        assert!(sent_as(&world).contains("PARTSTAT=NEEDS-ACTION"));
+        assert!(sequence(&sent_as(&world)) > sequence(&imported) + 1);
+    }
+}
+
+#[test]
+fn a_cancelled_meeting_deleted_again_before_its_undo_was_sent_still_tells() {
+    let world = meeting_world(&meeting());
+    world.delete(&world.id("m@tca"));
+    world.push();
+    assert!(world.on_server().is_empty());
+    assert!(notifies(&world.try_undo().outcome));
+    world.delete(&world.id("m@tca"));
+    assert!(notifies(&world.try_undo().outcome));
+    // Withdrawn, and asked for again.
+    world.turn(Direction::Redo);
+    assert!(notifies(&world.try_undo().outcome));
+    world.push();
+    world.settled();
+    let back = world.on_server().remove(0);
+    assert!(sequence(&back) > 4 && back.contains("PARTSTAT=NEEDS-ACTION"));
+}
+
 #[test]
 fn a_series_with_attendees_is_undone_in_every_scope() {
     let series = SERIES.replace("SUMMARY:", &format!("{ME}SUMMARY:"));

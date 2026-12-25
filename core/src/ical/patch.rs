@@ -9,9 +9,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Clock, EventResource, IcalCst, IcalItem, IcalLine, PARTSTAT, RSVP, TZID, bare_address,
+    Changes, Clock, EventResource, IcalCst, IcalItem, IcalLine, PARTSTAT, RSVP, TZID, bare_address,
     has_recurrence_id, identity_of, is_component, is_vevent, prop_line, set_param, set_prop,
-    shared_text,
 };
 
 /// Fields the server or the scheduling rules maintain: a change to one is
@@ -225,13 +224,6 @@ impl Patch {
         !self.is_empty() && self.fields.iter().all(|field| field.name == REMINDERS)
     }
 
-    /// Whether attendees get to see none of it.
-    pub(crate) fn only_own(&self) -> bool {
-        self.fields
-            .iter()
-            .all(|field| OWN.contains(&field.name.as_str()))
-    }
-
     /// Writes every field, or none: one that holds neither the value
     /// expected nor the one to write was changed by somebody else.
     pub(crate) fn apply(&self, event: &mut EventResource) -> Result<(), Clash> {
@@ -388,24 +380,41 @@ impl EventResource {
         if !was.organizer_with_attendees() && !self.organizer_with_attendees() {
             return;
         }
-        let before: Vec<String> = was.vevents().map(shared_text).collect();
-        // An Override that is gone leaves its Occurrence to the Series.
-        let left = was
-            .override_keys()
-            .any(|key| self.override_at(&key).is_none());
+        // One that has an Override on one side only is, on the other, what
+        // the Series gives.
+        let mut before: Vec<_> = was.vevents().map(shared).collect();
+        before.extend(self.override_keys().filter_map(|key| was.given(&key)));
+        let left = was.overrides().any(|gone| {
+            key_of(gone).is_some_and(|key| {
+                self.override_at(&key).is_none() && self.given(&key) != Some(shared(gone))
+            })
+        });
         let next = was.last_sequence().saturating_add(1).to_string();
         let primary = self.primary_mut();
-        if left || !before.contains(&shared_text(primary)) {
+        if left || !before.contains(&shared(primary)) {
             write_sequence(primary, &next);
         }
         for component in self.vevents_mut() {
-            if has_recurrence_id(component) && !before.contains(&shared_text(component)) {
+            if has_recurrence_id(component) && !before.contains(&shared(component)) {
                 write_sequence(component, &next);
             }
         }
     }
 
-    fn last_sequence(&self) -> u32 {
+    /// What the attendees see of the Occurrence `key` names where the Series
+    /// gives it, `None` if it does not or an Override stands there.
+    fn given(&self, key: &str) -> Option<Fields> {
+        if self.override_at(key).is_some() {
+            return None;
+        }
+        let mut event = self.clone();
+        event
+            .apply_override(key.rsplit(':').next()?, &Changes::default())
+            .ok()?;
+        event.override_at(key).map(shared)
+    }
+
+    pub(crate) fn last_sequence(&self) -> u32 {
         self.vevents()
             .filter_map(|event| {
                 let line = prop_line(event, "SEQUENCE")?;
@@ -524,21 +533,30 @@ fn compared(line: &str) -> String {
 }
 
 /// Every VEVENT's fields, sorted: their order is no content.
-fn whole(event: &EventResource) -> Vec<Vec<(String, Vec<String>)>> {
-    let mut all: Vec<_> = event
-        .vevents()
-        .map(|component| {
-            let mut fields = component_fields(component);
-            for (_, lines) in &mut fields {
-                lines.iter_mut().for_each(|line| *line = compared(line));
-                lines.sort();
-            }
-            fields.sort();
-            fields
-        })
-        .collect();
+fn whole(event: &EventResource) -> Vec<Fields> {
+    let mut all: Vec<_> = event.vevents().map(content).collect();
     all.sort();
     all
+}
+
+/// A VEVENT's fields as they are compared, sorted.
+type Fields = Vec<(String, Vec<String>)>;
+
+fn content(component: &IcalCst<'static>) -> Fields {
+    let mut fields = component_fields(component);
+    for (_, lines) in &mut fields {
+        lines.iter_mut().for_each(|line| *line = compared(line));
+        lines.sort();
+    }
+    fields.sort();
+    fields
+}
+
+/// [`content`] without the user's own marks: what the attendees see.
+fn shared(component: &IcalCst<'static>) -> Fields {
+    let mut fields = content(component);
+    fields.retain(|(name, _)| !OWN.contains(&name.as_str()));
+    fields
 }
 
 /// The fields that differ between two states of one component.
@@ -1039,6 +1057,46 @@ mod tests {
         // One that reads as another Occurrence is no obstacle.
         let mut now = daily("EXDATE:20261217T080000Z\r\n", "");
         undo.apply(&mut now).unwrap();
+    }
+
+    /// However the Occurrence is spelled: an Override that says what the Series
+    /// says is no revision, one that says more is.
+    #[test]
+    fn an_override_of_only_own_marks_is_no_revision() {
+        let series = |start: &str| {
+            event(&format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\nSEQUENCE:3\r\n\
+                 DTSTART{start}\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Standup\r\n\
+                 ORGANIZER:mailto:me@example.org\r\nATTENDEE:mailto:bob@example.org\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            ))
+        };
+        let own = Changes {
+            categories: Some(vec!["Deep work".into()]),
+            ..Changes::default()
+        };
+        let news = Changes {
+            summary: Some("Once".into()),
+            ..Changes::default()
+        };
+        for (start, id) in [
+            (":20261214T090000Z", "20261216T090000Z"),
+            (";TZID=Europe/Berlin:20261214T090000", "20261216T080000Z"),
+            (";VALUE=DATE:20261214", "20261216"),
+        ] {
+            let before = series(start);
+            for (changes, revises) in [(&own, false), (&news, true)] {
+                let mut after = before.clone();
+                after.apply_override(id, changes).unwrap();
+                let undo = Patch::between(&before, &after).reversed();
+                let mut now = after.clone();
+                let was = now.last_sequence();
+                undo.apply(&mut now).unwrap();
+                assert_eq!(now.overrides().count(), 0);
+                assert_eq!(now.last_sequence() > was, revises, "{start}");
+            }
+        }
     }
 
     #[test]

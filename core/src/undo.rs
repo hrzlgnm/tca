@@ -48,6 +48,9 @@ enum Step {
     Changed(Patch),
     Created(String),
     Removed(String),
+    /// Gone again before anything of it was sent, and never on the server
+    /// before that: no attendee ever knew of it.
+    Dropped(String),
     /// A Split took `head` off the Event, which now reads `old`, and made the
     /// Series `tail` of it.
     Split {
@@ -225,7 +228,14 @@ pub(crate) fn split(store: &Store, before: &LocalEvent, tail_uid: &str, change: 
 /// Records the deletion of a whole Event. `change` is `None` for one that
 /// was never sent and is simply gone.
 pub(crate) fn deleted(store: &Store, event: &LocalEvent, change: Option<ChangeId>) {
-    let step = own(store, event.calendar, &event.event).then(|| Step::Removed(text(&event.event)));
+    let step = own(store, event.calendar, &event.event).then(|| {
+        let raw = text(&event.event);
+        if change.is_some() || store.was_revived(event.event.uid()) {
+            Step::Removed(raw)
+        } else {
+            Step::Dropped(raw)
+        }
+    });
     record(
         store,
         ActionKind::Delete,
@@ -617,20 +627,16 @@ fn notifies(store: &Store, part: &Part) -> Result<bool, Stop> {
     Ok(match &part.step {
         Step::Created(raw) | Step::Removed(raw) => meeting(raw),
         Step::Split { tail, .. } | Step::Joined { tail, .. } => meeting(tail),
-        // The one that lost its attendees tells them too.
-        Step::Changed(patch) => {
-            !patch.only_own()
-                && store
-                    .local_event(part.calendar, &part.uid)?
-                    .is_some_and(|local| {
-                        let mut was = local.event.clone();
-                        local.event.organizer_with_attendees()
-                            || (patch.reversed().apply(&mut was).is_ok()
-                                && was.organizer_with_attendees())
-                    })
-        }
+        // Only a later revision is news to them.
+        Step::Changed(patch) => store
+            .local_event(part.calendar, &part.uid)?
+            .is_some_and(|local| {
+                let mut undone = local.event.clone();
+                patch.reversed().apply(&mut undone).is_ok()
+                    && undone.last_sequence() > local.event.last_sequence()
+            }),
         // A Meeting does not change its Calendar.
-        Step::Moved { .. } | Step::Theirs => false,
+        Step::Moved { .. } | Step::Dropped(_) | Step::Theirs => false,
     })
 }
 
@@ -661,6 +667,7 @@ fn reverse(store: &mut Store, part: &Part) -> Result<(Part, bool), Stop> {
             Step::Changed(patch) => Step::Changed(patch.reversed()),
             Step::Created(raw) => Step::Removed(raw.clone()),
             Step::Removed(raw) => Step::Created(brought_back(raw)),
+            Step::Dropped(raw) => Step::Created(raw.clone()),
             Step::Split { head, old, tail } => Step::Joined {
                 head: head.reversed(),
                 old: taken_back(head, old).unwrap_or_default(),
@@ -695,6 +702,13 @@ fn reverse(store: &mut Store, part: &Part) -> Result<(Part, bool), Stop> {
                     {
                         turned.step = Step::Created(text(&back.event));
                     }
+                    if let Step::Created(raw) = &part.step
+                        && !conflict
+                        && change.reverses.is_none()
+                        && !store.was_revived(&part.uid)
+                    {
+                        turned.step = Step::Dropped(raw.clone());
+                    }
                     Ok((turned, false))
                 }
                 // Half of it may stand on the server: only finishing it can
@@ -714,10 +728,18 @@ fn reverse(store: &mut Store, part: &Part) -> Result<(Part, bool), Stop> {
     let local = store.local_event(part.calendar, &part.uid)?;
     let change = match (&part.step, local) {
         (Step::Theirs, _) => return Err(Stop::Refused(Refusal::Unsupported)),
-        (Step::Removed(_), Some(_)) => return Err(Stop::Refused(Refusal::AlreadyBack)),
-        (Step::Removed(raw), None) => {
+        (Step::Removed(_) | Step::Dropped(_), Some(_)) => {
+            return Err(Stop::Refused(Refusal::AlreadyBack));
+        }
+        (Step::Removed(raw) | Step::Dropped(raw), None) => {
             let href = fresh_href(&calendar);
-            let raw = brought_back(raw);
+            let raw = match part.step {
+                Step::Dropped(_) => raw.clone(),
+                _ => {
+                    store.note_revived(&part.uid);
+                    brought_back(raw)
+                }
+            };
             pending::queue_restore_event(store, part.calendar, &href, raw.as_bytes(), reverses)
                 .map_err(pending_error)?
         }

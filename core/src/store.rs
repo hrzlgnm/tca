@@ -438,6 +438,9 @@ pub struct Store {
     calendar_sync: RefCell<HashMap<CalendarId, Arc<Mutex<()>>>>,
     /// What Undo can reverse: in memory only, it ends with the session.
     history: RefCell<History>,
+    /// UIDs of deleted Events that Undo put back this session once the server
+    /// may have heard of the deletion.
+    revived: RefCell<HashSet<String>>,
 }
 
 /// A fetched copy, ready to store.
@@ -508,6 +511,7 @@ impl Store {
             first_copies: RefCell::default(),
             in_flight: RefCell::default(),
             history: RefCell::default(),
+            revived: RefCell::default(),
             calendar_sync: RefCell::default(),
         })
     }
@@ -3521,6 +3525,14 @@ impl Store {
     /// The session's actions, for Undo.
     pub fn history(&self) -> RefMut<'_, History> {
         self.history.borrow_mut()
+    }
+
+    pub(crate) fn note_revived(&self, uid: &str) {
+        self.revived.borrow_mut().insert(uid.to_owned());
+    }
+
+    pub(crate) fn was_revived(&self, uid: &str) -> bool {
+        self.revived.borrow().contains(uid)
     }
 
     /// Saves what a change's write is about to replace on the server, for
