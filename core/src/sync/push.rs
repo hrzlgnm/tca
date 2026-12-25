@@ -1834,6 +1834,10 @@ impl Sync {
             if *split && new_series.is_none() {
                 match self.create_resource(creds, &tail_url, tail.as_bytes()) {
                     Ok(stored) => {
+                        // Something else took its place.
+                        if !parse_fresh(&stored.raw).is_ok_and(|made| made.uid() == wanted.uid()) {
+                            return clash();
+                        }
                         lock(store).record_server_copy_keeping_delete(
                             calendar.id,
                             tail_href,

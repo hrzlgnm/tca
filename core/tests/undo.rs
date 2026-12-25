@@ -2204,6 +2204,20 @@ fn a_new_series_deleted_before_its_redo_is_sent_is_deleted_there() {
     assert_eq!(world.days(), ["14 09 Standup"]);
 }
 
+/// Another Event took the place of the new Series right behind its upload.
+#[test]
+fn a_redo_of_a_split_keeps_the_old_series_if_the_new_one_is_not_there() {
+    let world = split_again();
+    let changes = lock(&world.store).pending_changes().unwrap();
+    let tail = changes[0].intent["tail"].as_str().unwrap();
+    let uid = tail.lines().find(|line| line.starts_with("UID:")).unwrap();
+    *lock(&world.shelf.behind_put) = Some((uid.into(), "UID:other@tca".into()));
+    world.push();
+    assert_eq!(world.conflicts(), [tca_core::pending::UNDO_CLASH]);
+    let whole = |raw: &String| raw.contains("UID:s@tca") && raw.contains("COUNT=6");
+    assert!(world.on_server().iter().any(whole));
+}
+
 #[test]
 fn a_split_is_done_again_where_the_restored_override_was_rewritten() {
     let world = split_world();
