@@ -158,7 +158,7 @@ export const commands = {
 	 * Deletes a Time entry the user is editing (#126); multi-day and
 	 * edit-locked entries refuse here, core-side.
 	 */
-	deleteTimeEntry: (entryId: number, zone: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_time_entry", { entryId, zone }, options),
+	deleteTimeEntry: (entryId: number, zone: string, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("delete_time_entry", { entryId, zone }, options),
 	/**
 	 * Books one Absence for the signed-in login (#128): awaited, never
 	 * queued, since Clockodo's POST is not idempotent. The tracker
@@ -372,7 +372,7 @@ export type AccountSyncReport = {
 };
 
 /**  What the user did, as the UI words it. */
-export type ActionKind = "create" | "edit" | "delete" | "move" | "import" | "reply" | "deleteInvitation";
+export type ActionKind = "create" | "edit" | "delete" | "move" | "import" | "reply" | "deleteInvitation" | "bookEntry" | "editEntry" | "deleteEntry" | "bookAbsence";
 
 export type Added = {
 	id: number,
@@ -454,6 +454,10 @@ export type AttendeesEdit = {
 /**  [`book`]'s answer: the Time entry as Clockodo stored it. */
 export type Booked = {
 	entry: TimeEntryView,
+	/**  What became of the covered entries, if there were any. */
+	covered?: Covered | null,
+	/**  The action Undo would reverse, if this made one. */
+	undo?: number | null,
 };
 
 /**
@@ -477,6 +481,8 @@ export type Booking = {
 	 *  and the Absence guard are the user's days, not UTC's (#126 review).
 	 */
 	zone?: string,
+	/**  The entries this one covers, to delete once it is saved (#616). */
+	covered?: number[],
 };
 
 /**
@@ -611,6 +617,20 @@ export type ConflictView = {
 	reason: string,
 };
 
+/**
+ *  How deleting the covered entries went: one at a time, stopping at the
+ *  first that fails. The saved entry stands either way.
+ */
+export type Covered = {
+	deleted: number[],
+	failure?: CoveredFailure | null,
+};
+
+export type CoveredFailure = {
+	entryId: number,
+	message: string,
+};
+
 /**  Locally configured customer defaults and booking visibility. */
 export type CustomerBookingPreference = {
 	customerId: number,
@@ -653,6 +673,8 @@ export type EntryEdit = {
 	text: string,
 	/**  The Display zone: day boundaries are the user's days (#126 review). */
 	zone?: string,
+	/**  The entries this one covers, to delete once it is saved (#616). */
+	covered?: number[],
 };
 
 /**
@@ -883,7 +905,13 @@ export type NonbusinessDayView = {
 /**  Why an action could not be reversed just now. */
 export type Obstacle = { why: "calendarDisabled"; name: string } | 
 /**  Something is half sent; the next sync settles it. */
-{ why: "unsettled" };
+{ why: "unsettled" } | 
+/**  Another Undo or Redo has not finished. */
+{ why: "running" } | { why: "trackerUnreachable" } | 
+/**  The Time tracker asked for a pause. */
+{ why: "trackerBusy" } | { why: "trackerNeedsLogin" } | 
+/**  It was sent, but no answer came: the next try looks first. */
+{ why: "unconfirmed" };
 
 /**  [`get_occurrence`]'s answer: everything the popover shows. */
 export type OccurrenceDetail = {
@@ -1190,7 +1218,19 @@ export type Refusal =
 /**  Its Calendar became read-only before it was sent. */
 "neverReached" | 
 /**  This kind of action can't be taken back. */
-"unsupported";
+"unsupported" | 
+/**  It would change a day before the Time tracker's edit lock. */
+"editLocked" | 
+/**  It would book work on a non-working Absence. */
+"absenceBlocks" | 
+/**  The entry spans more than a day. */
+"multiDay" | 
+/**  The entry is on a bill already. */
+"billed" | 
+/**  The Time tracker is connected as somebody else now. */
+"otherLogin" | 
+/**  The Time tracker refused it. */
+"trackerRefused";
 
 /**  One desktop Reminder due in a wall-clock planning window. */
 export type ReminderView = {

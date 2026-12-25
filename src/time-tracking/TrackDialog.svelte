@@ -57,6 +57,7 @@
     stepsFor,
     usableChoice,
     type ChoiceCache,
+    coveredOutcome,
     type CoveredOutcome,
     type EntryReadOnlyContext,
     type PendingFailure,
@@ -81,7 +82,6 @@
     onedited,
     ondeleting,
     ondeleted,
-    oncovereddeleted,
     onfailed,
     onclose,
   }: {
@@ -112,10 +112,7 @@
     onedited?: (booked: Booked, outcome?: CoveredOutcome) => void
     /** Hides an entry while Clockodo deletes it (#221). */
     ondeleting?: (entryId: number) => void
-    ondeleted?: (entryId: number) => void
-    /** A covered entry's deletion landed (#616): settled in the lane, with
-     * no toast or close of its own — the booking's one toast counts it. */
-    oncovereddeleted?: (entryId: number) => void
+    ondeleted?: (entryId: number, undo: number | null) => void
     /** A save failed in a way the lane must resync for (#126, #221); the
      * failure names the projection to settle, if one was drawn. */
     onfailed?: (failed: PendingFailure) => void
@@ -299,7 +296,7 @@
    * forth in the dialog. */
   let deleteCovered = $state(true)
   /** The covered list frozen while its booking (and any covered deletions)
-   * runs, so hiding entries in the lane cannot unmount the choice — or the
+   * runs, so a lane that reloads meanwhile cannot unmount the choice — or the
    * focus on it — mid-flight. */
   let coveredAtBook = $state<TimeEntryView[] | null>(null)
   /** The covered choice's checkbox, to give focus back after `busy` disabled
@@ -949,8 +946,8 @@
     // resync (#221).
     ondeleting?.(entryId)
     try {
-      await commands.deleteTimeEntry(entryId, zone)
-      ondeleted?.(entryId)
+      const undo = await commands.deleteTimeEntry(entryId, zone)
+      ondeleted?.(entryId, undo)
     } catch (err) {
       error = apiError(err).message
       busy = false
@@ -965,9 +962,9 @@
     const coveredHadFocus = document.activeElement === coveredCheckbox
     busy = true
     error = null
-    // The covered set this save applies to, taken before the write: only a
-    // covering write that lands may delete any of it (#616).
-    const toDelete = deleteCovered ? covered : []
+    // The covered set this save applies to, taken before the write. The core
+    // deletes it only once the write landed (#616), as one action (#683).
+    const toDelete = deleteCovered ? covered.map((one) => one.id) : []
     coveredAtBook = covered
     // A new Time entry is drawn as a temporary one while Clockodo books it;
     // an edit replaces the entry it already has (#221).
@@ -998,6 +995,7 @@
           end: times.end,
           text: text.trim(),
           zone,
+          covered: toDelete,
         })
       } else {
         result = await commands.bookTracking({
@@ -1007,44 +1005,12 @@
           end: times.end,
           text: text.trim(),
           zone,
+          covered: toDelete,
         })
       }
-      // The covering write landed: only now may the covered entries go, one
-      // at a time, each hidden at once and settled by Clockodo's answer
-      // (#616). A failed or uncertain write never reaches here, so it
-      // deletes nothing. A failed deletion stops the sequence, keeps the
-      // booking, and is reported after it — earlier deletions remain.
-      let deletedCovered = 0
-      let failure: { entryId: number; message: string; remaining: number } | null = null
-      for (const coveredEntry of toDelete) {
-        ondeleting?.(coveredEntry.id)
-        try {
-          await commands.deleteTimeEntry(coveredEntry.id, zone)
-          oncovereddeleted?.(coveredEntry.id)
-          deletedCovered++
-        } catch (err) {
-          failure = {
-            entryId: coveredEntry.id,
-            message: apiError(err).message,
-            remaining: toDelete.length - deletedCovered,
-          }
-          break
-        }
-      }
-      // One outcome, one toast (#616): the lane toasts the booking with its
-      // deleted count, or this one error when a deletion stopped the run.
-      const outcome: CoveredOutcome = { deleted: deletedCovered }
-      if (failure) {
-        const deletedText = deletedCovered
-          ? ` ${deletedCovered} covered ${coveredEntryWord(deletedCovered)} ${deletedCovered === 1 ? 'was' : 'were'} already deleted.`
-          : ''
-        const remains = `${failure.remaining} covered ${coveredEntryWord(failure.remaining)} ${failure.remaining === 1 ? 'was' : 'were'} not deleted.`
-        outcome.failure = {
-          entryId: failure.entryId,
-          message: `Booking saved, but a covered Time entry could not be deleted: ${failure.message.replace(/\.$/, '')}.${deletedText} ${remains}`,
-        }
-      }
-      if (entryTarget?.apply === 'update') onedited?.(result, outcome)
+      const updates = entryTarget?.apply === 'update'
+      const outcome = coveredOutcome(result, toDelete.length, updates)
+      if (updates) onedited?.(result, outcome)
       else onbooked(result, pendingKey, outcome)
     } catch (err) {
       const failed = apiError(err)

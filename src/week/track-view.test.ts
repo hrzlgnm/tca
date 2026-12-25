@@ -82,6 +82,8 @@ interface Served {
   /** An entry Clockodo created before its answer arrived (#221): a range
    * read lists it while the booking is still in flight. */
   landedBeforeAnswer?: TimeEntryView
+  /** The action `delete_time_entry` answers with, for Undo. */
+  deleteUndo?: number
   /** Holds `delete_time_entry` answers until resolved (#221). */
   deleteGate?: Promise<void>
   /** Occurrences on a hidden Calendar: left out of the range, but found
@@ -164,6 +166,25 @@ function serve(served: Served) {
     const gate = served.pickersGates?.[read] ?? served.pickersGate
     return gate ? gate.then(answer) : answer()
   }
+  /** Deletes a save's covered entries as the core does: in order, up to the
+   * first that `deleteError` refuses. */
+  const settleCovered = ({ covered = [] }: { covered?: number[] }) => {
+    if (!covered.length) return {}
+    const deleted: number[] = []
+    for (const id of covered) {
+      if (
+        served.deleteError &&
+        (served.deleteErrorFor === undefined || id === served.deleteErrorFor)
+      ) {
+        const { message } = served.deleteError as { message: string }
+        return { covered: { deleted, failure: { entryId: id, message } } }
+      }
+      const index = live.findIndex((one) => one.id === id)
+      if (index >= 0) live.splice(index, 1)
+      deleted.push(id)
+    }
+    return { covered: { deleted } }
+  }
   core = fakeCore({
     list_calendars: calendars,
     ...rangeReads(() =>
@@ -207,12 +228,15 @@ function serve(served: Served) {
     get_last_used_choice: () => served.lastUsed ?? null,
     update_time_entry: (args: Args) => {
       if (served.updateError) throw served.updateError
-      const edit = (args as { edit: { entryId: number; start: string; end: string; text: string } })
-        .edit
+      const edit = (
+        args as {
+          edit: { entryId: number; start: string; end: string; text: string; covered?: number[] }
+        }
+      ).edit
       const apply = () => {
         const target = live.find((one) => one.id === edit.entryId)
         if (target) Object.assign(target, { start: edit.start, end: edit.end, text: edit.text })
-        return booked
+        return { ...booked, ...settleCovered(edit) }
       }
       return served.updateGate ? served.updateGate.then(apply) : apply()
     },
@@ -221,7 +245,7 @@ function serve(served: Served) {
       const remove = () => {
         const index = live.findIndex((one) => one.id === entryId)
         if (index >= 0) live.splice(index, 1)
-        return null
+        return served.deleteUndo ?? null
       }
       if (
         served.deleteError &&
@@ -241,7 +265,7 @@ function serve(served: Served) {
       const answer = () => served.preferences ?? []
       return served.preferencesGate ? served.preferencesGate.then(answer) : answer()
     },
-    book_tracking: () => {
+    book_tracking: (args: Args) => {
       if (served.landedBeforeAnswer) live.push(served.landedBeforeAnswer)
       const answer = () => {
         if (served.bookError) {
@@ -250,7 +274,7 @@ function serve(served: Served) {
         }
         const entry = served.booked?.entry
         if (entry && !live.some((one) => one.id === entry.id)) live.push(entry)
-        return served.booked
+        return { ...served.booked, ...settleCovered((args as { booking: object }).booking) }
       }
       const gate = served.bookGates?.[core!.calls('book_tracking').length - 1] ?? served.bookGate
       return gate ? gate.then(answer) : answer()
@@ -1797,12 +1821,36 @@ test('booking over a smaller entry offers to delete it, and does (#616)', async 
   await fireEvent.click(within(dialog).getByRole('button', { name: BOOK }))
 
   await waitFor(() =>
-    expect(calls).toContainEqual(['delete_time_entry', { entryId: 7, zone: 'UTC' }]),
+    expect(core!.calls('book_tracking')).toMatchObject([
+      ['book_tracking', { booking: { covered: [7] } }],
+    ]),
   )
-  const commands = calls.map(([cmd]) => cmd)
-  expect(commands.indexOf('delete_time_entry')).toBeGreaterThan(commands.indexOf('book_tracking'))
   expect(await screen.findByText(/Deleted 1 covered entry/)).toBeTruthy()
   await waitFor(() => expect(screen.queryByRole('button', { name: /Stand-up/ })).toBeNull())
+})
+
+test('the toast after deleting offers Undo (#683)', async () => {
+  serve({ tracker: ada, entries: [mockups, review], pickers: entryPickers, deleteUndo: 5 })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: /Mockups/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+  await screen.findByText('Deleted the Time entry')
+  expect(screen.getByRole('button', { name: /^Undo/ })).toBeTruthy()
+})
+
+test('the toast after booking offers Undo (#683)', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T12:00:00Z')
+  serve({
+    tracker: ada,
+    occurrences: [planning],
+    booked: { ...booked, undo: 4 },
+    suggestion: coveringSuggestion,
+  })
+  render(WeekView, { zone: 'UTC' })
+  const dialog = await openCoveringBooking()
+  await fireEvent.click(within(dialog).getByRole('button', { name: BOOK }))
+  await screen.findByText(/Booked 1h/)
+  expect(screen.getByRole('button', { name: /^Undo/ })).toBeTruthy()
 })
 
 test('turning the covered choice off keeps every covered entry (#616)', async () => {
@@ -1831,7 +1879,9 @@ test('turning the covered choice off keeps every covered entry (#616)', async ()
 
   const toast = await screen.findByText(/Booked 1h/)
   expect(toast.textContent).not.toContain('Deleted')
-  expect(calls.map(([cmd]) => cmd)).not.toContain('delete_time_entry')
+  expect(core!.calls('book_tracking')).toMatchObject([
+    ['book_tracking', { booking: { covered: [] } }],
+  ])
   expect(await screen.findByRole('button', { name: /Stand-up/ })).toBeTruthy()
 })
 
@@ -1862,7 +1912,7 @@ test('a failed covered deletion keeps the booking and reports what remains (#616
     tracker: ada,
     occurrences: [planning],
     entries: [smallEntry],
-    booked,
+    booked: { ...booked, undo: 31 },
     suggestion: coveringSuggestion,
     deleteError: { kind: 'internal', message: 'Clockodo refused the deletion' },
   })
@@ -1872,11 +1922,17 @@ test('a failed covered deletion keeps the booking and reports what remains (#616
   await fireEvent.click(within(dialog).getByRole('button', { name: BOOK }))
 
   await waitFor(() =>
-    expect(calls).toContainEqual(['delete_time_entry', { entryId: 7, zone: 'UTC' }]),
+    expect(core!.calls('book_tracking')).toMatchObject([
+      ['book_tracking', { booking: { covered: [7] } }],
+    ]),
   )
   const toast = await screen.findByText(/could not be deleted/)
   expect(toast.textContent).toContain('Clockodo refused the deletion')
+  expect(toast.textContent).toContain('Booking saved')
   expect(toast.textContent).toContain('1 covered entry was not deleted')
+  // What was saved can be undone from here.
+  await fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+  await waitFor(() => expect(core!.calls('undo')).toMatchObject([['undo', { actionId: 31 }]]))
   // The booking stands and the covered entry came back from Clockodo.
   expect(await screen.findByRole('button', { name: /Stand-up/ })).toBeTruthy()
 })
@@ -1933,9 +1989,8 @@ test('a stopped covered run deletes in order, then says what remains (#616)', as
   await fireEvent.click(within(dialog).getByRole('button', { name: BOOK }))
 
   await waitFor(() =>
-    expect(calls.filter(([cmd]) => cmd === 'delete_time_entry').map(([, args]) => args)).toEqual([
-      { entryId: 7, zone: 'UTC' },
-      { entryId: 8, zone: 'UTC' },
+    expect(core!.calls('book_tracking')).toMatchObject([
+      ['book_tracking', { booking: { covered: [7, 8] } }],
     ]),
   )
   const toast = await screen.findByText(/could not be deleted/)
@@ -2037,7 +2092,9 @@ test('editing an entry over a smaller one offers the same deletion on Save (#616
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
   await waitFor(() =>
-    expect(calls).toContainEqual(['delete_time_entry', { entryId: 2, zone: 'UTC' }]),
+    expect(core!.calls('update_time_entry')).toMatchObject([
+      ['update_time_entry', { edit: { covered: [2] } }],
+    ]),
   )
   expect(await screen.findByText(/Deleted 1 covered entry/)).toBeTruthy()
   await waitFor(() => expect(screen.queryByRole('button', { name: /Review/ })).toBeNull())
@@ -2073,7 +2130,9 @@ test('copying an entry over a smaller one offers the same deletion (#616)', asyn
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   await waitFor(() =>
-    expect(calls).toContainEqual(['delete_time_entry', { entryId: 7, zone: 'UTC' }]),
+    expect(core!.calls('book_tracking')).toMatchObject([
+      ['book_tracking', { booking: { covered: [7] } }],
+    ]),
   )
   expect(await screen.findByText(/Deleted 1 covered entry/)).toBeTruthy()
 })
@@ -3425,6 +3484,7 @@ test('booking from an Event sends its span, its Leading Category and an empty te
     end: '2026-12-14T11:00:00Z',
     text: '',
     zone: 'UTC',
+    covered: [],
   })
 })
 

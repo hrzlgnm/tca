@@ -29,7 +29,7 @@ use tca_core::{
 
 use crate::{
     accounts::Accounts,
-    bindings::events::{ClockodoChangedEvent, TimeEntriesChangedEvent},
+    bindings::events::{ClockodoChangedEvent, TimeEntriesChangedEvent, UndoStateChangedEvent},
     sync::SharedSync,
 };
 
@@ -218,10 +218,16 @@ pub async fn refresh_time_entries(
     Ok(())
 }
 
+/// Tells the lane that its entries moved, and what Undo reaches now.
+fn entries_changed(app: &AppHandle) {
+    let _ = TimeEntriesChangedEvent.emit(app);
+    let _ = UndoStateChangedEvent.emit(app);
+}
+
 /// Runs blocking tracking work off the async runtime. A `needsLogin`
 /// answer may have just marked the tracker, so it announces
 /// `clockodoChanged`.
-async fn tracking<T: Send + 'static>(
+pub(crate) async fn tracking<T: Send + 'static>(
     app: &AppHandle,
     accounts: &Shared<'_>,
     work: impl FnOnce(&Accounts) -> Result<T, ApiError> + Send + 'static,
@@ -429,10 +435,10 @@ pub async fn book_tracking(
     // the cache: the lane must hear about it even though booking did
     // not succeed (#126 review).
     if matches!(&booked, Err(err) if err.kind == ErrorKind::BookingUncertain) {
-        let _ = TimeEntriesChangedEvent.emit(&app);
+        entries_changed(&app);
     }
     let booked = booked?;
-    let _ = TimeEntriesChangedEvent.emit(&app);
+    entries_changed(&app);
     Ok(booked)
 }
 
@@ -450,7 +456,7 @@ pub async fn update_time_entry(
     })
     .await;
     // A stale refusal may reconcile the cache before returning an error.
-    let _ = TimeEntriesChangedEvent.emit(&app);
+    entries_changed(&app);
     edited
 }
 
@@ -472,10 +478,10 @@ pub async fn book_absence(
     // the cache: the lane must hear about it even though booking did
     // not succeed, as with Time entries.
     if matches!(&booked, Err(err) if err.kind == ErrorKind::BookingUncertain) {
-        let _ = TimeEntriesChangedEvent.emit(&app);
+        entries_changed(&app);
     }
     let booked = booked?;
-    let _ = TimeEntriesChangedEvent.emit(&app);
+    entries_changed(&app);
     Ok(booked)
 }
 
@@ -487,11 +493,12 @@ pub async fn delete_time_entry(
     accounts: Shared<'_>,
     entry_id: i64,
     zone: String,
-) -> Result<(), ApiError> {
-    tracking(&app, &accounts, move |a| {
+) -> Result<Option<u32>, ApiError> {
+    let deleted = tracking(&app, &accounts, move |a| {
         tracking::delete_time_entry(&a.tracker, a.store()?, entry_id, &zone)
     })
-    .await?;
-    let _ = TimeEntriesChangedEvent.emit(&app);
-    Ok(())
+    .await;
+    // One whose answer was lost is in the history too.
+    entries_changed(&app);
+    deleted
 }

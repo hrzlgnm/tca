@@ -18,6 +18,7 @@ const DEPTH: usize = 50;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Domain {
     Calendar,
+    Tracking,
 }
 
 /// What the user did, as the UI words it.
@@ -31,6 +32,10 @@ pub enum ActionKind {
     Import,
     Reply,
     DeleteInvitation,
+    BookEntry,
+    EditEntry,
+    DeleteEntry,
+    BookAbsence,
 }
 
 /// An action as the UI may see it: no earlier value crosses the contract.
@@ -69,6 +74,18 @@ pub enum Refusal {
     NeverReached,
     /// This kind of action can't be taken back.
     Unsupported,
+    /// It would change a day before the Time tracker's edit lock.
+    EditLocked,
+    /// It would book work on a non-working Absence.
+    AbsenceBlocks,
+    /// The entry spans more than a day.
+    MultiDay,
+    /// The entry is on a bill already.
+    Billed,
+    /// The Time tracker is connected as somebody else now.
+    OtherLogin,
+    /// The Time tracker refused it.
+    TrackerRefused,
 }
 
 /// Why an action could not be reversed just now.
@@ -80,6 +97,14 @@ pub enum Obstacle {
     },
     /// Something is half sent; the next sync settles it.
     Unsettled,
+    /// Another Undo or Redo has not finished.
+    Running,
+    TrackerUnreachable,
+    /// The Time tracker asked for a pause.
+    TrackerBusy,
+    TrackerNeedsLogin,
+    /// It was sent, but no answer came: the next try looks first.
+    Unconfirmed,
 }
 
 /// What became of one Undo or Redo.
@@ -214,6 +239,15 @@ pub struct History {
     past: VecDeque<Action>,
     undone: Option<Action>,
     last_id: u32,
+    running: Option<Running>,
+}
+
+/// The action being turned: it is in neither place until it is filed.
+struct Running {
+    direction: Direction,
+    action: UndoAction,
+    /// The newest action when it started. A later one ends Redo.
+    latest: u32,
 }
 
 impl History {
@@ -243,9 +277,60 @@ impl History {
 
     pub fn state(&self) -> UndoState {
         UndoState {
-            undo: self.past.back().map(Action::view),
-            redo: self.undone.as_ref().map(Action::view),
+            undo: self
+                .past
+                .back()
+                .map(Action::view)
+                .into_iter()
+                .chain(self.running(Direction::Undo))
+                .max_by_key(|action| action.id),
+            redo: self
+                .undone
+                .as_ref()
+                .map(Action::view)
+                .or_else(|| self.running(Direction::Redo)),
         }
+    }
+
+    fn running(&self, direction: Direction) -> Option<UndoAction> {
+        let running = self.running.as_ref()?;
+        (running.direction == direction).then(|| running.action.clone())
+    }
+
+    /// [`Self::take`] for an action that is turned without the store held:
+    /// until [`Self::finish`] no other one starts.
+    pub fn start(&mut self, direction: Direction, id: u32) -> Result<Action, UndoOutcome> {
+        if let Some(running) = &self.running {
+            return Err(UndoOutcome::Failed {
+                action: running.action.clone(),
+                obstacle: Obstacle::Running,
+            });
+        }
+        let action = self.take(direction, id).ok_or(UndoOutcome::Stale)?;
+        self.running = Some(Running {
+            direction,
+            action: action.view(),
+            latest: self.last_id,
+        });
+        Ok(action)
+    }
+
+    /// Ends what [`Self::start`] began.
+    pub fn finish(&mut self) {
+        self.running = None;
+    }
+
+    /// Whether Redo ended while an action was being turned.
+    fn overtaken(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|running| running.latest != self.last_id)
+    }
+
+    /// Puts an action back in its place, below any made meanwhile.
+    fn insert(&mut self, action: Action) {
+        let at = self.past.partition_point(|other| other.id < action.id);
+        self.past.insert(at, action);
     }
 
     /// Marks a point in time, for [`Self::reversible_since`].
@@ -273,7 +358,8 @@ impl History {
     /// Puts an action that was not turned back where it was.
     pub fn keep(&mut self, direction: Direction, action: Action) {
         match direction {
-            Direction::Undo => self.past.push_back(action),
+            Direction::Undo => self.insert(action),
+            Direction::Redo if self.overtaken() => {}
             Direction::Redo => self.undone = Some(action),
         }
     }
@@ -288,17 +374,19 @@ impl History {
         left: Vec<P>,
         turned: Vec<P>,
     ) {
+        let overtaken = self.overtaken();
         if !turned.is_empty() {
             let there = match direction {
                 Direction::Undo => self.undone.as_mut(),
-                Direction::Redo => self.past.back_mut(),
+                Direction::Redo => self.past.iter_mut().find(|there| there.id == action.id),
             }
             .filter(|there| there.id == action.id)
             .and_then(Action::parts_mut);
             match (there, direction) {
                 (Some(parts), _) => parts.extend(turned),
+                (None, Direction::Undo) if overtaken => {}
                 (None, Direction::Undo) => self.undone = Some(action.with(turned)),
-                (None, Direction::Redo) => self.past.push_back(action.with(turned)),
+                (None, Direction::Redo) => self.insert(action.with(turned)),
             }
         }
         if !left.is_empty() {
@@ -379,6 +467,34 @@ mod tests {
         assert_eq!(titles.len(), 50);
         assert_eq!(titles[0], "52");
         assert_eq!(titles[49], "3");
+    }
+
+    #[test]
+    fn one_action_is_turned_at_a_time_and_a_new_one_goes_above_it() {
+        let mut history = recorded(2);
+        let action = history.start(Direction::Undo, 2).ok().unwrap();
+        // It still shows as the next to undo, and says that it is running.
+        assert_eq!(history.state().undo.unwrap().id, 2);
+        assert!(matches!(
+            history.start(Direction::Undo, 1),
+            Err(UndoOutcome::Failed {
+                obstacle: Obstacle::Running,
+                ..
+            })
+        ));
+        history.record(
+            Domain::Calendar,
+            ActionKind::Edit,
+            "newer".into(),
+            Some(vec![3]),
+        );
+        history.turned(Direction::Undo, &action, vec![2], vec![20]);
+        history.finish();
+        assert_eq!(history.state().redo, None, "a new action ended Redo");
+        for id in [3, 2, 1] {
+            assert_eq!(history.state().undo.unwrap().id, id);
+            history.take(Direction::Undo, id).unwrap();
+        }
     }
 
     #[test]
