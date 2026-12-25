@@ -1595,7 +1595,8 @@ fn other_connection(f: &Fixture) -> rusqlite::Connection {
 
 /// Waits for the request whose first line starts with `line`.
 fn wait_for(f: &Fixture, line: &str) {
-    while !f.requests.recv().unwrap().starts_with(line) {}
+    let next = || f.requests.recv_timeout(std::time::Duration::from_secs(10));
+    while !next().expect(line).starts_with(line) {}
 }
 
 #[test]

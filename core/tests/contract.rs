@@ -1499,7 +1499,7 @@ fn retry_reply_without_a_waiting_change_resends_the_stored_answer() {
 }
 
 /// A Reply can only be sent again while the server would still deliver it,
-/// whether it waits to be sent or was stored and then failed.
+/// whether it still waits to be sent or the server already has it.
 #[test]
 fn a_reply_the_server_would_not_deliver_is_not_retried() {
     const CLIENT: &str =
@@ -7413,10 +7413,11 @@ fn a_utc_series_reminder_opens_its_occurrence() {
 }
 
 #[test]
-fn a_reminder_more_than_a_year_ahead_still_names_its_occurrence() {
+fn a_reminder_years_ahead_of_its_occurrence_still_names_it() {
     let f = fixture();
-    let year_and_more = 400 * 24 * 60;
-    let start = from_now(year_and_more + 120);
+    // Beyond the two years the Reminder rows look ahead for Occurrences.
+    let lead = 800 * 24 * 60;
+    let start = from_now(lead + 120);
     for (uid, rule) in [
         ("one-off@tca", ""),
         ("weekly-far@tca", "RRULE:FREQ=WEEKLY;COUNT=3\r\n"),
@@ -7424,10 +7425,10 @@ fn a_reminder_more_than_a_year_ahead_still_names_its_occurrence() {
         record(
             &f,
             &format!("/dav/calendars/me/work/{uid}.ics"),
-            &alarm_event(uid, start, year_and_more, rule),
+            &alarm_event(uid, start, lead, rule),
         );
     }
-    let mut shown = around(&f, minutes(start, -year_and_more), "UTC");
+    let mut shown = around(&f, minutes(start, -lead), "UTC");
     shown.sort_by(|a, b| a.uid.cmp(&b.uid));
     let named: Vec<_> = shown
         .iter()

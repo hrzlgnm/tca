@@ -10,6 +10,7 @@ mod support;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use support::dav;
 use support::http::{Http, Reply, Route};
 use support::radicale::{
     account, creds, event, now, rig_delete, rig_put, rig_store as rig, rig_url, scratch,
@@ -455,7 +456,7 @@ fn a_deletion_the_report_misses_but_the_listing_confirms_is_forgotten() {
 #[test]
 fn a_calendar_disabled_while_it_is_pulled_stores_nothing_more() {
     let db = Arc::new(OnceLock::<(PathBuf, CalendarId)>::new());
-    let disable = std::sync::Arc::clone(&db);
+    let disable = Arc::clone(&db);
     let (base, _requests) = scripted_with(
         vec![
             Exchange {
@@ -524,7 +525,7 @@ fn a_calendar_disabled_while_it_pushes_holds_the_rest_of_its_changes() {
     let a_body: &'static str =
         Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
     let db = Arc::new(OnceLock::<(PathBuf, CalendarId)>::new());
-    let disable = std::sync::Arc::clone(&db);
+    let disable = Arc::clone(&db);
     let (base, _requests) = scripted_with(
         vec![
             Exchange {
@@ -605,7 +606,7 @@ fn a_calendar_disabled_while_it_pushes_does_not_stop_the_other_calendars() {
     let b_body: &'static str =
         Box::leak(String::from_utf8(event("b@tca")).unwrap().into_boxed_str());
     let db = Arc::new(OnceLock::<(PathBuf, CalendarId)>::new());
-    let disable = std::sync::Arc::clone(&db);
+    let disable = Arc::clone(&db);
     let (base, _requests) = scripted_with(
         vec![
             Exchange {
@@ -701,7 +702,7 @@ fn a_calendar_disabled_while_a_write_is_refused_keeps_its_changes() {
     let a_body: &'static str =
         Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
     let db = Arc::new(OnceLock::<(PathBuf, CalendarId)>::new());
-    let disable = std::sync::Arc::clone(&db);
+    let disable = Arc::clone(&db);
     let (base, _requests) = scripted_with(
         vec![
             Exchange {
@@ -1714,54 +1715,40 @@ fn listing_server(
     listed: &'static [(&'static str, &'static str)],
     gone: &'static [&'static str],
 ) -> support::http::Handle {
-    let multistatus = |responses: String| {
-        Reply::xml(format!(
-            "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\" \
-             xmlns:c=\"urn:ietf:params:xml:ns:caldav\" \
-             xmlns:cs=\"http://calendarserver.org/ns/\">{responses}\
-             <d:sync-token>tok</d:sync-token></d:multistatus>"
-        ))
-    };
-    let response = |href: &str, props: &str| {
-        format!(
-            "<d:response><d:href>{href}</d:href><d:propstat><d:prop>{props}</d:prop>\
-             <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
-        )
+    let one = |href: &str, props: &str| {
+        Reply::xml(dav::multistatus(&dav::response(
+            href,
+            &dav::propstat(props, "200 OK"),
+        )))
     };
     Http::serve_with(move |exchange| {
         let line = exchange.request().line().to_owned();
         let path = line.split_whitespace().nth(1).unwrap();
         Some(match path {
             "/" if root != 207 => Reply::new(root, ""),
-            "/" => multistatus(response(
+            "/" => one(
                 "/",
                 "<d:current-user-principal><d:href>/p/</d:href></d:current-user-principal>",
-            )),
-            "/p/" => multistatus(response(
+            ),
+            "/p/" => one(
                 "/p/",
                 "<c:calendar-home-set><d:href>/home/</d:href></c:calendar-home-set>",
-            )),
-            "/home/" => multistatus(
-                listed
+            ),
+            "/home/" => {
+                let calendars: String = listed
                     .iter()
                     .map(|(href, name)| {
-                        response(
-                            href,
-                            &format!(
-                                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>\
-                                 <d:displayname>{name}</d:displayname>"
-                            ),
-                        )
+                        let props = format!(
+                            "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>\
+                             <d:displayname>{name}</d:displayname>"
+                        );
+                        dav::response(href, &dav::propstat(&props, "200 OK"))
                     })
-                    .collect(),
-            ),
+                    .collect();
+                Reply::xml(dav::multistatus(&calendars))
+            }
             path if gone.contains(&path) => Reply::new(404, ""),
-            // An empty Calendar.
-            _ if line.starts_with("REPORT ") => multistatus(String::new()),
-            path => multistatus(response(
-                path,
-                "<d:resourcetype><d:collection/></d:resourcetype><cs:getctag>c</cs:getctag>",
-            )),
+            _ => empty_calendar(),
         })
     })
 }
@@ -1854,7 +1841,7 @@ fn a_calendar_the_server_fails_is_logged_and_does_not_stop_the_others() {
         Some(if exchange.request().line().contains(" /cal/ ") {
             Reply::new(503, "")
         } else {
-            Reply::xml(EMPTY_CALENDAR)
+            empty_calendar()
         })
     });
     let (_dir, store, creds, cal) = fake_store(&server.url(), "/cal/");
@@ -1890,7 +1877,7 @@ fn a_calendar_the_server_fails_is_logged_and_does_not_stop_the_others() {
 /// The run lists its Calendars once, at the start: what the user disables
 /// or removes while an earlier one syncs must not be contacted any more.
 #[test]
-fn a_calendar_disabled_or_removed_before_its_turn_is_not_contacted() {
+fn a_calendar_disabled_or_removed_with_its_account_before_its_turn_is_not_contacted() {
     for removed in [false, true] {
         let db = Arc::new(OnceLock::<(PathBuf, CalendarId)>::new());
         let paths = Arc::new(Mutex::new(Vec::new()));
@@ -1901,18 +1888,15 @@ fn a_calendar_disabled_or_removed_before_its_turn_is_not_contacted() {
                 let path = line.split_whitespace().nth(1).unwrap();
                 paths.lock().unwrap().push(path.to_owned());
                 let (file, other) = db.get().unwrap();
+                let mut store = Store::open(file).unwrap();
                 if removed {
-                    rusqlite::Connection::open(file)
-                        .unwrap()
-                        .execute("DELETE FROM calendars WHERE id = ?1", [other.raw()])
-                        .unwrap();
+                    if let Some(account) = store.accounts().unwrap().first() {
+                        store.remove_account(account.id).unwrap();
+                    }
                 } else {
-                    Store::open(file)
-                        .unwrap()
-                        .set_calendar_disabled(*other, true)
-                        .unwrap();
+                    store.set_calendar_disabled(*other, true).unwrap();
                 }
-                Some(Reply::xml(EMPTY_CALENDAR))
+                Some(empty_calendar())
             }
         });
         let (dir, store, creds, _cal) = fake_store(&server.url(), "/cal/");
@@ -1931,8 +1915,9 @@ fn a_calendar_disabled_or_removed_before_its_turn_is_not_contacted() {
     }
 }
 
-const EMPTY_CALENDAR: &str = r#"<?xml version="1.0"?>
-<d:multistatus xmlns:d="DAV:"><d:sync-token>tok</d:sync-token></d:multistatus>"#;
+fn empty_calendar() -> Reply {
+    Reply::xml(dav::sync_report("tok", &[], &[]))
+}
 
 #[test]
 fn a_missing_calendar_does_not_stop_the_others_when_the_list_cannot_be_read() {
