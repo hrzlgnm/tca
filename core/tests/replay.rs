@@ -6492,6 +6492,12 @@ impl Meeting {
         target(self.cal, "/cal/a.ics")
     }
 
+    /// Nothing waits any more, and the Event is gone from the Calendar.
+    fn assert_deleted(&self) {
+        assert!(lock(&self.store).pending_changes().unwrap().is_empty());
+        assert!(summaries(&self.store).is_empty());
+    }
+
     fn push(&self) -> tca_core::sync::PushReport {
         Sync::new()
             .push_pending(&self.store, &self.creds, now())
@@ -7261,4 +7267,206 @@ fn an_organizers_cancel_checks_the_etag_itself() {
             );
         }
     }
+}
+
+// A delete, and the answers a server may give it.
+
+/// Pushes the delete of a plain Event against `script`, `force`d when the
+/// user already chose to delete it anyway.
+fn deleted_event(force: bool, script: Vec<Exchange>) -> (Meeting, tca_core::sync::PushReport) {
+    let world = Meeting::new(FAKE_EVENT, script);
+    let change = pending::queue_delete(&mut lock(&world.store), &world.target(), false)
+        .unwrap()
+        .unwrap();
+    if force {
+        pending::resolve_delete_anyway(&lock(&world.store), change).unwrap();
+    }
+    let report = world.push();
+    (world, report)
+}
+
+fn there(etag: &'static str) -> Exchange {
+    answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some(etag))
+}
+
+fn delete_answered(status: &'static str) -> Exchange {
+    answer("DELETE", "/cal/a.ics", status, "", None)
+}
+
+/// Redirected to a receipt that fails: whether the delete happened is open.
+fn delete_answered_by_a_failing_receipt() -> [Exchange; 2] {
+    let mut redirect = delete_answered("303 See Other");
+    redirect.headers = vec![("Location", "/receipt")];
+    [
+        redirect,
+        answer("GET", "/receipt", "409 Conflict", "", None),
+    ]
+}
+
+#[test]
+fn a_delete_of_an_event_someone_else_deleted_meanwhile_has_landed() {
+    let (world, report) = deleted_event(
+        false,
+        vec![there("\"1\""), delete_answered("404 Not Found")],
+    );
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (1, 0, 0)
+    );
+    world.assert_deleted();
+}
+
+#[test]
+fn an_uncertain_delete_lands_once_the_event_reads_as_gone() {
+    let mut script = vec![there("\"1\"")];
+    script.extend(delete_answered_by_a_failing_receipt());
+    script.push(answer("GET", "/cal/a.ics", "404 Not Found", "", None));
+    let (world, report) = deleted_event(false, script);
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (1, 0, 0)
+    );
+    world.assert_deleted();
+}
+
+#[test]
+fn an_uncertain_delete_that_cannot_be_checked_is_tried_again_later() {
+    let mut script = vec![there("\"1\"")];
+    script.extend(delete_answered_by_a_failing_receipt());
+    script.push(answer(
+        "GET",
+        "/cal/a.ics",
+        "500 Internal Server Error",
+        "",
+        None,
+    ));
+    let (world, report) = deleted_event(false, script);
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 1)
+    );
+    assert_eq!(world.only_state(), ChangeState::Pending);
+    assert_eq!(world.requests().len(), 4, "the Event was read back");
+}
+
+#[test]
+fn a_delete_overtaken_by_an_edit_asks_the_user() {
+    let (world, report) = deleted_event(
+        false,
+        vec![there("\"1\""), delete_answered("412 Precondition Failed")],
+    );
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 1, 0)
+    );
+    assert_eq!(
+        world.only_state(),
+        ChangeState::Conflict(pending::DELETE_RACES_EDIT.into())
+    );
+    assert_eq!(world.requests().len(), 2, "the server refused the DELETE");
+}
+
+#[test]
+fn a_delete_the_user_insists_on_follows_the_edits_that_overtake_it() {
+    let (world, report) = deleted_event(
+        true,
+        vec![
+            there("\"2\""),
+            delete_answered("412 Precondition Failed"),
+            there("\"3\""),
+            delete_answered("204 No Content"),
+        ],
+    );
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (1, 0, 0)
+    );
+    world.assert_deleted();
+    let requests = world.requests();
+    assert!(requests[1].contains("\"2\""), "{}", requests[1]);
+    assert!(requests[3].contains("\"3\""), "{}", requests[3]);
+}
+
+#[test]
+fn a_delete_overtaken_again_and_again_waits_for_a_later_sync() {
+    let overtaken = || [there("\"2\""), delete_answered("412 Precondition Failed")];
+    let script = [overtaken(), overtaken(), overtaken()];
+    let (world, report) = deleted_event(true, script.into_iter().flatten().collect());
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 1)
+    );
+    assert_eq!(world.only_state(), ChangeState::Pending);
+    assert_eq!(world.requests().len(), 6);
+}
+
+/// Without an address to tell the user by, tca can't know whose meeting the
+/// server holds now, so it leaves it alone.
+#[test]
+fn a_meeting_is_not_deleted_while_the_account_has_no_address() {
+    let (base, _requests, extra, _guard) = scripted(vec![answer(
+        "GET",
+        "/cal/a.ics",
+        "200 OK",
+        INVITATION,
+        Some("\"1\""),
+    )]);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let account = store
+        .add_account(&NewAccount {
+            base_url: base.clone(),
+            username: "fake".into(),
+            email_address: String::new(),
+        })
+        .unwrap();
+    let cal = store.add_calendar(account, "/cal/", "Fake").unwrap();
+    store
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), INVITATION.as_bytes())
+        .unwrap();
+    let store = Mutex::new(store);
+    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"), true).unwrap();
+    let creds = Credentials {
+        account,
+        base_url: base,
+        username: "fake".into(),
+        password: "fake".into(),
+    };
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 1, 0)
+    );
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].state,
+        ChangeState::Conflict(pending::READ_ONLY.into())
+    );
+    assert!(extra.try_recv().is_err(), "no DELETE was sent");
+}
+
+#[test]
+fn a_delete_taken_back_while_the_event_is_read_is_not_sent() {
+    let (base, server) = threaded_fake(vec![HeldStep {
+        hold: true,
+        ..held_step("GET /cal/a.ics", "200 OK", FAKE_EVENT, "\"1\"")
+    }]);
+    let (dir, store, creds, cal) = fake_store(&base);
+    let change = pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"), false)
+        .unwrap()
+        .unwrap();
+    let report = std::thread::scope(|scope| {
+        let push = scope.spawn(|| Sync::new().push_pending(&store, &creds, now()).unwrap());
+        server
+            .arrival_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        lock(&other_process(&dir)).remove_change(change).unwrap();
+        server.release();
+        push.join().unwrap()
+    });
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 0)
+    );
+    assert!(server.unscripted().is_err(), "no DELETE was sent");
 }
