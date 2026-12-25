@@ -142,12 +142,18 @@ impl Patch {
     /// field that holds neither its value from before nor the one written
     /// was set by somebody else since.
     pub fn unless_overtaken(&self, now: &EventResource) -> Self {
-        let mut patch = self.respelled(now).unwrap_or_else(|Clash| self.clone());
-        patch.fields.retain(|field| {
-            value_in(now, field)
-                .is_some_and(|held| same(&held, &field.before) || same(&held, &field.after))
-        });
-        patch
+        let patch = self.respelled(now).unwrap_or_else(|Clash| self.clone());
+        let fields = patch
+            .fields
+            .iter()
+            .filter(|field| {
+                [&field.before, &field.after]
+                    .into_iter()
+                    .any(|value| patch.holds(now, field, value) == Some(true))
+            })
+            .cloned()
+            .collect();
+        Self { fields }
     }
 
     /// Whether `event` already holds every value this patch writes.
