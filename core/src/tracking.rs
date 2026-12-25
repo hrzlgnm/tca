@@ -1159,14 +1159,20 @@ fn delete_time_entry_locked(
     // Undo books it again with what Clockodo has, not with what the lane
     // showed. One that moved away is deleted all the same.
     let (gone, billed) = match tracker.live(store, &current)? {
-        Live::There { entry, billed } => {
-            // Changed in Clockodo since the lane showed it.
-            editable(&entry, edit_lock.as_deref(), zone)?;
-            (entry, billed)
+        Live::There { entry, billed } => (entry, billed),
+        Live::Elsewhere { billed, span } => {
+            let (since, until) = span.unwrap_or((current.since, current.until));
+            let moved = StoredTimeEntry {
+                since,
+                until,
+                ..current
+            };
+            (moved, billed)
         }
-        Live::Elsewhere { billed } => (current, billed),
         Live::Gone => (current, false),
     };
+    // It may have changed in Clockodo since the lane showed it.
+    editable(&gone, edit_lock.as_deref(), zone)?;
     connection.ensure_same_tracker(&lock(store))?;
     // The DELETE reconciles its own lost answer under its login.
     tracker.delete(store, entry_id)?;

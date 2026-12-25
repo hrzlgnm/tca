@@ -544,20 +544,22 @@ fn an_entry_like_it_on_other_work_is_not_taken_for_the_lost_booking() {
 /// On a bill all the same, though tca can't show it any more.
 #[test]
 fn a_billed_entry_that_moved_or_became_a_lump_sum_is_not_booked_again() {
-    for (field, value) in [
-        ("duration", Value::Null),
-        ("time_since", "2020-01-01T08:00:00Z".into()),
-    ] {
+    for moved in [false, true] {
         let world = world();
         let booked = world.book("Standup", "08:00", "08:15", vec![]);
         let mut clockodo = lock(&world.clockodo);
-        clockodo.moved = (field == "time_since").then_some(900);
+        clockodo.moved = moved.then_some(900);
         let entry = clockodo.entries.get_mut(&900).unwrap();
         entry["billable"] = 2.into();
-        entry[field] = value;
+        if moved {
+            entry["time_since"] = "2020-01-01T08:00:00Z".into();
+            entry["time_until"] = "2020-01-01T08:15:00Z".into();
+        } else {
+            entry["duration"] = Value::Null;
+        }
         drop(clockodo);
         world.delete(booked.entry.id);
-        assert_eq!(world.refused(), Refusal::Billed, "{field}");
+        assert_eq!(world.refused(), Refusal::Billed, "moved: {moved}");
     }
 }
 
@@ -609,14 +611,18 @@ fn an_entry_changed_or_deleted_elsewhere_refuses_the_undo() {
 /// The lane may show an entry as it was before it moved in Clockodo.
 #[test]
 fn an_entry_moved_before_the_edit_lock_or_over_midnight_is_not_deleted() {
-    for (since, until, seconds) in [
-        ("2026-12-13T23:00:00Z", "2026-12-13T23:15:00Z", 900),
-        ("2026-12-14T23:00:00Z", "2026-12-15T01:00:00Z", 7200),
+    for (since, until, seconds, far) in [
+        ("2026-12-13T23:00:00Z", "2026-12-13T23:15:00Z", 900, false),
+        ("2026-12-14T23:00:00Z", "2026-12-15T01:00:00Z", 7200, false),
+        // Too far to be listed around where it was.
+        ("2026-11-02T08:00:00Z", "2026-11-02T08:15:00Z", 900, true),
+        ("2026-12-28T23:00:00Z", "2026-12-29T01:00:00Z", 7200, true),
     ] {
         let world = world();
         let booked = world.book("Standup", "08:00", "08:15", vec![]);
         let mut clockodo = lock(&world.clockodo);
         clockodo.edit_lock = Some("2026-12-14");
+        clockodo.moved = far.then_some(900);
         let entry = clockodo.entries.get_mut(&900).unwrap();
         entry["time_since"] = since.into();
         entry["time_until"] = until.into();
@@ -627,6 +633,35 @@ fn an_entry_moved_before_the_edit_lock_or_over_midnight_is_not_deleted() {
             .unwrap_err();
         assert_eq!(lock(&world.clockodo).entries.len(), 1, "{since}");
     }
+}
+
+/// One moved far away comes back where it was in Clockodo, not where the lane
+/// had it. A lump sum without an end can still be deleted.
+#[test]
+fn a_deleted_entry_that_had_moved_far_comes_back_where_it_was() {
+    let world = world();
+    let booked = world.book("Standup", "08:00", "08:15", vec![]);
+    let mut clockodo = lock(&world.clockodo);
+    clockodo.moved = Some(900);
+    let entry = clockodo.entries.get_mut(&900).unwrap();
+    entry["time_since"] = "2026-11-02T10:00:00Z".into();
+    entry["time_until"] = "2026-11-02T10:15:00Z".into();
+    drop(clockodo);
+    world.delete(booked.entry.id);
+    world.undo();
+    let since = lock(&world.clockodo).entries[&901]["time_since"].clone();
+    assert_eq!(since, "2026-11-02T10:00:00Z");
+
+    let world = self::world();
+    let booked = world.book("Standup", "08:00", "08:15", vec![]);
+    let mut clockodo = lock(&world.clockodo);
+    clockodo.moved = Some(900);
+    let entry = clockodo.entries.get_mut(&900).unwrap();
+    entry["duration"] = Value::Null;
+    entry["time_until"] = Value::Null;
+    drop(clockodo);
+    world.delete(booked.entry.id);
+    assert!(lock(&world.clockodo).entries.is_empty());
 }
 
 #[test]

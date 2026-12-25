@@ -563,29 +563,34 @@ impl Api {
                 let billed = raw.billable == Some(BILLED);
                 Ok(raw
                     .time_entry()?
-                    .map_or(Live::Elsewhere { billed }, |entry| Live::There {
-                        entry,
-                        billed,
+                    .map_or(Live::Elsewhere { billed, span: None }, |entry| {
+                        Live::There { entry, billed }
                     }))
             }
-            None => Ok(self
-                .entry_billed(login, before.id)?
-                .map_or(Live::Gone, |billed| Live::Elsewhere { billed })),
+            None => self.elsewhere(login, before.id),
         }
     }
 
     /// Whether `GET /v2/entries/{id}` still finds an entry.
     fn entry_exists(&self, login: Login<'_>, id: i64) -> Result<bool, TrackerError> {
-        Ok(self.entry_billed(login, id)?.is_some())
+        Ok(!matches!(self.elsewhere(login, id)?, Live::Gone))
     }
 
-    /// Whether the entry `GET /v2/entries/{id}` finds is on a bill, if it
-    /// finds one.
-    fn entry_billed(&self, login: Login<'_>, id: i64) -> Result<Option<bool>, TrackerError> {
+    /// The entry `GET /v2/entries/{id}` finds, wherever it is.
+    fn elsewhere(&self, login: Login<'_>, id: i64) -> Result<Live, TrackerError> {
         let path = format!("v2/entries/{id}");
         match self.send::<serde_json::Value>(self.client.get(self.url(&path)?), &path, login) {
-            Ok(reply) => Ok(Some(reply["entry"]["billable"] == BILLED)),
-            Err(TrackerError::NotFound(_)) => Ok(None),
+            Ok(mut reply) => {
+                let found = reply["entry"].take();
+                Ok(Live::Elsewhere {
+                    billed: found["billable"] == BILLED,
+                    span: serde_json::from_value::<RawEntry>(found)
+                        .ok()
+                        .and_then(|raw| raw.time_entry().ok().flatten())
+                        .map(|entry| (entry.since, entry.until)),
+                })
+            }
+            Err(TrackerError::NotFound(_)) => Ok(Live::Gone),
             Err(err) => Err(err),
         }
     }
@@ -1333,6 +1338,8 @@ pub(crate) enum Live {
     /// It exists, but far from where it was or as something else.
     Elsewhere {
         billed: bool,
+        /// From when to when, unless it is no span of work any more.
+        span: Option<(i64, i64)>,
     },
     Gone,
 }
