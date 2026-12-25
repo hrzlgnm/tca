@@ -14,17 +14,10 @@ allow = [
     "Sync::push_move",
     "Sync::push_rejoin",
     "Sync::push_split",
-    "Sync::replay",
     # Pending changes and their storage
     "Intent::from_stored",
-    "Store::build_reminder_rows",
-    "Store::pending_changes",
     "discard_change_inner",
     # Contract and Undo
     "create",
-    "retry_reply",
     "reverse",
-    # Time tracking
-    "book_locked",
-    "update_time_entry_locked",
 ]
