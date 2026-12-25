@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { mdiAirplaneTakeoff, mdiEye, mdiEyeOff } from '@mdi/js'
+import { mdiAirplaneTakeoff, mdiEye, mdiEyeOff, mdiPower } from '@mdi/js'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type {
@@ -996,6 +996,38 @@ test('Sync now in the palette asks the core to sync', async () => {
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   await fireEvent.click(screen.getByRole('option', { name: /Sync now/ }))
   expect(core!.calls().map(([cmd]) => cmd)).toContain('sync_now')
+})
+
+test('Quit in the palette asks the app to quit, without anything set up', async () => {
+  core = fakeCore()
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const quit = screen.getByRole('option', { name: 'Quit' })
+  expect(screen.getAllByRole('option').at(-1)).toBe(quit)
+  expect(iconPath(quit)).toBe(mdiPower)
+  expect(quit.querySelector('kbd')).toBeNull()
+
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'quit' } })
+  expect(screen.getAllByRole('option')).toEqual([screen.getByRole('option', { name: 'Quit' })])
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  expect(core.calls('quit')).toEqual([['quit', {}]])
+})
+
+test('Escape with Quit chosen leaves the app running', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: '/' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'quit' } })
+  screen.getByRole('option', { name: 'Quit' })
+  await fireEvent.keyDown(input, { key: 'Escape' })
+  expect(screen.queryByRole('combobox', { name: 'Command' })).toBeNull()
+  expect(core!.calls('quit')).toEqual([])
 })
 
 test('the palette turns starting at login off, and follows the state the system kept', async () => {

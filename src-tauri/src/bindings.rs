@@ -116,6 +116,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::calendar::retry_pending_change,
             crate::calendar::get_sync_status,
             crate::sync::sync_now,
+            crate::tray::quit,
             crate::sync::sync_activity,
             crate::sync::sync_outcomes,
             crate::sync::acknowledge_sync_outcome,

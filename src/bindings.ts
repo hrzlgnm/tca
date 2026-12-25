@@ -89,6 +89,8 @@ export const commands = {
 	 * (ADR 0007): outcomes arrive as events.
 	 */
 	syncNow: (options?: InvokeOptions) => __TAURI_INVOKE<void>("sync_now", undefined, options),
+	/** "Quit" from the command palette: ends tca at once, with a tray or without. */
+	quit: (options?: InvokeOptions) => __TAURI_INVOKE<void>("quit", undefined, options),
 	/**
 	 * The live Sync activity snapshot, for a view that mounts mid-sync and so
 	 * missed the `syncStatusChanged` edge that turned it on.

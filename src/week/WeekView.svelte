@@ -145,6 +145,7 @@
     mdiCalendarToday,
     mdiPencil,
     mdiPlus,
+    mdiPower,
     mdiSync,
     mdiViewSequential,
     mdiWeatherNight,
@@ -3605,6 +3606,9 @@
           }
         },
       })),
+    // Last, and always there: closing the window may only hide it, and the
+    // tray's Quit needs a tray icon in reach.
+    { label: 'Quit', icon: mdiPower, run: () => void commands.quit() },
   ])
 
   /** A weekday's long name, from the week of Monday, December 14th, 2026. */

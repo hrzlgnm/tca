@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use tauri::{
     AppHandle, Manager, Wry,
-    menu::{Menu, MenuItem, PredefinedMenuItem},
+    menu::{MenuBuilder, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
 };
 
@@ -52,20 +52,14 @@ impl TrayStatus {
 /// menu actions. Left click toggles the window (with the `linux-ksni`
 /// backend on Linux, tauri 2.13); right click opens the menu.
 pub fn start(app: &tauri::App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, SHOW_ID, "Open", true, None::<&str>)?;
     let status = MenuItem::with_id(app, STATUS_ID, "Idle", false, None::<&str>)?;
-    let sync = MenuItem::with_id(app, SYNC_ID, "Sync now", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, QUIT_ID, "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &show,
-            &status,
-            &sync,
-            &PredefinedMenuItem::separator(app)?,
-            &quit,
-        ],
-    )?;
+    let menu = MenuBuilder::new(app)
+        .text(SHOW_ID, "Open")
+        .item(&status)
+        .text(SYNC_ID, "Sync now")
+        .separator()
+        .text(QUIT_ID, "Quit")
+        .build()?;
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -77,7 +71,7 @@ pub fn start(app: &tauri::App) -> tauri::Result<()> {
                     background.queue_all(false);
                 }
             }
-            QUIT_ID => app.exit(0),
+            QUIT_ID => exit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -105,6 +99,18 @@ pub fn start(app: &tauri::App) -> tauri::Result<()> {
 /// `--hidden` launch must still show it.
 pub fn present(app: &AppHandle) -> bool {
     app.try_state::<TrayStatus>().is_some()
+}
+
+/// Ends tca, for the tray's Quit and the command palette's alike. The exit
+/// code tells it from a closed window, which leaves tca in the tray.
+fn exit(app: &AppHandle) {
+    app.exit(0);
+}
+
+/// "Quit" from the command palette: ends tca at once, with a tray or without.
+#[tauri::command]
+pub fn quit(app: AppHandle) {
+    exit(&app);
 }
 
 /// Shows the main window, raising it over others: the tray's "Open" and

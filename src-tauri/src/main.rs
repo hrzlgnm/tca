@@ -187,7 +187,8 @@ fn main() {
         })
         .on_window_event(|window, event| match event {
             // Tray-resident: closing the window hides it, so Reminders and
-            // sync keep running. Quitting is the tray's own menu item.
+            // sync keep running. Quitting is the tray's or the command
+            // palette's Quit.
             tauri::WindowEvent::CloseRequested { api, .. }
                 if tray::present(window.app_handle()) =>
             {
@@ -207,7 +208,8 @@ fn main() {
         .expect("error while building tca")
         .run(|app, event| match event {
             // With a tray, closing every window must not end tca: it stays
-            // resident until the tray's Quit, which exits with a code.
+            // resident until the tray's or the command palette's Quit, which
+            // exits with a code.
             tauri::RunEvent::ExitRequested {
                 api, code: None, ..
             } if tray::present(app) => api.prevent_exit(),
