@@ -21,7 +21,7 @@ use url::Url;
 use crate::{
     account::account_addresses,
     api::ApiError,
-    attendees::AttendeeInput,
+    attendees::{AttendeeInput, same_address},
     contract::{AttendeeAvailability, BusyPeriod, CalendarRangeQuery, FreeBusyView},
     dav::{self, DavError, Login as DavLogin},
     http,
@@ -454,10 +454,6 @@ fn address(address: &str) -> String {
 
 fn bare(address: &str) -> &str {
     crate::ical::bare_address(address.trim())
-}
-
-fn same_address(one: &str, other: &str) -> bool {
-    crate::attendees::same(bare(one), bare(other))
 }
 
 /// Whether an address can go on an iCalendar line as it is: a control

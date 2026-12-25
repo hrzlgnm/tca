@@ -2730,7 +2730,7 @@ pub fn list_attendee_suggestions(
 }
 
 /// Every learned contact of every Calendar, also those only an Event still to
-/// come names, by Calendar and then by name.
+/// come names but never the user, by Calendar and then by name.
 pub fn list_learned_contacts(store: &Store) -> Result<Vec<LearnedContactView>, ApiError> {
     Ok(store
         .learned_contacts(Timestamp::now())?
@@ -2748,7 +2748,8 @@ pub fn list_learned_contacts(store: &Store) -> Result<Vec<LearnedContactView>, A
 /// Corrects the address and name of the contact a Calendar knows by `email`,
 /// and pins it: nothing learned later changes it. A blank or `null` `name`
 /// leaves it without one. Purely local, so any Calendar's contacts may be
-/// edited, a Read-only one's too. Returns the contact as it is now.
+/// edited, a Read-only one's too. One of the user's own addresses is refused.
+/// Returns the contact as it is now.
 pub fn edit_learned_contact(
     store: &Store,
     calendar_id: i64,
@@ -2775,6 +2776,10 @@ pub fn edit_learned_contact(
         ContactEditOutcome::AddressTaken => Err(ApiError::validation(format!(
             "{} already has a learned contact {}",
             calendar.effective_name(),
+            edited.address
+        ))),
+        ContactEditOutcome::OwnAddress => Err(ApiError::validation(format!(
+            "{} is your own address, so it can't be a learned contact",
             edited.address
         ))),
     }

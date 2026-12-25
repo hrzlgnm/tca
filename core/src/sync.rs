@@ -285,7 +285,9 @@ impl Sync {
             return Ok(());
         };
         let store = lock(store);
-        store.set_account_user_addresses(creds.account, &found.user_addresses)?;
+        if let Some(addresses) = &found.user_addresses {
+            store.set_account_user_addresses(creds.account, addresses)?;
+        }
         store.set_account_outbox_url(creds.account, found.outbox_url.as_deref())?;
         store.set_account_scheduling(creds.account, found.scheduling_available)?;
         Ok(())
@@ -612,7 +614,9 @@ impl Sync {
             Ok(found) => {
                 {
                     let store = lock(store);
-                    store.set_account_user_addresses(creds.account, &found.user_addresses)?;
+                    if let Some(addresses) = &found.user_addresses {
+                        store.set_account_user_addresses(creds.account, addresses)?;
+                    }
                     store.set_account_outbox_url(creds.account, found.outbox_url.as_deref())?;
                     // The Finder reads this flag: a server that gained
                     // scheduling must show it without a re-login.

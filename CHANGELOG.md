@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/hrzlgnm/tca/compare/v0.4.0...v0.5.0) (2026-12-24)
+
+
+### Features
+
+* **attendees:** edit and delete learned contacts in Settings ([#686](https://github.com/hrzlgnm/tca/issues/686)) ([3d8bcaa](https://github.com/hrzlgnm/tca/commit/3d8bcaa4f48868562cad4a3b62771df3f3bbd10b))
+
+
+### Dependencies
+
+* update taiki-e/install-action action to v2.91.8 ([#688](https://github.com/hrzlgnm/tca/issues/688)) ([f5614d1](https://github.com/hrzlgnm/tca/commit/f5614d17f6acaedd70c279974c6ce7eee683d1e4))
+
 ## [0.4.0](https://github.com/hrzlgnm/tca/compare/v0.3.0...v0.4.0) (2026-12-24)
 
 

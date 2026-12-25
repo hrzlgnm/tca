@@ -20,8 +20,8 @@ use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::{
-    account::account_addresses,
-    attendees::{is_contact_name, is_email_address},
+    account::effective_addresses,
+    attendees::{is_contact_name, is_email_address, same_address},
     ical::{
         CalendarReminder, ClockedReminder, EventResource, Occurrence, ParseError, When,
         bare_address, wall_seconds,
@@ -587,10 +587,14 @@ impl Store {
         id: AccountId,
         addresses: &[String],
     ) -> Result<(), StoreError> {
-        self.conn.execute(
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        fill_account_contacts(&tx, id)?;
+        tx.execute(
             "UPDATE accounts SET user_addresses = ?2 WHERE id = ?1",
             params![id.0, serde_json::to_string(addresses)?],
         )?;
+        forget_account_contacts(&tx, id)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -601,10 +605,14 @@ impl Store {
         id: AccountId,
         addresses: &[String],
     ) -> Result<(), StoreError> {
-        self.conn.execute(
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        fill_account_contacts(&tx, id)?;
+        tx.execute(
             "UPDATE accounts SET alias_addresses = ?2 WHERE id = ?1",
             params![id.0, serde_json::to_string(addresses)?],
         )?;
+        forget_account_contacts(&tx, id)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1027,17 +1035,14 @@ impl Store {
             })
         })?;
         let mut found = rows.collect::<Result<Vec<_>, _>>()?;
-        found.retain(|LearnedContact { address, .. }| {
-            !me.iter()
-                .any(|mine| bare_address(mine.trim()).eq_ignore_ascii_case(address))
-        });
+        found.retain(|person| !is_own_address(&me, &person.address));
         Ok(found)
     }
 
     /// Every learned contact of every Calendar as the user sees it, those
-    /// only an Event still to come names and the user included, by Calendar
-    /// and then by name. An unedited one has the latest name given by `now`,
-    /// or else the latest a planned Event gives.
+    /// only an Event still to come names included but never the user, by
+    /// Calendar and then by name. An unedited one has the latest name given
+    /// by `now`, or else the latest a planned Event gives.
     pub fn learned_contacts(&self, now: Timestamp) -> Result<Vec<ShownContact>, StoreError> {
         let mut found = vec![];
         let mut stmt = self.conn.prepare(
@@ -1065,6 +1070,7 @@ impl Store {
         )?;
         for calendar in self.all_calendars()? {
             self.fill_contacts(calendar.id)?;
+            let me = self.user_addresses(calendar.id)?;
             let rows = stmt.query_map(params![calendar.id.0, now.as_second()], |row| {
                 Ok(ShownContact {
                     calendar: calendar.id,
@@ -1075,7 +1081,10 @@ impl Store {
                 })
             })?;
             for row in rows {
-                found.push(row?);
+                let contact = row?;
+                if !is_own_address(&me, &contact.address) {
+                    found.push(contact);
+                }
             }
         }
         Ok(found)
@@ -1097,6 +1106,9 @@ impl Store {
         let Some(learned) = learned_address(&tx, calendar, address)? else {
             return Ok(ContactEditOutcome::UnknownContact);
         };
+        if is_own_address(&own_addresses(&tx, calendar)?, &edited.address) {
+            return Ok(ContactEditOutcome::OwnAddress);
+        }
         let taken: bool = tx.query_row(
             "SELECT EXISTS (
                  SELECT 1 FROM learned_contact_edits
@@ -1159,8 +1171,9 @@ impl Store {
         Ok(true)
     }
 
-    /// Learns, once per Calendar, from the resources stored before contacts
-    /// were learned on storing.
+    /// Makes a Calendar's contacts ready to read or change: learns, once,
+    /// from the resources stored before contacts were learned on storing, and
+    /// removes what is stored for the user's own addresses.
     fn fill_contacts(&self, calendar: CalendarId) -> Result<(), StoreError> {
         let filled: Option<bool> = self
             .conn
@@ -1170,28 +1183,25 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        if filled != Some(false) {
+        let Some(filled) = filled else {
+            return Ok(());
+        };
+        // Most reads find nothing to do, and must not wait for a writer.
+        if filled && !has_own_contacts(&self.conn, calendar)? {
             return Ok(());
         }
-        let tx = self.conn.unchecked_transaction()?;
-        {
-            let mut stmt = tx.prepare("SELECT raw FROM resources WHERE calendar_id = ?1")?;
-            let mut rows = stmt.query([calendar.0])?;
-            while let Some(row) = rows.next()? {
-                learn_contacts(&tx, calendar, row.get_ref(0)?.as_blob()?)?;
-            }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        forget_own_contacts(&tx, calendar, &own_addresses(&tx, calendar)?)?;
+        if !filled {
+            learn_stored(&tx, calendar)?;
         }
-        tx.execute(
-            "UPDATE calendars SET contacts_filled = 1 WHERE id = ?1",
-            [calendar.0],
-        )?;
         tx.commit()?;
         Ok(())
     }
 
     /// Remembers that the user invited `people` in `calendar` at `now`. Of a
     /// contact they edited, that changes only when one known from Events
-    /// still to come is first suggested: now.
+    /// still to come is first suggested: now. Inviting oneself changes nothing.
     pub fn record_invited(
         &self,
         calendar: CalendarId,
@@ -1203,7 +1213,8 @@ impl Store {
                 .iter()
                 .map(|person| (person.address.clone(), person.name.clone())),
         );
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let people = forget_and_leave_out_own(&tx, calendar, people)?;
         // Inviting someone is the user's own word that they want them back.
         for person in &people {
             tx.execute(
@@ -2393,13 +2404,7 @@ impl Store {
     /// The addresses the user is known by in `calendar`'s Account; empty
     /// when none is known.
     pub(crate) fn user_addresses(&self, calendar: CalendarId) -> Result<Vec<String>, StoreError> {
-        let account = self.calendar(calendar)?.and_then(|one| one.account);
-        Ok(self
-            .accounts()?
-            .iter()
-            .find(|one| Some(one.id) == account)
-            .map(account_addresses)
-            .unwrap_or_default())
+        own_addresses(&self.conn, calendar)
     }
 
     /// The changes to Invitations stored since the last call.
@@ -3923,6 +3928,149 @@ pub enum ContactEditOutcome {
     UnknownContact,
     /// Another contact of the Calendar is shown with the new address.
     AddressTaken,
+    /// The new address is one of the user's own.
+    OwnAddress,
+}
+
+/// The addresses the user is known by in `calendar`'s Account; empty when
+/// none is known, or without an Account (a Subscription).
+fn own_addresses(conn: &Connection, calendar: CalendarId) -> Result<Vec<String>, StoreError> {
+    let found = conn
+        .prepare_cached(
+            "SELECT a.email_address, a.user_addresses, a.alias_addresses
+               FROM calendars AS c JOIN accounts AS a ON a.id = c.account_id
+              WHERE c.id = ?1",
+        )?
+        .query_row([calendar.0], |row| {
+            let email: String = row.get(0)?;
+            Ok(effective_addresses(
+                &email,
+                &addresses(row.get(1)?),
+                &addresses(row.get(2)?),
+            ))
+        })
+        .optional()?;
+    Ok(found.unwrap_or_default())
+}
+
+fn is_own_address(own: &[String], address: &str) -> bool {
+    own.iter().any(|mine| same_address(mine, address))
+}
+
+/// `people` but for the user, whose stored contacts go too: an address may
+/// have been learned before it was known to be theirs.
+fn forget_and_leave_out_own(
+    conn: &Connection,
+    calendar: CalendarId,
+    mut people: Vec<LearnedContact>,
+) -> Result<Vec<LearnedContact>, StoreError> {
+    let own = own_addresses(conn, calendar)?;
+    forget_own_contacts(conn, calendar, &own)?;
+    people.retain(|person| !is_own_address(&own, &person.address));
+    Ok(people)
+}
+
+/// Every way a contact's stored address may spell one of the `own` ones, case
+/// aside.
+fn own_spellings(own: &[String]) -> impl Iterator<Item = String> {
+    own.iter()
+        .map(|mine| bare_address(mine.trim()))
+        .filter(|mine| !mine.is_empty())
+        .flat_map(|mine| [mine.to_owned(), format!("mailto:{mine}")])
+}
+
+/// Whether [`forget_own_contacts`] has anything to remove.
+fn has_own_contacts(conn: &Connection, calendar: CalendarId) -> Result<bool, StoreError> {
+    let mut stored = conn.prepare_cached(
+        "SELECT 1 FROM learned_contacts WHERE calendar_id = ?1 AND address = ?2
+         UNION ALL
+         SELECT 1 FROM learned_contact_edits
+          WHERE calendar_id = ?1 AND (learned_address = ?2 OR address = ?2)",
+    )?;
+    for mine in own_spellings(&own_addresses(conn, calendar)?) {
+        if stored.exists(params![calendar.0, mine])? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Removes what `calendar` learned about the user's `own` addresses, and the
+/// edits that show a contact with one: that contact is shown as learned
+/// again. Deleted contacts stay remembered.
+fn forget_own_contacts(
+    conn: &Connection,
+    calendar: CalendarId,
+    own: &[String],
+) -> Result<(), StoreError> {
+    let mut unlearn = conn
+        .prepare_cached("DELETE FROM learned_contacts WHERE calendar_id = ?1 AND address = ?2")?;
+    let mut unedit = conn.prepare_cached(
+        "DELETE FROM learned_contact_edits
+          WHERE calendar_id = ?1 AND (learned_address = ?2 OR address = ?2)
+         RETURNING learned_address",
+    )?;
+    let mut restored: Vec<String> = vec![];
+    for mine in own_spellings(own) {
+        unlearn.execute(params![calendar.0, mine])?;
+        let rows = unedit.query_map(params![calendar.0, mine], |row| row.get(0))?;
+        for learned in rows {
+            restored.push(learned?);
+        }
+    }
+    // The user may have given the address such an edit left to another
+    // contact, which keeps it: no address is shown twice.
+    let mut give_way = conn.prepare_cached(
+        "DELETE FROM learned_contacts
+          WHERE calendar_id = ?1 AND address = ?2
+            AND EXISTS (SELECT 1 FROM learned_contact_edits
+                         WHERE calendar_id = ?1 AND address = ?2)",
+    )?;
+    for learned in restored {
+        give_way.execute(params![calendar.0, learned])?;
+    }
+    Ok(())
+}
+
+/// Learns the contacts of every resource `calendar` stores, which is then
+/// filled for good.
+fn learn_stored(conn: &Connection, calendar: CalendarId) -> Result<(), StoreError> {
+    let mut stmt = conn.prepare("SELECT raw FROM resources WHERE calendar_id = ?1")?;
+    let mut rows = stmt.query([calendar.0])?;
+    while let Some(row) = rows.next()? {
+        learn_contacts(conn, calendar, row.get_ref(0)?.as_blob()?)?;
+    }
+    conn.execute(
+        "UPDATE calendars SET contacts_filled = 1 WHERE id = ?1",
+        [calendar.0],
+    )?;
+    Ok(())
+}
+
+/// [`learn_stored`] in every Calendar of `account` not filled yet. Called
+/// before the Account's addresses change: filled later, a Calendar would learn
+/// an address that was the user's when its Events were stored.
+fn fill_account_contacts(conn: &Connection, account: AccountId) -> Result<(), StoreError> {
+    let calendars = conn
+        .prepare("SELECT id FROM calendars WHERE account_id = ?1 AND NOT contacts_filled")?
+        .query_map([account.0], |row| row.get(0).map(CalendarId))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for calendar in calendars {
+        learn_stored(conn, calendar)?;
+    }
+    Ok(())
+}
+
+/// [`forget_own_contacts`] in every Calendar of `account`.
+fn forget_account_contacts(conn: &Connection, account: AccountId) -> Result<(), StoreError> {
+    let calendars = conn
+        .prepare("SELECT id FROM calendars WHERE account_id = ?1")?
+        .query_map([account.0], |row| row.get(0).map(CalendarId))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for calendar in calendars {
+        forget_own_contacts(conn, calendar, &own_addresses(conn, calendar)?)?;
+    }
+    Ok(())
 }
 
 /// The address `calendar` learned the contact at `address` with: `address` is
@@ -3944,8 +4092,9 @@ fn learned_address(
 }
 
 /// Learns the people an Event resource names as its Calendar's contacts;
-/// called wherever a resource is stored, in the same transaction. One no
-/// parser reads, or without an Occurrence, teaches nothing.
+/// called wherever a resource is stored, in the same transaction. The user is
+/// never one of them. A resource no parser reads, or without an Occurrence,
+/// teaches nothing.
 fn learn_contacts(conn: &Connection, calendar: CalendarId, raw: &[u8]) -> Result<(), StoreError> {
     let Ok(event) = EventResource::parse(raw) else {
         return Ok(());
@@ -3954,7 +4103,12 @@ fn learn_contacts(conn: &Connection, calendar: CalendarId, raw: &[u8]) -> Result
         .all_people()
         .map(|person| (person.email(), person.name.clone()));
     let found = learnable_people(people);
-    // Expanding is the costly part, and most Events name nobody.
+    // Most Events name nobody.
+    if found.is_empty() {
+        return Ok(());
+    }
+    let found = forget_and_leave_out_own(conn, calendar, found)?;
+    // Expanding is the costly part.
     if found.is_empty() {
         return Ok(());
     }
@@ -5529,6 +5683,95 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
                 person("bob@example.org", Some("Filled")),
             ]
         );
+    }
+
+    #[test]
+    fn filling_contacts_leaves_out_the_users_own_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+        let people = "ORGANIZER:mailto:ME@example.org\r\nATTENDEE:mailto:ann@example.org";
+        store
+            .conn
+            .execute(
+                "INSERT INTO resources (calendar_id, href, uid, raw) VALUES (?1, 'a', 'a', ?2)",
+                params![cal.0, meeting("a", "20260601T100000Z", people).as_bytes()],
+            )
+            .unwrap();
+        assert_eq!(shown(&store), [("ann@example.org".to_owned(), None, false)]);
+        assert_eq!(learned(&store, cal), [person("ann@example.org", None)]);
+    }
+
+    #[test]
+    fn old_rows_of_the_users_own_addresses_are_removed_for_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        let store = Store::open(&path).unwrap();
+        let account = add_account_at(&store, " MAILTO:Me@example.org ");
+        let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+        for who in ["ann", "bob"] {
+            let attendee = format!("ATTENDEE:mailto:{who}@example.org");
+            meet(&store, cal, who, "20260601T100000Z", &attendee);
+        }
+        // As versions that learned the user left them.
+        store
+            .conn
+            .execute_batch(
+                "UPDATE calendars SET contacts_filled = 1;
+                 INSERT INTO learned_contacts
+                        (calendar_id, address, name, first_at, reached_at, last_at)
+                 SELECT id, 'ME@example.org', NULL, 1, 1, 1 FROM calendars;
+                 INSERT INTO learned_contact_edits (calendar_id, learned_address, address, name)
+                 SELECT id, 'me@example.org', 'x@example.org', NULL FROM calendars
+                 UNION ALL
+                 SELECT id, 'ann@example.org', 'me@example.org', NULL FROM calendars;
+                 INSERT INTO forgotten_contacts (calendar_id, address)
+                 SELECT id, 'me@example.org' FROM calendars;",
+            )
+            .unwrap();
+        drop(store);
+
+        let count = |store: &Store, table: &str| -> i64 {
+            let sql = format!("SELECT count(*) FROM {table}");
+            store.conn.query_row(&sql, [], |row| row.get(0)).unwrap()
+        };
+        let others = [
+            person("ann@example.org", None),
+            person("bob@example.org", None),
+        ];
+        // Opened again, and cleaned again, nothing more changes.
+        for _ in 0..2 {
+            let store = Store::open(&path).unwrap();
+            assert_eq!(suggested(&store, cal, "2026-12-14T12:00:00Z"), others);
+            assert_eq!(learned(&store, cal), others);
+            assert_eq!(count(&store, "learned_contact_edits"), 0);
+            assert_eq!(count(&store, "forgotten_contacts"), 1);
+        }
+    }
+
+    #[test]
+    fn saving_the_users_addresses_removes_their_contacts_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+        for who in ["ann", "bob", "cat"] {
+            let attendee = format!("ATTENDEE:mailto:{who}@example.org");
+            meet(&store, cal, who, "20260601T100000Z", &attendee);
+        }
+        let own = [" mailto:ANN@example.org ".to_owned(), " ".to_owned()];
+        store.set_account_user_addresses(account, &own).unwrap();
+        assert_eq!(
+            learned(&store, cal),
+            [
+                person("bob@example.org", None),
+                person("cat@example.org", None)
+            ]
+        );
+        let own = ["Bob@example.org".to_owned()];
+        store.set_account_alias_addresses(account, &own).unwrap();
+        assert_eq!(learned(&store, cal), [person("cat@example.org", None)]);
     }
 
     #[test]
