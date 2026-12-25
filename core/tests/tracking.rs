@@ -1729,6 +1729,89 @@ fn an_absence_field_refusal_names_the_field_in_plain_words() {
 }
 
 #[test]
+fn a_refused_absence_explains_what_clockodo_objects_to() {
+    let cases = [
+        (
+            r#"{"errors":[{"error":{"type":"HalfDayAbsenceTooLong"}}]}"#,
+            "A half-day Absence can only cover a single day",
+        ),
+        (
+            r#"{"errors":[{"error":{"type":"UntilMustBeInSameYear"}}]}"#,
+            "The end date must be in the same calendar year as the start date; \
+             book each year separately",
+        ),
+        (
+            r#"{"errors":[{"error":{"type":"UntilBeforeSinceIsForbidden"}}]}"#,
+            "The end date is before the start date",
+        ),
+        (
+            r#"{"errors":[{"error":{"type":"FieldsShouldBeEmpty"}}]}"#,
+            "Some fields are not accepted for this Absence type",
+        ),
+        (
+            r#"{"errors":[{"error":{"type":"StatusIsForbidden"}}]}"#,
+            "Clockodo does not allow this Absence for your login",
+        ),
+        (
+            r#"{"errors":[{"error":{"type":"CannotManageAbsencesOfUser"}}]}"#,
+            "Clockodo would not let tca book this Absence for the connected login",
+        ),
+        (
+            r#"{"errors":[{"error":{"type":"Empty","path":"date_until"}}]}"#,
+            "The end date is missing",
+        ),
+        (
+            r#"{"errors":[{"error":{"type":"Empty"}}]}"#,
+            "A required field is empty",
+        ),
+        // A code tca doesn't know: Clockodo's own words, if it has any.
+        (
+            r#"{"errors":[{"error":{"type":"QuotaExceeded","message":"No quota left"}}]}"#,
+            "No quota left",
+        ),
+        (
+            r#"{"errors":[{"error":{"type":"QuotaExceeded","message":" "}}]}"#,
+            "Clockodo refused this Absence",
+        ),
+    ];
+    for (body, expected) in cases {
+        assert_eq!(absence_refusal(body), expected, "{body}");
+    }
+}
+
+/// Clockodo documents a list of wrapped errors; the other shapes it could
+/// send read the same, and an unreadable one still names the status.
+#[test]
+fn an_absence_refusal_is_read_in_every_shape_clockodo_may_send() {
+    for body in [
+        r#"{"errors":[{"type":"StatusIsForbidden"}]}"#,
+        r#"{"error":{"type":"StatusIsForbidden"}}"#,
+        r#"{"type":"StatusIsForbidden"}"#,
+    ] {
+        assert_eq!(
+            absence_refusal(body),
+            "Clockodo does not allow this Absence for your login",
+            "{body}"
+        );
+    }
+    assert_eq!(
+        absence_refusal("<html>busy</html>"),
+        "Clockodo refused this Absence (422 Unprocessable Entity)"
+    );
+}
+
+/// What the user reads when Clockodo refuses to book an Absence, answering `body`.
+fn absence_refusal(body: &'static str) -> String {
+    let f = fixture_scripted(vec![
+        ("200 OK", NO_ABSENCES),
+        ("422 Unprocessable Entity", body),
+    ]);
+    let err = tracking::book_absence(&f.tracker, &f.store, &absence_booking()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    err.message
+}
+
+#[test]
 fn a_lost_absence_answer_resyncs_instead_of_posting_twice() {
     let f = fixture_scripted(vec![
         ("200 OK", NO_ABSENCES),
@@ -1864,6 +1947,48 @@ fn the_absence_read_follows_the_display_zone_at_a_year_boundary() {
     assert_eq!(read.len(), 2, "{requests:?}");
     assert!(read[0].contains("filter%5Byear%5D=2026"), "{}", read[0]);
     assert!(read[1].contains("filter%5Byear%5D=2027"), "{}", read[1]);
+}
+
+#[test]
+fn work_on_an_absence_is_refused_naming_the_day_and_the_kind_of_absence() {
+    for (absence_type, named) in [
+        (1, "Holiday from quota"),
+        (2, "Special leave"),
+        (4, "Sick day"),
+        (5, "Sick day of a child"),
+        (6, "School / further education"),
+        (7, "Maternity protection"),
+        (10, "Special leave (unpaid)"),
+        (11, "Sick day (unpaid)"),
+        (12, "Sick day of a child (unpaid)"),
+        (13, "Quarantine"),
+        (14, "Military / alternative service"),
+        (15, "Sick day (sickness benefit)"),
+        // One Clockodo added since.
+        (16, "Absence"),
+    ] {
+        let absence = json!({"data": [{
+            "id": 70, "users_id": 42, "date_since": "2026-12-14", "date_until": "2026-12-14",
+            "type": absence_type, "status": 1, "is_half_day": false, "count_days": 1,
+            "count_hours": null, "sick_note": null, "note": null, "public_note": null,
+        }]});
+        let f = fixture_scripted(
+            [
+                PICKERS[..4].to_vec(),
+                vec![
+                    ("200 OK", NO_ABSENCES),
+                    ("200 OK", absence.to_string().leak()),
+                ],
+            ]
+            .concat(),
+        );
+        let err = tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::DoubleBooking);
+        assert_eq!(
+            err.message,
+            format!("Cannot book work on Dec 14, 2026: {named}")
+        );
+    }
 }
 
 #[test]
