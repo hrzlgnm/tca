@@ -171,13 +171,32 @@ impl Patch {
         })
     }
 
-    /// The same patch with each excluded Occurrence spelled as `event` has it:
-    /// a server may write its time in another zone. A clash if one to bring
-    /// back is not found, while `event` excludes a time that can't be read.
+    /// The same patch with each excluded Occurrence and each Override's time
+    /// spelled as `event` has it: a server may write it in another zone. A
+    /// clash if one to take out is not found, while `event` holds a time that
+    /// can't be read.
     fn respelled(&self, event: &EventResource) -> Result<Self, Clash> {
         let mut patch = self.clone();
         for field in &mut patch.fields {
-            if field.at.is_some() || !field.name.starts_with(EXCLUDED) {
+            if let Some(key) = &field.at {
+                let there = event.override_keys().collect();
+                match event.spelled_as(key, there) {
+                    Ok(Some(now)) => {
+                        // An Override as a whole names its time in its lines.
+                        for line in field.before.iter_mut().chain(&mut field.after) {
+                            if line == key {
+                                line.clone_from(&now);
+                            }
+                        }
+                        field.at = Some(now);
+                    }
+                    Ok(None) => {}
+                    Err(Clash) if field.after.is_empty() => return Err(Clash),
+                    Err(Clash) => {}
+                }
+                continue;
+            }
+            if !field.name.starts_with(EXCLUDED) {
                 continue;
             }
             match event.excluded_as(&field.name) {
@@ -518,7 +537,7 @@ impl EventResource {
     /// The line that excludes the Occurrence `line` does, if it is another
     /// one. A clash if there is none and one of them can't be read.
     fn excluded_as(&self, line: &str) -> Result<Option<String>, Clash> {
-        let there: Vec<String> = self
+        let there = self
             .primary()
             .into_iter()
             .flat_map(|primary| &primary.items)
@@ -530,12 +549,18 @@ impl EventResource {
             })
             .flatten()
             .collect();
+        self.spelled_as(line, there)
+    }
+
+    /// The line of `there` that names the Occurrence `line` does, if it is
+    /// another one. A clash if there is none and one of them can't be read.
+    fn spelled_as(&self, line: &str, there: Vec<String>) -> Result<Option<String>, Clash> {
         if there.is_empty() || there.iter().any(|one| one == line) {
             return Ok(None);
         }
         let at = line.rsplit(':').next().unwrap_or_default();
         let clock = self.clock_for(at).map_err(|_| Clash)?;
-        let identity = |line: &str| excluded_identity(line, &clock);
+        let identity = |line: &str| named_identity(line, &clock);
         let want = identity(line).ok_or(Clash)?;
         if let Some(same) = there.iter().find(|one| identity(one) == Some(want)) {
             return Ok(Some(same.clone()));
@@ -547,8 +572,9 @@ impl EventResource {
     }
 }
 
-/// Which Occurrence an EXDATE line with one value excludes.
-fn excluded_identity(line: &str, clock: &Clock) -> Option<super::IcalRecurDateTime> {
+/// Which Occurrence a RECURRENCE-ID line, or an EXDATE line with one value,
+/// names.
+fn named_identity(line: &str, clock: &Clock) -> Option<super::IcalRecurDateTime> {
     parsed(&[line.to_owned()])?
         .iter()
         .find_map(|item| match item {

@@ -1759,11 +1759,24 @@ impl Sync {
                 return clash();
             }
             match &new_series {
-                Some((_, event))
+                Some((raw, event))
                     if event.same_content(&wanted)
                         || matches!(&noted, Some(Replaced::Split { tail, .. })
                             if parse_fresh(tail.as_bytes())
-                                .is_ok_and(|made| made.same_content(event))) => {}
+                                .is_ok_and(|made| made.same_content(event))) =>
+                {
+                    // Sent by an attempt whose answer was lost: from now on
+                    // it is the server's.
+                    if *split {
+                        lock(store).record_server_copy_keeping_delete(
+                            calendar.id,
+                            tail_href,
+                            raw.etag.as_deref(),
+                            &raw.raw,
+                            None,
+                        )?;
+                    }
+                }
                 // Changed since, or something else took its place.
                 Some((raw, _)) => {
                     lock(store).record_server_copy(
@@ -1784,7 +1797,7 @@ impl Sync {
             {
                 return at(OutcomeKind::NoValidator);
             }
-            let taken = match &noted {
+            let mut taken = match &noted {
                 Some(Replaced::Split { head, .. }) if head_stands => head.clone(),
                 _ => Patch::between(&was, &head),
             };
@@ -1798,15 +1811,15 @@ impl Sync {
                 new.clone_from(&raw.raw);
             }
             let tried = noted.is_some();
-            let mut note = |old: &[u8], new: &[u8]| {
+            let mut note = |head: &Patch, old: &[u8], new: &[u8]| {
                 let replaced = noted.insert(Replaced::Split {
-                    head: taken.clone(),
+                    head: head.clone(),
                     old: String::from_utf8_lossy(old).into_owned(),
                     tail: String::from_utf8_lossy(new).into_owned(),
                 });
                 lock(store).note_replaced(change.id, change.revision, replaced)
             };
-            if !note(&old, &new)? {
+            if !note(&taken, &old, &new)? {
                 return at(OutcomeKind::Discarded);
             }
             wrote.set(true);
@@ -1826,11 +1839,15 @@ impl Sync {
                             tail_href,
                             stored.etag.as_deref(),
                             &stored.raw,
-                            None,
+                            // A Delete that waits for it goes by this one.
+                            stored
+                                .put_etag
+                                .as_deref()
+                                .filter(|_| stored.is_what_the_put_wrote()),
                         )?;
                         if stored.is_what_the_put_wrote() {
                             new = stored.raw;
-                            note(&old, &new)?;
+                            note(&taken, &old, &new)?;
                         }
                     }
                     // An earlier attempt of it arrived after all.
@@ -1854,7 +1871,10 @@ impl Sync {
                         let confirmed = stored.confirmed;
                         if stored.is_what_the_put_wrote() {
                             old = stored.raw;
-                            note(&old, &new)?;
+                            if let Ok(made) = parse_fresh(&old) {
+                                taken = taken.landed_as(&made);
+                            }
+                            note(&taken, &old, &new)?;
                             landed = Some(String::from_utf8_lossy(&old).into_owned());
                         }
                         // The new Series goes only after a look that shows
@@ -1884,7 +1904,7 @@ impl Sync {
                     Err(err) => return settle_failure(err, change.revision),
                 }
             }
-            note(&old, &new)?;
+            note(&taken, &old, &new)?;
             lock(store).remove_change_at_revision(change.id, change.revision)?;
             return at(OutcomeKind::Pushed);
         }

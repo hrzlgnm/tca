@@ -72,6 +72,8 @@ struct Shelf {
     rewrites: Mutex<bool>,
     /// A PUT is answered without the ETag of what it stored.
     unnamed: Mutex<bool>,
+    /// Writes the first as the second in what it stores.
+    moves_zone: Mutex<Option<(&'static str, &'static str)>>,
     version: AtomicU32,
 }
 
@@ -170,6 +172,9 @@ fn world() -> World {
                     let mut body = request.body().to_owned();
                     if *lock(&on.rewrites) && !body.contains("X-SERVER:") {
                         body = body.replace("SUMMARY:", "X-SERVER:1\r\nSUMMARY:");
+                    }
+                    if let Some((from, to)) = *lock(&on.moves_zone) {
+                        body = body.replace(from, to);
                     }
                     let etag = on.put(&path, &body);
                     let mut passing = lock(&on.behind_nth);
@@ -2100,6 +2105,119 @@ fn a_split_is_undone_where_rewritten_events_come_without_an_etag() {
     let server = world.on_server();
     assert_eq!(server.len(), 1, "{server:?}");
     assert!(server[0].contains("SUMMARY:Special"), "{server:?}");
+}
+
+/// A server may write the time an Override stands for in another zone.
+#[test]
+fn an_edit_of_an_occurrence_is_undone_and_redone_where_its_override_is_respelled() {
+    for special in [false, true] {
+        let world = world();
+        let mut series = SERIES
+            .replace(
+                "DTSTART:20261214T090000Z",
+                "DTSTART;TZID=Europe/Berlin:20261214T100000",
+            )
+            .replace(
+                "DTEND:20261214T100000Z",
+                "DTEND;TZID=Europe/Berlin:20261214T110000",
+            );
+        let id = if special {
+            const HERE: &str = "RECURRENCE-ID;TZID=Europe/Berlin:20261216T100000";
+            series = series.replace("RECURRENCE-ID:20261216T090000Z", HERE);
+            *lock(&world.shelf.moves_zone) = Some((HERE, "RECURRENCE-ID:20261216T090000Z"));
+            "20261216T100000"
+        } else {
+            *lock(&world.shelf.moves_zone) = Some((
+                "RECURRENCE-ID;TZID=Europe/Berlin:20261215T100000",
+                "RECURRENCE-ID:20261215T090000Z",
+            ));
+            "20261215T100000"
+        };
+        let etag = world.shelf.put("/cal/s.ics", &series);
+        lock(&world.store)
+            .record_server_copy(
+                world.cal,
+                "/cal/s.ics",
+                Some(&format!("\"{etag}\"")),
+                series.as_bytes(),
+            )
+            .unwrap();
+        let id = OccurrenceId {
+            recurrence_id: Some(id.into()),
+            ..world.id("s@tca")
+        };
+        assert_eq!(world.days(), SERIES_DAYS);
+        world.change(&id, Scope::ThisOne, &titled("Mine"));
+        world.push();
+        let edited = world.days();
+        assert_ne!(edited, SERIES_DAYS);
+        for _ in 0..2 {
+            world.undo();
+            assert_eq!(world.days(), SERIES_DAYS);
+            world.push();
+            world.settled();
+            world.sync();
+            assert_eq!(world.days(), SERIES_DAYS);
+            world.redo();
+            world.push();
+            world.settled();
+            world.sync();
+            assert_eq!(world.days(), edited);
+        }
+    }
+}
+
+/// A Split undone on the server and done again here.
+fn split_again() -> World {
+    let world = split_world();
+    world.push();
+    world.undo();
+    world.push();
+    world.redo();
+    world
+}
+
+#[test]
+fn a_new_series_whose_answer_was_lost_on_redo_follows_the_server() {
+    let world = split_again();
+    world.lose_next(Fault::LostAfter);
+    world.push();
+    world.back_up();
+    world.push();
+    world.settled();
+    world.elsewhere("SUMMARY:Later", "SUMMARY:Theirs");
+    world.sync();
+    assert!(world.days().contains(&"15 09 Theirs".into()));
+}
+
+#[test]
+fn a_new_series_deleted_before_its_redo_is_sent_is_deleted_there() {
+    let world = split_again();
+    let changes = lock(&world.store).pending_changes().unwrap();
+    let tail = changes[0].intent["tail"].as_str().unwrap();
+    let uid = tail.lines().find_map(|line| line.strip_prefix("UID:"));
+    world.drop_from(&world.id(uid.unwrap()), Scope::All);
+    world.push();
+    world.push();
+    world.settled();
+    assert_eq!(world.on_server().len(), 1);
+    assert_eq!(world.days(), ["14 09 Standup"]);
+}
+
+#[test]
+fn a_split_is_done_again_where_the_restored_override_was_rewritten() {
+    let world = split_world();
+    world.push();
+    let split = world.days();
+    *lock(&world.shelf.rewrites) = true;
+    world.undo();
+    world.push();
+    world.settled();
+    world.redo();
+    world.push();
+    world.settled();
+    world.sync();
+    assert_eq!(world.days(), split);
 }
 
 /// What the server made of the first write is kept if the second one fails.
