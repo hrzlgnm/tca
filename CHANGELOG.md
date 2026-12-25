@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.1](https://github.com/hrzlgnm/tca/compare/v0.5.0...v0.5.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **attendees:** never add the user's own addresses to learned contacts ([#702](https://github.com/hrzlgnm/tca/issues/702)) ([f088b12](https://github.com/hrzlgnm/tca/commit/f088b128b60e43150cd0886f36cfdd167e908aed))
+
+
+### Dependencies
+
+* lock file maintenance ([#704](https://github.com/hrzlgnm/tca/issues/704)) ([1dc635f](https://github.com/hrzlgnm/tca/commit/1dc635f6098b8b26d1cb122d7deebc75d0e1c143))
+* update dependency @sveltejs/vite-plugin-svelte to v7.4.0 ([#697](https://github.com/hrzlgnm/tca/issues/697)) ([b673863](https://github.com/hrzlgnm/tca/commit/b673863c4bfe491e07e0c65f74ab8dd7d9b76466))
+* update dependency svelte-check to v4.8.2 ([#696](https://github.com/hrzlgnm/tca/issues/696)) ([a656fba](https://github.com/hrzlgnm/tca/commit/a656fba92b882fc6e77ec0ae182c5eb5fe5d9baf))
+* update rust crate keyring-core to v1.1.1 ([#699](https://github.com/hrzlgnm/tca/issues/699)) ([4f081ce](https://github.com/hrzlgnm/tca/commit/4f081ce38918e5170d06aebdb3481a3493486102))
+
 ## [0.5.0](https://github.com/hrzlgnm/tca/compare/v0.4.0...v0.5.0) (2026-12-24)
 
 
