@@ -161,7 +161,7 @@ A Meeting organized by someone else in which the user is an attendee and owes a 
 _Avoid_: Invite, meeting request
 
 **Learned contact**:
-A person tca suggests as an attendee: an email address, with a name if one is known, learned from one **Calendar**'s Events and the attendees the user adds. The same address in two Calendars is two learned contacts. One the user edited in Settings is **edited** and no longer learned about; one they deleted comes back only when they invite that address again. Purely local, never written to the server.
+A person tca suggests as an attendee: an email address, with a name if one is known, learned from one **Calendar**'s Events and the attendees the user adds. The same address in two Calendars is two learned contacts. A Calendar never learns its own **Account**'s addresses, and removes them if they were learned before, along with an edit showing a contact with one. One the user edited in Settings is **edited** and no longer learned about; one they deleted comes back only when they invite that address again. Purely local, never written to the server.
 _Avoid_: Learned address, address book entry
 
 **Reply**:

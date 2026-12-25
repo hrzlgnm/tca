@@ -14,7 +14,7 @@ use reqwest::blocking::Client;
 use url::Url;
 
 use crate::{
-    attendees::{is_email_address, same},
+    attendees::{is_email_address, same_address},
     contract::{ApiError, ErrorKind},
     dav::{self, DavError, Login},
     ical::bare_address,
@@ -313,7 +313,7 @@ impl AccountSetup {
         // Needs login instead of leaving a password nobody owns.
         let id = store.add_account_with_calendars(&account, &pairs)?;
         if let Err(err) = store
-            .set_account_user_addresses(id, &found.user_addresses)
+            .set_account_user_addresses(id, found.user_addresses.as_deref().unwrap_or_default())
             .and_then(|()| store.set_account_outbox_url(id, found.outbox_url.as_deref()))
             .and_then(|()| store.set_account_scheduling(id, found.scheduling_available))
         {
@@ -405,7 +405,9 @@ impl AccountSetup {
             return Err(SetupError::UnknownAccount);
         }
         entry(keyring, &self.app_id, &account)?.set_password(password)?;
-        store.set_account_user_addresses(id, &found.user_addresses)?;
+        if let Some(addresses) = &found.user_addresses {
+            store.set_account_user_addresses(id, addresses)?;
+        }
         store.set_account_outbox_url(id, found.outbox_url.as_deref())?;
         store.set_account_scheduling(id, found.scheduling_available)?;
         store.set_needs_login(id, false)?;
@@ -520,15 +522,27 @@ const KNOWN_PROVIDERS: &[(&str, &str)] = &[];
 /// it, else the Account's email address; then the aliases the user added by
 /// hand, unless already listed. Empty when none is known.
 pub(crate) fn account_addresses(account: &StoredAccount) -> Vec<String> {
-    let email = &account.account.email_address;
-    let mut found = if !account.user_addresses.is_empty() {
-        account.user_addresses.clone()
+    effective_addresses(
+        &account.account.email_address,
+        &account.user_addresses,
+        &account.alias_addresses,
+    )
+}
+
+/// [`account_addresses`] from the three stored values it is made of.
+pub(crate) fn effective_addresses(
+    email: &str,
+    user_addresses: &[String],
+    alias_addresses: &[String],
+) -> Vec<String> {
+    let mut found = if !user_addresses.is_empty() {
+        user_addresses.to_vec()
     } else if email.trim().is_empty() {
         vec![]
     } else {
-        vec![email.clone()]
+        vec![email.to_owned()]
     };
-    for alias in &account.alias_addresses {
+    for alias in alias_addresses {
         add_address(&mut found, alias);
     }
     found
@@ -537,11 +551,8 @@ pub(crate) fn account_addresses(account: &StoredAccount) -> Vec<String> {
 /// Appends `address` unless it is blank or `list` has it already, ignoring
 /// case and `mailto:`.
 fn add_address(list: &mut Vec<String>, address: &str) {
-    let wanted = bare_address(address.trim());
-    if !wanted.is_empty()
-        && !list
-            .iter()
-            .any(|one| same(bare_address(one.trim()), wanted))
+    if !bare_address(address.trim()).is_empty()
+        && !list.iter().any(|one| same_address(one, address))
     {
         list.push(address.to_owned());
     }

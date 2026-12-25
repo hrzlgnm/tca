@@ -267,8 +267,10 @@ pub(crate) struct Discovery {
     /// The `mailto:` entries of the principal's `calendar-user-address-set`,
     /// as it wrote them and in its order: the first is the user's primary
     /// address. Servers also list URLs there (Nextcloud its base URL), which
-    /// name no address the user could be an attendee by.
-    pub user_addresses: Vec<String>,
+    /// name no address the user could be an attendee by. `None` when the
+    /// server failed to give the property, which tells nothing: the stored
+    /// addresses stay.
+    pub user_addresses: Option<Vec<String>>,
     /// Whether the principal offers CalDAV scheduling (RFC 6638): both a
     /// `schedule-inbox-URL` and a `schedule-outbox-URL`. Without them a
     /// Reply could never reach an organizer, so tca doesn't pretend it did.
@@ -303,7 +305,10 @@ pub(crate) fn calendars(
         |found| {
             vec![
                 Field::Count("calendars", found.calendars.len() as u64),
-                Field::Count("user_addresses", found.user_addresses.len() as u64),
+                Field::Count(
+                    "user_addresses",
+                    found.user_addresses.as_ref().map_or(0, Vec::len) as u64,
+                ),
                 Field::Flag("scheduling", found.scheduling_available),
             ]
         },
@@ -317,7 +322,7 @@ fn calendars_inner(client: &Client, url: &Url, login: &Login<'_>) -> Result<Disc
         .transpose()?
         .unwrap_or(url);
     let (principal, body) = multistatus(client, &principal, 0, HOME_SET, login)?;
-    let user_addresses = hrefs_in(&body, CALDAV, "calendar-user-address-set")?
+    let addresses = hrefs_in(&body, CALDAV, "calendar-user-address-set")?
         .into_iter()
         .filter(|href| {
             href.get(..7)
@@ -327,6 +332,8 @@ fn calendars_inner(client: &Client, url: &Url, login: &Login<'_>) -> Result<Disc
                 && href.get(7..).is_some_and(|address| !address.is_empty())
         })
         .collect();
+    let user_addresses =
+        (!property_failed(&body, CALDAV, "calendar-user-address-set")?).then_some(addresses);
     // Implicit scheduling needs both ends: the inbox receives Invitations
     // and Replies, the outbox delivers them. A server with neither (Radicale)
     // can't carry a Reply, so the UI disables it instead of queueing a write
@@ -1070,6 +1077,21 @@ fn hrefs_in(body: &str, ns: &str, name: &str) -> Result<Vec<String>, DavError> {
         .filter_map(|node| node.text())
         .map(|text| text.trim().to_owned())
         .collect())
+}
+
+/// Whether the server reports an error for an `ns:name` property of a
+/// multistatus body, other than that there is none (404).
+fn property_failed(body: &str, ns: &str, name: &str) -> Result<bool, DavError> {
+    let doc = parse(body)?;
+    Ok(doc
+        .descendants()
+        .filter(|node| node.has_tag_name((ns, name)))
+        .filter_map(|node| {
+            node.ancestors()
+                .find(|above| above.has_tag_name((DAV, "propstat")))
+        })
+        .filter_map(|propstat| child(propstat, (DAV, "status"))?.text())
+        .any(|status| !status.contains(" 200") && !status.contains(" 404")))
 }
 
 /// Calendar collections that take VEVENTs (or don't say what they take).
@@ -2096,7 +2118,7 @@ mod tests {
             .collect();
         assert_eq!(names, ["Work", "Ops"]);
         assert_eq!(
-            found.user_addresses,
+            found.user_addresses.unwrap(),
             ["mailto:me@example.org"],
             "only the principal's non-empty mailto addresses are read"
         );
