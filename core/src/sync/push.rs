@@ -571,17 +571,17 @@ impl Sync {
                 };
                 return Ok(Outcome::at(OutcomeKind::Conflict(reason), change.revision));
             }
-            if fresh.etag.is_none() {
-                // No validator, no safe PUT: without If-Match a server
-                // edit between this fetch and the write would be
-                // overwritten blind. Keep the intent for a later sync.
-                return Ok(Outcome::at(OutcomeKind::NoValidator, change.revision));
-            }
             // Every restored field already reads as it should: an earlier
             // attempt landed, or somebody else put it back.
             if matches!(&intent, Intent::Restore { patch, .. } if patch.stands_in(&was)) {
                 lock(store).remove_change_at_revision(change.id, change.revision)?;
                 return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
+            }
+            if fresh.etag.is_none() {
+                // No validator, no safe PUT: without If-Match a server
+                // edit between this fetch and the write would be
+                // overwritten blind. Keep the intent for a later sync.
+                return Ok(Outcome::at(OutcomeKind::NoValidator, change.revision));
             }
             // What this write replaces, for an Undo of it: after a lost
             // answer the server no longer says. A field that already holds

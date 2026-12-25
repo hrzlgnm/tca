@@ -2466,20 +2466,7 @@ impl Store {
         let copy = self.read_fetched(calendar, href, raw)?;
         let tx = self.conn.transaction()?;
         copy.upsert(&tx, calendar, href, etag, raw)?;
-        let delete_pending: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pending_changes
-              WHERE calendar_id = ?1 AND href = ?2 AND kind IN ('delete', 'move')
-                AND state = 'pending')",
-            params![calendar.0, href],
-            |row| row.get(0),
-        )?;
-        if delete_pending {
-            tx.execute(
-                "UPDATE resources SET deleted_at = ?3
-                  WHERE calendar_id = ?1 AND href = ?2",
-                params![calendar.0, href, Timestamp::now().as_second()],
-            )?;
-        }
+        keep_deleted_tx(&tx, calendar, href)?;
         // The verified Create validator lands in the same transaction
         // as the copy it came from: a crash between the two could never
         // leave a waiting Delete without its baseline (which would
@@ -3556,7 +3543,8 @@ impl Store {
 
     /// Settles a restored Event the server already has, at `found`, where
     /// another client or an earlier attempt put it: the server's copy takes
-    /// the local row's place, with every later change to it.
+    /// the local row's place, with every later change to it. A Delete among
+    /// them keeps it hidden.
     pub fn adopt_restored(
         &mut self,
         change: ChangeId,
@@ -3581,6 +3569,7 @@ impl Store {
               WHERE calendar_id = ?1 AND href = ?2 AND origin = 'local'",
             params![target.calendar.0, target.href],
         )?;
+        keep_deleted_tx(&tx, target.calendar, found)?;
         purge_unreferenced_tombstones(&tx)?;
         tx.commit()?;
         self.arrived.borrow_mut().extend(copy.arrived);
@@ -4487,6 +4476,24 @@ fn insert_local_row_tx(
         params![calendar.0, href, uid, raw],
     )?;
     learn_contacts(tx, calendar, raw)
+}
+
+/// Hides the row at `href` again, just written from the server's copy, while
+/// a change that takes it away still waits.
+fn keep_deleted_tx(
+    tx: &Transaction<'_>,
+    calendar: CalendarId,
+    href: &str,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE resources SET deleted_at = ?3
+          WHERE calendar_id = ?1 AND href = ?2
+            AND EXISTS(SELECT 1 FROM pending_changes
+              WHERE calendar_id = ?1 AND href = ?2 AND state = 'pending'
+                AND kind IN ('delete', 'move'))",
+        params![calendar.0, href, Timestamp::now().as_second()],
+    )?;
+    Ok(())
 }
 
 /// Removes a settled change at the revision that was sent, and corrects the

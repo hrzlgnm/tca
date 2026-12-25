@@ -581,6 +581,42 @@ fn an_undo_whose_own_answer_was_lost_lands_once() {
     }
 }
 
+/// Another client put the Event back elsewhere before the Undo's Create
+/// landed, and the user deleted it again: it stays hidden, whatever comes of
+/// that Delete.
+#[test]
+fn a_restored_event_deleted_again_stays_hidden_when_found_elsewhere() {
+    let world = world();
+    let id = world.seed("a@tca");
+    world.delete(&id);
+    world.push();
+    world.undo();
+    world.lose_next(Fault::LostBefore);
+    world.push();
+    world.back_up();
+    world.shelf.put("/cal/other.ics", &vevent("a@tca", PLAIN));
+    world.delete(&world.id("a@tca"));
+    world.push();
+    assert_eq!(lock(&world.store).pending_changes().unwrap().len(), 1);
+    assert!(world.shown().is_empty(), "{:?}", world.shown());
+}
+
+/// Nothing is left to write, so nothing needs an ETag to guard it.
+#[test]
+fn an_undo_that_landed_is_done_without_an_etag() {
+    let world = world();
+    let id = world.seed("a@tca");
+    world.edit(&id, moved());
+    world.push();
+    world.undo();
+    world.lose_next(Fault::LostAfter);
+    world.push();
+    world.back_up();
+    *lock(&world.shelf.no_etags) = true;
+    world.push();
+    world.settled();
+}
+
 #[test]
 fn undo_while_the_push_is_in_flight_lands_after_it() {
     let world = world();

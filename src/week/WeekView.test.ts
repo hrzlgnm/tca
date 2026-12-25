@@ -2131,11 +2131,16 @@ test('the grid draws the quarter-hour ruler the gestures snap to', async () => {
 
 const undoDelete = { id: 7, kind: 'delete', title: 'Standup', reversible: true }
 
-/** A week with Standup in it, whose Undo answers what `undo` says. */
+/** A week with Standup in it, whose Undo answers what `undo` says. Once
+ * deleted, only the Undo's answer brings it back. */
 function serveUndo(undo: (args: Record<string, unknown>) => unknown, state: unknown = undoDelete) {
-  serve(() => [standup()], {
+  let deleted = false
+  serve(() => (deleted ? [] : [standup()]), {
     get_undo_state: () => ({ undo: state }),
-    delete_event: () => ({ upserted: [], removed: [standup().id], undo: 7 }),
+    delete_event: () => {
+      deleted = true
+      return { upserted: [], removed: [standup().id], undo: 7 }
+    },
     undo,
   })
 }
@@ -2157,6 +2162,7 @@ test("the toast's Undo names its action, and the focus moves to the week", async
   serveUndo(undone)
   render(WeekView, { zone: 'UTC' })
   const button = await deleteStandup()
+  expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull()
   button.focus()
   await fireEvent.click(button)
 
