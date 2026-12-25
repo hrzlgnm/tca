@@ -1655,6 +1655,53 @@ fn an_edit_of_an_override_is_undone_and_redone() {
     series_both_ways(|world| world.change(&world.on(16), Scope::ThisOne, &titled("Once")));
 }
 
+/// In the Series itself and in an Override alike, a refused retry neither
+/// claims another client's matching edit nor hides that the attempt before it
+/// landed.
+#[test]
+fn a_refused_retry_in_a_series_only_undoes_what_tca_wrote() {
+    for (day, scope, was) in [
+        (14, Scope::All, "SUMMARY:Standup"),
+        (16, Scope::ThisOne, "SUMMARY:Special"),
+    ] {
+        let unanswered = |fault| {
+            let world = world();
+            world.seed_series();
+            world.change(&world.on(day), scope, &titled("Mine"));
+            world.lose_next(fault);
+            world.push();
+            world.back_up();
+            world
+        };
+        let refused = |world: &World| {
+            *lock(&world.shelf.always_stale) = true;
+            world.push();
+            *lock(&world.shelf.always_stale) = false;
+        };
+
+        let world = unanswered(Fault::LostBefore);
+        world.elsewhere(was, "SUMMARY:Theirs");
+        refused(&world);
+        world.elsewhere("SUMMARY:Theirs", "SUMMARY:Mine");
+        world.push();
+        world.settled();
+        world.try_undo();
+        world.push();
+        world.settled();
+        let theirs = SERIES.replace(was, "SUMMARY:Mine");
+        assert_eq!(world.contents(), [content(&theirs)], "{was}");
+
+        let world = unanswered(Fault::LostAfter);
+        refused(&world);
+        world.push();
+        world.settled();
+        world.undo();
+        world.push();
+        world.settled();
+        assert_eq!(world.contents(), [content(SERIES)], "{was}");
+    }
+}
+
 #[test]
 fn deleting_one_occurrence_is_undone_and_redone() {
     series_both_ways(|world| world.drop_from(&world.on(15), Scope::ThisOne));
