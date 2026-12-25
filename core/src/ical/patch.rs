@@ -158,6 +158,19 @@ impl Patch {
         })
     }
 
+    /// Whether `event` has every Occurrence this patch brings back, if maybe
+    /// not as it wrote them: a server may rewrite an Override.
+    pub(crate) fn is_back_in(&self, event: &EventResource) -> bool {
+        self.respelled(event).is_ok_and(|patch| {
+            patch.fields.iter().all(|field| {
+                value_in(event, field).is_some_and(|now| {
+                    let back = field.name == OVERRIDE && !field.after.is_empty();
+                    same(&now, &field.after) || back && !now.is_empty()
+                })
+            })
+        })
+    }
+
     /// The same patch with each excluded Occurrence spelled as `event` has it:
     /// a server may write its time in another zone. A clash if one to bring
     /// back is not found, while `event` excludes a time that can't be read.

@@ -1746,8 +1746,11 @@ impl Sync {
             // server made of it.
             let as_noted =
                 |raw: &str| parse_fresh(raw.as_bytes()).is_ok_and(|noted| noted.same_content(&was));
-            let head_stands =
-                patch.stands_in(&was) || landed.as_ref().is_some_and(|raw| as_noted(raw));
+            // Once a write was tried, all of its Occurrences will do: without
+            // the ETag of that write nothing tells what the server made of it.
+            let head_stands = patch.stands_in(&was)
+                || landed.as_ref().is_some_and(|raw| as_noted(raw))
+                || noted.is_some() && patch.is_back_in(&was);
             let unchanged =
                 || parse_fresh(expected.as_bytes()).is_ok_and(|left| left.same_content(&was));
             if head.uid() != uid

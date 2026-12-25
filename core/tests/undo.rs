@@ -68,6 +68,8 @@ struct Shelf {
     always_stale: Mutex<bool>,
     /// Adds a line to what it stores: servers do that.
     rewrites: Mutex<bool>,
+    /// A PUT is answered without the ETag of what it stored.
+    unnamed: Mutex<bool>,
     version: AtomicU32,
 }
 
@@ -177,7 +179,11 @@ fn world() -> World {
                             on.put(&path, &raw);
                         }
                     }
-                    Reply::new(201, "").header("ETag", format!("\"{etag}\""))
+                    let done = Reply::new(201, "");
+                    if *lock(&on.unnamed) {
+                        return Some(done);
+                    }
+                    done.header("ETag", format!("\"{etag}\""))
                 }
             }
             "DELETE" => {
@@ -2038,6 +2044,21 @@ fn an_edit_of_the_new_series_while_its_undo_is_sent_is_not_deleted() {
             .iter()
             .any(|raw| raw.contains("SUMMARY:Theirs"))
     );
+}
+
+/// RFC 4791 has a server that rewrites an Event leave the ETag out.
+#[test]
+fn a_split_is_undone_where_rewritten_events_come_without_an_etag() {
+    let world = split_world();
+    world.push();
+    *lock(&world.shelf.rewrites) = true;
+    *lock(&world.shelf.unnamed) = true;
+    world.undo();
+    world.push();
+    world.settled();
+    let server = world.on_server();
+    assert_eq!(server.len(), 1, "{server:?}");
+    assert!(server[0].contains("SUMMARY:Special"), "{server:?}");
 }
 
 /// What the server made of the first write is kept if the second one fails.
