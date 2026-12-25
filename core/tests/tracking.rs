@@ -1192,6 +1192,117 @@ fn an_uncertain_update_resyncs_instead_of_retrying() {
     assert!(!edited.entry.billable);
 }
 
+/// Project 10 was archived: the active list no longer has it.
+const NO_PROJECTS: &str = r#"{"paging":{"items_per_page":5000,"current_page":1,"count_pages":1,"count_items":0},"data":[]}"#;
+
+const PICKERS_WITHOUT_PROJECT: [(&str, &str); 4] = [
+    ("200 OK", CUSTOMERS),
+    ("200 OK", NO_PROJECTS),
+    ("200 OK", SUBPROJECTS),
+    ("200 OK", SERVICES),
+];
+
+#[test]
+fn an_entry_of_an_archived_project_keeps_it_when_its_text_is_edited() {
+    let f = fixture(
+        [
+            PICKERS_WITHOUT_PROJECT.to_vec(),
+            vec![("200 OK", CURRENT_ENTRY), ("200 OK", UPDATED)],
+        ]
+        .concat(),
+    );
+    let expected = seed_entry(&f, 900, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z");
+    let edit = EntryEdit {
+        expected,
+        ..standup_edit()
+    };
+
+    let edited = tracking::update_time_entry(&f.tracker, &f.store, &edit).unwrap();
+    assert_eq!(edited.entry.project.as_deref(), Some("tca"));
+    let sent = drained(&f);
+    let (line, body) = line_and_body(sent.last().unwrap());
+    assert!(line.starts_with("PUT /api/v2/entries/900"), "{line}");
+    assert_eq!(body["projects_id"], 10);
+    assert_eq!(body["services_id"], 5);
+}
+
+#[test]
+fn an_entry_cannot_be_switched_to_a_choice_clockodo_no_longer_offers() {
+    let f = fixture(PICKERS_WITHOUT_PROJECT.to_vec());
+    let expected = seed_entry(&f, 900, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z");
+    let mut edit = EntryEdit {
+        expected,
+        ..standup_edit()
+    };
+    // Another service on the archived project: no longer the entry's own choice.
+    edit.choice.service_id = 6;
+
+    let (kind, _) = error_of(tracking::update_time_entry(&f.tracker, &f.store, &edit).unwrap_err());
+    assert_eq!(kind, ErrorKind::StaleMapping);
+    assert!(
+        drained(&f)
+            .iter()
+            .all(|request| request.starts_with("GET ")),
+        "nothing was written"
+    );
+}
+
+#[test]
+fn an_entry_that_left_the_lane_cannot_be_edited() {
+    let f = fixture(vec![]);
+    let (kind, message) =
+        error_of(tracking::update_time_entry(&f.tracker, &f.store, &standup_edit()).unwrap_err());
+    assert_eq!(kind, ErrorKind::Validation);
+    assert_eq!(message, "this Time entry is not in the lane");
+}
+
+#[test]
+fn an_edit_answered_after_reconnecting_is_not_recorded_under_the_new_login() {
+    let mut f = fixture_gated(
+        [
+            PICKERS[..4].to_vec(),
+            vec![
+                ("200 OK", CURRENT_ENTRY),
+                ("200 OK", UPDATED),
+                ("200 OK", ME),
+            ],
+        ]
+        .concat(),
+        6,
+    );
+    let expected = seed_entry(&f, 900, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z");
+    let edit = EntryEdit {
+        expected,
+        ..standup_edit()
+    };
+    let release = f.release.take().unwrap();
+
+    std::thread::scope(|scope| {
+        let update = scope.spawn(|| tracking::update_time_entry(&f.tracker, &f.store, &edit));
+        wait_for(&f, "PUT /api/v2/entries/900");
+        f.tracker.disconnect(&f.store).unwrap();
+        f.tracker
+            .connect(&f.store, "ada@example.org", "secret-key")
+            .unwrap();
+        release.send(()).unwrap();
+
+        let (kind, message) = error_of(update.join().unwrap().unwrap_err());
+        assert_eq!(kind, ErrorKind::Validation);
+        assert_eq!(
+            message,
+            "Clockodo was reconnected while saving: the change went to the previous login; \
+             check its Time entries in Clockodo"
+        );
+    });
+    let store = f.store.lock().unwrap();
+    assert!(
+        store
+            .time_entries_overlapping(i64::MIN, i64::MAX)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// The JSON of the error a failed call returns.
 fn error_of(err: api::ApiError) -> (ErrorKind, String) {
     (err.kind, err.message)
@@ -1460,6 +1571,94 @@ fn a_lost_answer_never_takes_an_entry_that_was_there_before_the_post() {
 
     let (kind, _) = error_of(tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err());
     assert_eq!(kind, ErrorKind::Network);
+}
+
+/// Makes the local store refuse new rows in `table`, as a full disk would.
+fn break_writes(f: &Fixture, table: &str) {
+    other_connection(f)
+        .execute_batch(&format!(
+            "CREATE TRIGGER broken BEFORE INSERT ON {table}
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+        ))
+        .unwrap();
+}
+
+fn repair_writes(f: &Fixture) {
+    other_connection(f)
+        .execute_batch("DROP TRIGGER broken")
+        .unwrap();
+}
+
+fn other_connection(f: &Fixture) -> rusqlite::Connection {
+    rusqlite::Connection::open(f._dir.path().join("tca.db")).unwrap()
+}
+
+/// Waits for the request whose first line starts with `line`.
+fn wait_for(f: &Fixture, line: &str) {
+    while !f.requests.recv().unwrap().starts_with(line) {}
+}
+
+#[test]
+fn a_booked_entry_that_cannot_be_stored_warns_against_booking_it_again() {
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED), ("200 OK", FOUND)],
+        ]
+        .concat(),
+    );
+    break_writes(&f, "time_entries");
+
+    let (kind, message) =
+        error_of(tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err());
+    assert_eq!(kind, ErrorKind::BookingUncertain);
+    assert_eq!(
+        message,
+        "Clockodo created entry #900 but it could not be recorded locally; \
+         refresh the lane instead of booking again"
+    );
+}
+
+#[test]
+fn a_booked_entry_that_could_not_be_stored_at_first_is_recorded_without_another_post() {
+    let mut f = fixture_gated(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED), ("200 OK", FOUND)],
+        ]
+        .concat(),
+        7,
+    );
+    break_writes(&f, "time_entries");
+    let release = f.release.take().unwrap();
+
+    std::thread::scope(|scope| {
+        let booking = scope.spawn(|| tracking::book(&f.tracker, &f.store, &standup_booking()));
+        wait_for(&f, "POST /api/v2/entries");
+        // The span is read back: the store works again by then.
+        wait_for(&f, "GET /api/v2/entries");
+        repair_writes(&f);
+        release.send(()).unwrap();
+        assert_eq!(booking.join().unwrap().unwrap().entry.id, 900);
+    });
+
+    let store = f.store.lock().unwrap();
+    let range = json_of(views::get_time_tracking_range(&store, &week()).unwrap());
+    assert_eq!(range["timeEntries"].as_array().unwrap().len(), 1);
+    assert!(tracking::suggestion(&store, "Meetings").unwrap().is_some());
+}
+
+#[test]
+fn a_booking_with_a_blank_category_is_refused_before_any_request() {
+    let f = fixture(vec![]);
+    let booking = Booking {
+        category: Some("  ".into()),
+        ..standup_booking()
+    };
+    let (kind, message) = error_of(tracking::book(&f.tracker, &f.store, &booking).unwrap_err());
+    assert_eq!(kind, ErrorKind::Validation);
+    assert_eq!(message, "the Category must not be empty");
+    assert!(drained(&f).is_empty(), "nothing may reach Clockodo");
 }
 
 // ── Absences (#128) ────────────────────────────────────────────────────
@@ -1767,6 +1966,102 @@ fn a_lost_absence_answer_with_no_readback_is_uncertain_not_network() {
         "{requests:?}"
     );
 }
+
+#[test]
+fn a_booked_absence_that_cannot_be_stored_warns_against_booking_it_again() {
+    let f = fixture_scripted(vec![
+        ("200 OK", NO_ABSENCES),
+        ("200 OK", CHRISTMAS_ABSENCE),
+        ("200 OK", APPROVED_CHRISTMAS),
+    ]);
+    break_writes(&f, "absences");
+
+    let (kind, message) =
+        error_of(tracking::book_absence(&f.tracker, &f.store, &absence_booking()).unwrap_err());
+    assert_eq!(kind, ErrorKind::BookingUncertain);
+    assert_eq!(
+        message,
+        "Clockodo created Absence #77 but it could not be recorded locally; \
+         refresh the lane instead of booking again"
+    );
+}
+
+/// The store works again by the time the year is read back: what Clockodo
+/// lists by then wins, and without a list the answer to the POST is kept.
+#[test]
+fn a_booked_absence_that_could_not_be_stored_at_first_is_recorded_without_another_post() {
+    for (read_back, status) in [
+        (("200 OK", APPROVED_CHRISTMAS), "approved"),
+        (("503 Service Unavailable", "{}"), "enquired"),
+    ] {
+        let mut f = fixture_with(
+            vec![
+                ("200 OK", NO_ABSENCES),
+                ("200 OK", CHRISTMAS_ABSENCE),
+                read_back,
+            ],
+            ME,
+            Some(3),
+            None,
+        );
+        break_writes(&f, "absences");
+        let release = f.release.take().unwrap();
+
+        let booked = std::thread::scope(|scope| {
+            let booking =
+                scope.spawn(|| tracking::book_absence(&f.tracker, &f.store, &absence_booking()));
+            wait_for(&f, "POST /api/v4/absences");
+            wait_for(&f, "GET /api/v4/absences");
+            repair_writes(&f);
+            release.send(()).unwrap();
+            json_of(booking.join().unwrap().unwrap())
+        });
+
+        assert_eq!(booked["status"], status);
+        let range =
+            views::get_time_tracking_range(&f.store.lock().unwrap(), &absence_week()).unwrap();
+        assert_eq!(json_of(range.absences), json!([booked]));
+    }
+}
+
+#[test]
+fn an_absence_booked_while_reconnecting_is_not_recorded_under_the_new_login() {
+    let mut f = fixture_with(
+        vec![
+            ("200 OK", NO_ABSENCES),
+            ("200 OK", CHRISTMAS_ABSENCE),
+            ("200 OK", ME),
+        ],
+        ME,
+        Some(2),
+        None,
+    );
+    let release = f.release.take().unwrap();
+
+    std::thread::scope(|scope| {
+        let booking =
+            scope.spawn(|| tracking::book_absence(&f.tracker, &f.store, &absence_booking()));
+        wait_for(&f, "POST /api/v4/absences");
+        f.tracker.disconnect(&f.store).unwrap();
+        f.tracker
+            .connect(&f.store, "ada@example.org", "secret-key")
+            .unwrap();
+        release.send(()).unwrap();
+
+        let (kind, message) = error_of(booking.join().unwrap().unwrap_err());
+        assert_eq!(kind, ErrorKind::BookingUncertain);
+        assert_eq!(
+            message,
+            "Clockodo created Absence #77 but the account changed before it could be \
+             recorded locally; refresh the lane instead of booking again"
+        );
+    });
+    let range = views::get_time_tracking_range(&f.store.lock().unwrap(), &absence_week()).unwrap();
+    assert!(range.absences.is_empty());
+}
+
+/// The Christmas Absence as the year lists it once a manager approved it.
+const APPROVED_CHRISTMAS: &str = r#"{"data":[{"id":77,"users_id":42,"date_since":"2026-12-21","date_until":"2026-12-25","type":1,"status":1,"is_half_day":false,"count_days":5,"count_hours":null,"sick_note":null,"note":"Christmas","public_note":"Office closed"}]}"#;
 
 #[test]
 fn a_refresh_reads_the_users_own_absences_and_no_one_elses() {

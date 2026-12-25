@@ -7,15 +7,19 @@
 
 mod support;
 
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use support::http::{Http, Reply, Route};
 use support::radicale::{
     account, creds, event, now, rig_delete, rig_put, rig_store as rig, rig_url, scratch,
 };
+use tca_core::logging::{Field, Level};
 use tca_core::mutex::lock;
 use tca_core::store::{CalendarId, NewAccount, Store, SyncState, Target};
-use tca_core::sync::{Credentials, Sync, SyncActivityObserver, SyncError};
+use tca_core::sync::{
+    CalendarChange, CalendarChangeView, Credentials, Sync, SyncActivityObserver, SyncError,
+};
 
 #[test]
 fn a_first_sync_pulls_every_event_with_its_etag_and_remembers_where_it_got_to() {
@@ -450,7 +454,7 @@ fn a_deletion_the_report_misses_but_the_listing_confirms_is_forgotten() {
 
 #[test]
 fn a_calendar_disabled_while_it_is_pulled_stores_nothing_more() {
-    let db = std::sync::Arc::new(std::sync::OnceLock::<(std::path::PathBuf, CalendarId)>::new());
+    let db = Arc::new(OnceLock::<(PathBuf, CalendarId)>::new());
     let disable = std::sync::Arc::clone(&db);
     let (base, _requests) = scripted_with(
         vec![
@@ -519,7 +523,7 @@ fn a_calendar_disabled_while_it_is_pulled_stores_nothing_more() {
 fn a_calendar_disabled_while_it_pushes_holds_the_rest_of_its_changes() {
     let a_body: &'static str =
         Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
-    let db = std::sync::Arc::new(std::sync::OnceLock::<(std::path::PathBuf, CalendarId)>::new());
+    let db = Arc::new(OnceLock::<(PathBuf, CalendarId)>::new());
     let disable = std::sync::Arc::clone(&db);
     let (base, _requests) = scripted_with(
         vec![
@@ -600,7 +604,7 @@ fn a_calendar_disabled_while_it_pushes_does_not_stop_the_other_calendars() {
         Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
     let b_body: &'static str =
         Box::leak(String::from_utf8(event("b@tca")).unwrap().into_boxed_str());
-    let db = std::sync::Arc::new(std::sync::OnceLock::<(std::path::PathBuf, CalendarId)>::new());
+    let db = Arc::new(OnceLock::<(PathBuf, CalendarId)>::new());
     let disable = std::sync::Arc::clone(&db);
     let (base, _requests) = scripted_with(
         vec![
@@ -696,7 +700,7 @@ fn a_calendar_disabled_while_it_pushes_does_not_stop_the_other_calendars() {
 fn a_calendar_disabled_while_a_write_is_refused_keeps_its_changes() {
     let a_body: &'static str =
         Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
-    let db = std::sync::Arc::new(std::sync::OnceLock::<(std::path::PathBuf, CalendarId)>::new());
+    let db = Arc::new(OnceLock::<(PathBuf, CalendarId)>::new());
     let disable = std::sync::Arc::clone(&db);
     let (base, _requests) = scripted_with(
         vec![
@@ -1700,6 +1704,291 @@ fn refresh_keeps_a_disabled_calendar_missing_from_the_server_until_re_enabled() 
     assert_eq!(
         lock(&store).pending_changes().unwrap()[0].state,
         tca_core::store::ChangeState::Conflict("calendar-gone".into())
+    );
+}
+
+/// A server whose Calendar list holds `listed` (path and name) and answers
+/// each `gone` path with 404. Every request to `/` gets `root` as its status.
+fn listing_server(
+    root: u16,
+    listed: &'static [(&'static str, &'static str)],
+    gone: &'static [&'static str],
+) -> support::http::Handle {
+    let multistatus = |responses: String| {
+        Reply::xml(format!(
+            "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\" \
+             xmlns:c=\"urn:ietf:params:xml:ns:caldav\" \
+             xmlns:cs=\"http://calendarserver.org/ns/\">{responses}\
+             <d:sync-token>tok</d:sync-token></d:multistatus>"
+        ))
+    };
+    let response = |href: &str, props: &str| {
+        format!(
+            "<d:response><d:href>{href}</d:href><d:propstat><d:prop>{props}</d:prop>\
+             <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        )
+    };
+    Http::serve_with(move |exchange| {
+        let line = exchange.request().line().to_owned();
+        let path = line.split_whitespace().nth(1).unwrap();
+        Some(match path {
+            "/" if root != 207 => Reply::new(root, ""),
+            "/" => multistatus(response(
+                "/",
+                "<d:current-user-principal><d:href>/p/</d:href></d:current-user-principal>",
+            )),
+            "/p/" => multistatus(response(
+                "/p/",
+                "<c:calendar-home-set><d:href>/home/</d:href></c:calendar-home-set>",
+            )),
+            "/home/" => multistatus(
+                listed
+                    .iter()
+                    .map(|(href, name)| {
+                        response(
+                            href,
+                            &format!(
+                                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>\
+                                 <d:displayname>{name}</d:displayname>"
+                            ),
+                        )
+                    })
+                    .collect(),
+            ),
+            path if gone.contains(&path) => Reply::new(404, ""),
+            // An empty Calendar.
+            _ if line.starts_with("REPORT ") => multistatus(String::new()),
+            path => multistatus(response(
+                path,
+                "<d:resourcetype><d:collection/></d:resourcetype><cs:getctag>c</cs:getctag>",
+            )),
+        })
+    })
+}
+
+fn names(store: &Mutex<Store>, creds: &Credentials) -> Vec<String> {
+    let mut names: Vec<String> = lock(store)
+        .calendars(creds.account)
+        .unwrap()
+        .into_iter()
+        .map(|calendar| calendar.display_name)
+        .collect();
+    names.sort();
+    names
+}
+
+fn told(changes: &[CalendarChangeView]) -> Vec<(&str, CalendarChange)> {
+    let mut told: Vec<_> = changes
+        .iter()
+        .map(|change| (change.name.as_str(), change.change))
+        .collect();
+    told.sort_by_key(|(name, _)| *name);
+    told
+}
+
+#[test]
+fn a_refresh_tells_which_calendars_were_added_renamed_and_removed() {
+    let server = listing_server(207, &[("/cal/", "Team"), ("/new/", "New")], &[]);
+    let (_dir, store, creds, _cal) = fake_store(&server.url(), "/cal/");
+    lock(&store)
+        .add_calendar(creds.account, "/old/", "Old")
+        .unwrap();
+
+    let report = Sync::new().refresh_account(&store, &creds).unwrap();
+    assert_eq!(
+        told(&report.calendars),
+        [
+            ("New", CalendarChange::Added),
+            ("Old", CalendarChange::Removed),
+            ("Team", CalendarChange::Renamed),
+        ]
+    );
+    assert_eq!(names(&store, &creds), ["New", "Team"]);
+
+    let again = Sync::new().refresh_account(&store, &creds).unwrap();
+    assert!(again.calendars.is_empty(), "nothing changed since");
+}
+
+#[test]
+fn a_calendar_deleted_since_the_last_listing_is_removed_and_new_ones_join_the_run() {
+    let server = listing_server(207, &[("/new/", "New")], &["/cal/"]);
+    let (_dir, store, creds, cal) = fake_store(&server.url(), "/cal/");
+
+    let reports = Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap();
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports[0].calendar, cal);
+    assert_eq!(reports[0].failed, None);
+    assert_eq!(
+        told(&reports[0].lifecycle),
+        [
+            ("Fake", CalendarChange::Removed),
+            ("New", CalendarChange::Added),
+        ]
+    );
+    assert_eq!(reports[1].failed, None);
+    assert!(reports[1].reconciled, "the new Calendar synced in this run");
+    assert_eq!(names(&store, &creds), ["New"]);
+}
+
+#[test]
+fn a_calendar_answering_404_while_still_listed_is_kept_and_reported_failed() {
+    let server = listing_server(207, &[("/cal/", "Fake")], &["/cal/"]);
+    let (_dir, store, creds, _cal) = fake_store(&server.url(), "/cal/");
+
+    let reports = Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        reports[0].failed.as_deref(),
+        Some("Calendar collection 404 contradicted the Calendar list")
+    );
+    assert_eq!(names(&store, &creds), ["Fake"]);
+}
+
+#[test]
+fn a_calendar_the_server_fails_is_logged_and_does_not_stop_the_others() {
+    let server = Http::serve_with(|exchange| {
+        Some(if exchange.request().line().contains(" /cal/ ") {
+            Reply::new(503, "")
+        } else {
+            Reply::xml(EMPTY_CALENDAR)
+        })
+    });
+    let (_dir, store, creds, cal) = fake_store(&server.url(), "/cal/");
+    let other = lock(&store)
+        .add_calendar(creds.account, "/other/", "Other")
+        .unwrap();
+
+    let (result, records) =
+        tca_core::logging::capture(|| Sync::new().sync_account(&store, &creds, now(), false));
+    let failures: Vec<_> = result
+        .unwrap()
+        .into_iter()
+        .map(|report| (report.calendar, report.failed))
+        .collect();
+    assert_eq!(
+        failures,
+        [
+            (
+                cal,
+                Some("the server failed: the server answered 503 Service Unavailable".into())
+            ),
+            (other, None),
+        ]
+    );
+    let warned: Vec<_> = records
+        .iter()
+        .filter(|record| record.level == Level::Warn)
+        .collect();
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].fields.contains(&Field::Id("calendar", cal.raw())));
+}
+
+/// The run lists its Calendars once, at the start: what the user disables
+/// or removes while an earlier one syncs must not be contacted any more.
+#[test]
+fn a_calendar_disabled_or_removed_before_its_turn_is_not_contacted() {
+    for removed in [false, true] {
+        let db = Arc::new(OnceLock::<(PathBuf, CalendarId)>::new());
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let server = Http::serve_with({
+            let (db, paths) = (Arc::clone(&db), Arc::clone(&paths));
+            move |exchange| {
+                let line = exchange.request().line().to_owned();
+                let path = line.split_whitespace().nth(1).unwrap();
+                paths.lock().unwrap().push(path.to_owned());
+                let (file, other) = db.get().unwrap();
+                if removed {
+                    rusqlite::Connection::open(file)
+                        .unwrap()
+                        .execute("DELETE FROM calendars WHERE id = ?1", [other.raw()])
+                        .unwrap();
+                } else {
+                    Store::open(file)
+                        .unwrap()
+                        .set_calendar_disabled(*other, true)
+                        .unwrap();
+                }
+                Some(Reply::xml(EMPTY_CALENDAR))
+            }
+        });
+        let (dir, store, creds, _cal) = fake_store(&server.url(), "/cal/");
+        let other = lock(&store)
+            .add_calendar(creds.account, "/other/", "Other")
+            .unwrap();
+        db.set((dir.path().join("tca.db"), other)).unwrap();
+
+        let reports = Sync::new()
+            .sync_account(&store, &creds, now(), false)
+            .unwrap();
+        assert!(reports.iter().all(|report| report.failed.is_none()));
+        let paths = paths.lock().unwrap();
+        assert!(!paths.is_empty());
+        assert!(paths.iter().all(|path| path == "/cal/"), "{paths:?}");
+    }
+}
+
+const EMPTY_CALENDAR: &str = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:"><d:sync-token>tok</d:sync-token></d:multistatus>"#;
+
+#[test]
+fn a_missing_calendar_does_not_stop_the_others_when_the_list_cannot_be_read() {
+    let server = listing_server(503, &[], &["/cal/"]);
+    let (_dir, store, creds, cal) = fake_store(&server.url(), "/cal/");
+    let other = lock(&store)
+        .add_calendar(creds.account, "/other/", "Other")
+        .unwrap();
+    let observed = Observed::default();
+
+    let (reports, error) = Sync::new().sync_account_at(&store, &creds, now(), false, &observed);
+    assert!(error.is_none(), "{error:?}");
+    let failed = |id| {
+        let report = reports.iter().find(|report| report.calendar == id);
+        report.expect("a report").failed.is_some()
+    };
+    assert!(failed(cal));
+    assert!(!failed(other));
+    assert_eq!(
+        names(&store, &creds),
+        ["Fake", "Other"],
+        "nothing is dropped"
+    );
+    // The run's progress is known again after the failed listing.
+    let plans: Vec<bool> = observed
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            Recorded::Plan(_) => Some(true),
+            Recorded::PlanUnknown => Some(false),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(plans, [true, false, true]);
+}
+
+#[test]
+fn a_login_refused_while_listing_calendars_ends_the_run_and_asks_for_a_login() {
+    let server = listing_server(401, &[], &["/cal/"]);
+    let (_dir, store, creds, _cal) = fake_store(&server.url(), "/cal/");
+
+    let result = Sync::new().sync_account(&store, &creds, now(), false);
+    assert!(matches!(result, Err(SyncError::Unauthorized)));
+    assert!(lock(&store).accounts().unwrap()[0].needs_login);
+}
+
+#[test]
+fn an_account_on_plain_http_is_not_synced() {
+    let (_dir, store, creds, _cal) = fake_store("http://dav.example.org/", "/cal/");
+    let result = Sync::new().sync_account(&store, &creds, now(), false);
+    assert_eq!(
+        result.err().unwrap().to_string(),
+        "cannot sync: http://dav.example.org/ uses plain http; \
+         only https is allowed, except to this computer"
     );
 }
 

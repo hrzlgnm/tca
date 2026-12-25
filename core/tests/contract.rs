@@ -1498,6 +1498,65 @@ fn retry_reply_without_a_waiting_change_resends_the_stored_answer() {
     assert_eq!(changes[0].intent["resend"], true);
 }
 
+/// A Reply can only be sent again while the server would still deliver it,
+/// whether it waits to be sent or was stored and then failed.
+#[test]
+fn a_reply_the_server_would_not_deliver_is_not_retried() {
+    const CLIENT: &str =
+        "this Invitation asks the calendar client to send its Reply, which tca doesn't do";
+    const TURNED_OFF: &str =
+        "this Invitation's organizer turned scheduling off, so a Reply wouldn't be delivered";
+    let client = |raw: &str| raw.replace("ATTENDEE;CN=Me", "ATTENDEE;SCHEDULE-AGENT=CLIENT;CN=Me");
+    let organizer = |raw: &str| raw.replace("ORGANIZER;", "ORGANIZER;SCHEDULE-AGENT=NONE;");
+    for waiting in [true, false] {
+        let mut f = fixture();
+        f.store.set_account_scheduling(f.account, true).unwrap();
+        let invite = id(f.cal, "invite@tca", None);
+        if waiting {
+            contract::reply_event(
+                &mut f.store,
+                &invite,
+                contract::Partstat::Declined,
+                Scope::All,
+                "UTC",
+            )
+            .unwrap();
+        }
+        let answered = INVITE.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=DECLINED");
+        let queued = f.store.pending_changes().unwrap();
+        for (raw, expected) in [
+            (client(&answered), CLIENT),
+            (organizer(&answered), TURNED_OFF),
+        ] {
+            f.store
+                .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), raw.as_bytes())
+                .unwrap();
+            let err = contract::retry_reply(&mut f.store, &invite, "UTC").unwrap_err();
+            assert_eq!(err.kind, ErrorKind::ReadOnly);
+            assert_eq!(err.message, expected, "waiting: {waiting}");
+        }
+        f.store
+            .record_server_copy(f.cal, INVITE_HREF, Some("\"3\""), answered.as_bytes())
+            .unwrap();
+        f.store.set_account_scheduling(f.account, false).unwrap();
+        let err = contract::retry_reply(&mut f.store, &invite, "UTC").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::ReadOnly);
+        assert!(err.message.contains("no CalDAV scheduling"), "{err:?}");
+        assert_eq!(f.store.pending_changes().unwrap(), queued);
+    }
+}
+
+#[test]
+fn an_unanswered_invitation_has_no_reply_to_retry() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let invite = id(f.cal, "invite@tca", None);
+    let err = contract::retry_reply(&mut f.store, &invite, "UTC").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert_eq!(err.message, "there is no Reply to retry");
+    assert!(f.store.pending_changes().unwrap().is_empty());
+}
+
 #[test]
 fn get_occurrence_finds_a_series_occurrence_outside_any_visible_range() {
     let f = fixture();
@@ -7351,6 +7410,69 @@ fn a_utc_series_reminder_opens_its_occurrence() {
         "UTC",
     );
     assert!(opened.is_ok(), "{opened:?}");
+}
+
+#[test]
+fn a_reminder_more_than_a_year_ahead_still_names_its_occurrence() {
+    let f = fixture();
+    let year_and_more = 400 * 24 * 60;
+    let start = from_now(year_and_more + 120);
+    for (uid, rule) in [
+        ("one-off@tca", ""),
+        ("weekly-far@tca", "RRULE:FREQ=WEEKLY;COUNT=3\r\n"),
+    ] {
+        record(
+            &f,
+            &format!("/dav/calendars/me/work/{uid}.ics"),
+            &alarm_event(uid, start, year_and_more, rule),
+        );
+    }
+    let mut shown = around(&f, minutes(start, -year_and_more), "UTC");
+    shown.sort_by(|a, b| a.uid.cmp(&b.uid));
+    let named: Vec<_> = shown
+        .iter()
+        .map(|one| (one.uid.as_str(), one.start_at.clone()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("one-off@tca", Some(due_instant(start))),
+            ("weekly-far@tca", Some(due_instant(start))),
+        ]
+    );
+}
+
+#[test]
+fn an_all_day_series_reminds_of_the_day_it_is_for() {
+    let f = fixture();
+    let day = from_now(3 * 24 * 60).as_second();
+    let start = jiff::Timestamp::from_second(day - day.rem_euclid(86_400)).unwrap();
+    let date = |at: jiff::Timestamp| at.strftime("%Y%m%d").to_string();
+    let second = minutes(start, 24 * 60);
+    record(
+        &f,
+        "/dav/calendars/me/work/all-day-series.ics",
+        &format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:all-day-series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART;VALUE=DATE:{}\r\nDTEND;VALUE=DATE:{}\r\nSUMMARY:Offsite\r\n\
+RRULE:FREQ=DAILY;COUNT=3\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT60M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+            date(start),
+            date(second),
+        ),
+    );
+    let shown = around(&f, minutes(second, -60), "UTC");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(
+        shown[0].recurrence_id.as_deref(),
+        Some(date(second).as_str())
+    );
+    assert_eq!(
+        shown[0].start_at.as_deref(),
+        Some(due_instant(second).as_str())
+    );
 }
 
 #[test]
