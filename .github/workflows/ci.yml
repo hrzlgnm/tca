@@ -281,6 +281,26 @@ jobs:
           args: --workspace
           fail-changed: true
 
+  crapts:
+    name: CRAP (frontend)
+    needs: [changes, coverage-frontend]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup pnpm and cache store
+        uses: ./.github/actions/pnpm-setup
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coverage-frontend
+          path: coverage
+      - run: pnpm exec crapts --coverage coverage/lcov.info --fail-above
+
   # Release PRs only: a release ships the newest compatible dependencies.
   # Adapted from hrzlgnm/mdns-browser.
   lockfile-fresh:
@@ -314,6 +334,7 @@ jobs:
       - frontend
       - rust-checks
       - cargo-crap
+      - crapts
       - lockfile-fresh
     # Not `always()`: a run cancelled by a newer push must not leave a failed
     # aggregate on the commit, which would block the PR beside the surviving
@@ -323,5 +344,5 @@ jobs:
       - name: Check whether the needed jobs succeeded or failed
         uses: re-actors/alls-green@a638d6464689bbb24c325bb3fe9404d63a913030
         with:
-          allowed-skips: prettier, frontend, rust-checks, cargo-crap, lockfile-fresh
+          allowed-skips: prettier, frontend, rust-checks, cargo-crap, crapts, lockfile-fresh
           jobs: ${{ toJSON(needs) }}
