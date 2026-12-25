@@ -439,6 +439,8 @@ impl Sync {
         wrote: &Cell<bool>,
     ) -> Result<Outcome, SyncError> {
         let url = resource_url_for(creds, calendar, &change.target.href)?;
+        // What the attempts that may have landed replaced.
+        let mut earlier = change.replaced.clone();
         for _ in 0..REPLAYS {
             let before = lock(store).server_copy(calendar.id, &change.target.href)?;
             let before_etag = before.as_ref().and_then(|row| row.etag.clone());
@@ -588,7 +590,7 @@ impl Sync {
             // what an earlier attempt wrote is that attempt having landed,
             // so what it replaced there still stands.
             let mut replaced = Patch::between(&was, &event);
-            if let Some(Replaced::Fields(earlier)) = &change.replaced {
+            if let Some(Replaced::Fields(earlier)) = &earlier {
                 replaced = replaced.resuming(earlier, &was);
             }
             if !intent.is_reply()
@@ -618,10 +620,18 @@ impl Sync {
                 event.to_bytes()
             };
             let written = self.write_resource(creds, &url, &body, fresh.etag.as_deref());
-            // Refused, and no earlier attempt was sent, which would have saved
-            // this: what the server holds from now on is not its doing.
-            if written.as_ref().is_err_and(refuses) && change.replaced.is_none() {
-                lock(store).forget_replaced(change.id, change.revision)?;
+            // Refused: what the server holds from now on is not this write's
+            // doing, only maybe that of an earlier attempt.
+            if written.as_ref().is_err_and(refuses) {
+                match &mut earlier {
+                    None => lock(store).forget_replaced(change.id, change.revision)?,
+                    Some(replaced) => {
+                        if let Replaced::Fields(patch) = replaced {
+                            *patch = patch.unless_overtaken(&was);
+                        }
+                        lock(store).note_replaced(change.id, change.revision, replaced)?;
+                    }
+                }
             }
             match written {
                 Ok(stored) => {

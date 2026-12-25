@@ -793,6 +793,94 @@ fn undo_restores_the_server_value_the_edit_overwrote() {
     assert_unseen_is_back(&world);
 }
 
+/// The first attempt never landed and the next one was refused, so the title
+/// another client then sets is theirs, even when it is the one tca wanted.
+#[test]
+fn undo_leaves_a_matching_edit_made_after_a_refused_retry() {
+    let unanswered = || {
+        let world = world();
+        let id = world.seed("a@tca");
+        world.retitle(&id, "Mine");
+        world.lose_next(Fault::LostBefore);
+        world.push();
+        world.back_up();
+        world.elsewhere("SUMMARY:Standup", "SUMMARY:Theirs");
+        world
+    };
+    let assert_kept = |world: &World| {
+        world.push();
+        world.settled();
+        world.try_undo();
+        world.push();
+        world.settled();
+        let server = &world.on_server()[0];
+        assert!(server.contains("SUMMARY:Mine"), "{server}");
+    };
+
+    // Refused until the sync gives up; they set it before the next one.
+    let world = unanswered();
+    *lock(&world.shelf.always_stale) = true;
+    world.push();
+    *lock(&world.shelf.always_stale) = false;
+    world.elsewhere("SUMMARY:Theirs", "SUMMARY:Mine");
+    assert_kept(&world);
+
+    // They set it while the retry is on its way.
+    let world = unanswered();
+    *lock(&world.shelf.hold_writes) = true;
+    std::thread::scope(|scope| {
+        let push = scope.spawn(|| world.push());
+        world.server.arrival();
+        world.elsewhere("SUMMARY:Theirs", "SUMMARY:Mine");
+        *lock(&world.shelf.hold_writes) = false;
+        world.server.release();
+        push.join().unwrap();
+    });
+    assert_kept(&world);
+}
+
+/// A refused retry says nothing against the attempt before it, which may have
+/// landed already or be what the retry was refused for.
+#[test]
+fn undo_takes_back_an_edit_that_landed_before_a_refused_retry() {
+    let world = world();
+    let id = world.seed("a@tca");
+    world.retitle(&id, "Mine");
+    world.lose_next(Fault::LostAfter);
+    world.push();
+    world.back_up();
+    *lock(&world.shelf.always_stale) = true;
+    world.push();
+    *lock(&world.shelf.always_stale) = false;
+    world.push();
+    world.settled();
+    world.undo();
+    world.push();
+    world.settled();
+    assert_original(&world, "a@tca");
+
+    // The first attempt lands only while the retry is on its way.
+    world.retitle(&id, "Mine");
+    world.lose_next(Fault::LostBefore);
+    world.push();
+    world.back_up();
+    *lock(&world.shelf.hold_writes) = true;
+    std::thread::scope(|scope| {
+        let push = scope.spawn(|| world.push());
+        world.server.arrival();
+        world.elsewhere("SUMMARY:Standup", "SUMMARY:Mine");
+        *lock(&world.shelf.hold_writes) = false;
+        world.server.release();
+        push.join().unwrap();
+    });
+    world.push();
+    world.settled();
+    world.undo();
+    world.push();
+    world.settled();
+    assert_original(&world, "a@tca");
+}
+
 #[test]
 fn edit_delete_undo_undo_restores_the_event_before_the_edit() {
     for pushed in [false, true] {

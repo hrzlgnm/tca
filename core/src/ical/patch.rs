@@ -127,6 +127,18 @@ impl Patch {
         Self { fields }
     }
 
+    /// What of this unanswered attempt still counts once `now` was seen: a
+    /// field that holds neither its value from before nor the one written
+    /// was set by somebody else since.
+    pub fn unless_overtaken(&self, now: &EventResource) -> Self {
+        let mut patch = self.clone();
+        patch.fields.retain(|field| {
+            let held = value_in(now, &field.name);
+            same(&held, &field.before) || same(&held, &field.after)
+        });
+        patch
+    }
+
     /// Whether `event` already holds every value this patch writes.
     pub fn stands_in(&self, event: &EventResource) -> bool {
         self.fields
