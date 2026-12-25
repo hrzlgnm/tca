@@ -30,6 +30,13 @@ export const undoChord: Shortcut = {
     isZ(event) && !event.altKey && !event.shiftKey && (event.ctrlKey || event.metaKey),
 }
 
+/** Redo, the same chord with Shift. */
+export const redoChord: Shortcut = {
+  label: 'Ctrl Shift Z',
+  match: (event) =>
+    isZ(event) && !event.altKey && event.shiftKey && (event.ctrlKey || event.metaKey),
+}
+
 /** The platform's settings chord (Ctrl+, / Cmd+,): the App opens Settings on
  *  it, and the palette's Settings row prints it. */
 export const settingsChord: Shortcut = {

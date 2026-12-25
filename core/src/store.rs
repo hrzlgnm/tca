@@ -3556,7 +3556,7 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let copy = self.read_fetched(target.calendar, found, raw)?;
         let tx = self.conn.transaction()?;
-        let Some(replaced) = settle_change_tx(&tx, change, revision)? else {
+        let Some((reversal, replaced)) = settle_change_tx(&tx, change, revision)? else {
             return Ok(false);
         };
         copy.upsert(&tx, target.calendar, found, etag, raw)?;
@@ -3573,7 +3573,12 @@ impl Store {
         purge_unreferenced_tombstones(&tx)?;
         tx.commit()?;
         self.arrived.borrow_mut().extend(copy.arrived);
-        crate::undo::settled(&mut self.history.borrow_mut(), change, replaced.as_ref());
+        crate::undo::settled(
+            &mut self.history.borrow_mut(),
+            change,
+            reversal,
+            replaced.as_ref(),
+        );
         Ok(true)
     }
 
@@ -3586,12 +3591,17 @@ impl Store {
         revision: u32,
     ) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
-        let Some(replaced) = settle_change_tx(&tx, change, revision)? else {
+        let Some((reversal, replaced)) = settle_change_tx(&tx, change, revision)? else {
             return Ok(false);
         };
         purge_unreferenced_tombstones(&tx)?;
         tx.commit()?;
-        crate::undo::settled(&mut self.history.borrow_mut(), change, replaced.as_ref());
+        crate::undo::settled(
+            &mut self.history.borrow_mut(),
+            change,
+            reversal,
+            replaced.as_ref(),
+        );
         Ok(true)
     }
 
@@ -4496,14 +4506,17 @@ fn keep_deleted_tx(
     Ok(())
 }
 
+/// A change that settled: the Undo queued behind it, and what it replaced.
+type Settled = (Option<ChangeId>, Option<Replaced>);
+
 /// Removes a settled change at the revision that was sent, and corrects the
-/// reversal behind it. The answer is what the change replaced, or `None`
-/// when that revision no longer stands.
+/// reversal behind it. The answer is that reversal and what the change
+/// replaced, or `None` when that revision no longer stands.
 fn settle_change_tx(
     tx: &Connection,
     change: ChangeId,
     revision: u32,
-) -> Result<Option<Option<Replaced>>, StoreError> {
+) -> Result<Option<Settled>, StoreError> {
     let removed = tx
         .query_row(
             "DELETE FROM pending_changes WHERE seq = ?1 AND revision = ?2
@@ -4518,18 +4531,18 @@ fn settle_change_tx(
     let replaced: Option<Replaced> = replaced
         .map(|text| serde_json::from_str(&text))
         .transpose()?;
-    correct_reversal_tx(tx, change, replaced.as_ref())?;
-    Ok(Some(replaced))
+    let reversal = correct_reversal_tx(tx, change, replaced.as_ref())?;
+    Ok(Some((reversal, replaced)))
 }
 
 /// Tells the queued Undo of a settled change what that change really
 /// replaced, in the transaction that settles it: from then on the server no
-/// longer says.
+/// longer says. The answer is that Undo.
 fn correct_reversal_tx(
     tx: &Connection,
     change: ChangeId,
     replaced: Option<&Replaced>,
-) -> Result<(), StoreError> {
+) -> Result<Option<ChangeId>, StoreError> {
     let reversal = tx
         .query_row(
             "UPDATE pending_changes SET reverses = NULL WHERE reverses = ?1
@@ -4546,8 +4559,12 @@ fn correct_reversal_tx(
             },
         )
         .optional()?;
-    let (Some((seq, calendar, href, kind, intent)), Some(replaced)) = (reversal, replaced) else {
-        return Ok(());
+    let Some((seq, calendar, href, kind, intent)) = reversal else {
+        return Ok(None);
+    };
+    let reversal = Some(ChangeId(seq));
+    let Some(replaced) = replaced else {
+        return Ok(reversal);
     };
     let intent = Intent::from_stored(&kind, &serde_json::from_str(&intent)?);
     match (intent, replaced) {
@@ -4569,7 +4586,7 @@ fn correct_reversal_tx(
         }
         (None, _) => {}
     }
-    Ok(())
+    Ok(reversal)
 }
 
 /// Inserts one Pending change row inside the caller's transaction.

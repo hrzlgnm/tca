@@ -50,6 +50,7 @@ pub struct UndoAction {
 #[serde(rename_all = "camelCase")]
 pub struct UndoState {
     pub undo: Option<UndoAction>,
+    pub redo: Option<UndoAction>,
 }
 
 /// Why an action was dropped instead of reversed.
@@ -81,7 +82,7 @@ pub enum Obstacle {
     Unsettled,
 }
 
-/// What became of one Undo.
+/// What became of one Undo or Redo.
 #[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "camelCase")]
 pub enum UndoOutcome {
@@ -102,14 +103,21 @@ pub enum UndoOutcome {
     Stale,
 }
 
-/// One action. `held` is what its domain needs to reverse it, or `None` for
-/// one that can't be.
+/// Which way an action is turned: taken back, or applied again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Undo,
+    Redo,
+}
+
+/// One action. Its parts are what its domain needs to turn it, one for each
+/// thing it changed, or `None` for an action that can't be reversed.
 pub struct Action {
     id: u32,
     pub domain: Domain,
     kind: ActionKind,
     title: String,
-    held: Option<Box<dyn Any + Send>>,
+    parts: Option<Box<dyn Any + Send>>,
 }
 
 impl Action {
@@ -118,41 +126,57 @@ impl Action {
             id: self.id,
             kind: self.kind,
             title: self.title.clone(),
-            reversible: self.held.is_some(),
+            reversible: self.parts.is_some(),
         }
     }
 
-    /// What `T`'s domain kept to reverse this action.
-    pub fn held<T: 'static>(&self) -> Option<&T> {
-        self.held.as_ref()?.downcast_ref()
+    /// The parts, as the domain that made them knows them.
+    pub fn parts<P: 'static>(&self) -> Option<&Vec<P>> {
+        self.parts.as_ref()?.downcast_ref()
+    }
+
+    fn parts_mut<P: 'static>(&mut self) -> Option<&mut Vec<P>> {
+        self.parts.as_mut()?.downcast_mut()
+    }
+
+    fn with<P: Any + Send>(&self, parts: Vec<P>) -> Self {
+        Self {
+            id: self.id,
+            domain: self.domain,
+            kind: self.kind,
+            title: self.title.clone(),
+            parts: Some(Box::new(parts)),
+        }
     }
 }
 
-/// The session's actions, oldest first.
+/// The session's actions, oldest first, and what the latest Undo reversed.
 #[derive(Default)]
 pub struct History {
     past: VecDeque<Action>,
+    undone: Option<Action>,
     last_id: u32,
 }
 
 impl History {
-    /// Adds the newest action. `held` is `None` for one that can't be
+    /// Adds the newest action. `parts` is `None` for one that can't be
     /// reversed: it still takes its place, so that Undo explains it instead
     /// of reaching past it.
-    pub fn record<T: Any + Send>(
+    pub fn record<P: Any + Send>(
         &mut self,
         domain: Domain,
         kind: ActionKind,
         title: String,
-        held: Option<T>,
+        parts: Option<Vec<P>>,
     ) {
+        self.undone = None;
         self.last_id += 1;
         self.past.push_back(Action {
             id: self.last_id,
             domain,
             kind,
             title,
-            held: held.map(|held| Box::new(held) as Box<dyn Any + Send>),
+            parts: parts.map(|parts| Box::new(parts) as Box<dyn Any + Send>),
         });
         if self.past.len() > DEPTH {
             self.past.pop_front();
@@ -162,6 +186,7 @@ impl History {
     pub fn state(&self) -> UndoState {
         UndoState {
             undo: self.past.back().map(Action::view),
+            redo: self.undone.as_ref().map(Action::view),
         }
     }
 
@@ -174,31 +199,74 @@ impl History {
     pub fn reversible_since(&self, mark: u32) -> Option<u32> {
         self.past
             .back()
-            .filter(|action| action.id > mark && action.held.is_some())
+            .filter(|action| action.id > mark && action.parts.is_some())
             .map(|action| action.id)
     }
 
-    /// Takes the newest action out to reverse it, if `id` names it.
-    pub fn take(&mut self, id: u32) -> Option<Action> {
-        self.past.pop_back_if(|action| action.id == id)
+    /// Takes the action out that `direction` would turn next, if `id` names
+    /// it.
+    pub fn take(&mut self, direction: Direction, id: u32) -> Option<Action> {
+        match direction {
+            Direction::Undo => self.past.pop_back_if(|action| action.id == id),
+            Direction::Redo => self.undone.take_if(|action| action.id == id),
+        }
     }
 
-    /// Puts an action that was not reversed back where it was.
-    pub fn keep(&mut self, action: Action) {
-        self.past.push_back(action);
+    /// Puts an action that was not turned back where it was.
+    pub fn keep(&mut self, direction: Direction, action: Action) {
+        match direction {
+            Direction::Undo => self.past.push_back(action),
+            Direction::Redo => self.undone = Some(action),
+        }
     }
 
-    /// Every action's own `T`, to follow what has happened to it since.
-    pub fn held_mut<T: 'static>(&mut self) -> impl Iterator<Item = &mut T> {
+    /// Files a turned action: the parts in `left` wait where they were for
+    /// another try, and those `turned` can be turned back again, together
+    /// with any that were turned before them.
+    pub fn turned<P: Any + Send>(
+        &mut self,
+        direction: Direction,
+        action: &Action,
+        left: Vec<P>,
+        turned: Vec<P>,
+    ) {
+        if !turned.is_empty() {
+            let there = match direction {
+                Direction::Undo => self.undone.as_mut(),
+                Direction::Redo => self.past.back_mut(),
+            }
+            .filter(|there| there.id == action.id)
+            .and_then(Action::parts_mut);
+            match (there, direction) {
+                (Some(parts), _) => parts.extend(turned),
+                (None, Direction::Undo) => self.undone = Some(action.with(turned)),
+                (None, Direction::Redo) => self.past.push_back(action.with(turned)),
+            }
+        }
+        if !left.is_empty() {
+            self.keep(direction, action.with(left));
+        }
+    }
+
+    /// Every action's own parts, to follow what has happened to them since.
+    pub fn parts_mut<P: 'static>(&mut self) -> impl Iterator<Item = &mut P> {
         self.past
             .iter_mut()
-            .filter_map(|action| action.held.as_mut()?.downcast_mut())
+            .chain(&mut self.undone)
+            .filter_map(Action::parts_mut)
+            .flatten()
     }
 
-    /// Forgets the actions whose `T` says so.
-    pub fn forget<T: 'static>(&mut self, gone: impl Fn(&T) -> bool) {
-        self.past
-            .retain(|action| !action.held::<T>().is_some_and(&gone));
+    /// Forgets the parts `gone` names, and the actions left with none.
+    pub fn forget<P: 'static>(&mut self, gone: impl Fn(&P) -> bool) {
+        let stays = |action: &mut Action| {
+            action.parts_mut().is_none_or(|parts: &mut Vec<P>| {
+                parts.retain(|part| !gone(part));
+                !parts.is_empty()
+            })
+        };
+        self.past.retain_mut(stays);
+        self.undone.take_if(|action| !stays(action));
     }
 }
 
@@ -209,7 +277,12 @@ mod tests {
     fn recorded(count: usize) -> History {
         let mut history = History::default();
         for n in 1..=count {
-            history.record(Domain::Calendar, ActionKind::Edit, n.to_string(), Some(n));
+            history.record(
+                Domain::Calendar,
+                ActionKind::Edit,
+                n.to_string(),
+                Some(vec![n]),
+            );
         }
         history
     }
@@ -220,7 +293,7 @@ mod tests {
         let mut titles = Vec::new();
         while let Some(next) = history.state().undo {
             titles.push(next.title);
-            history.take(next.id).unwrap();
+            history.take(Direction::Undo, next.id).unwrap();
         }
         assert_eq!(titles.len(), 50);
         assert_eq!(titles[0], "52");
@@ -231,7 +304,38 @@ mod tests {
     fn only_the_newest_action_can_be_taken() {
         let mut history = recorded(2);
         let newest = history.state().undo.unwrap();
-        assert!(history.take(newest.id - 1).is_none());
+        assert!(history.take(Direction::Undo, newest.id - 1).is_none());
         assert_eq!(history.state().undo, Some(newest));
+    }
+
+    #[test]
+    fn redo_covers_every_part_that_was_reversed_and_ends_with_a_new_action() {
+        let mut history = History::default();
+        let import = |history: &mut History| {
+            history.record(
+                Domain::Calendar,
+                ActionKind::Import,
+                String::new(),
+                Some(vec![1, 2, 3]),
+            );
+        };
+        import(&mut history);
+        let id = history.latest();
+        let action = history.take(Direction::Undo, id).unwrap();
+        history.turned(Direction::Undo, &action, vec![2, 3], vec![1]);
+        let action = history.take(Direction::Undo, id).unwrap();
+        assert_eq!(action.parts::<i32>(), Some(&vec![2, 3]));
+        history.turned(Direction::Undo, &action, vec![3], vec![2]);
+        let action = history.take(Direction::Redo, id).unwrap();
+        assert_eq!(action.parts::<i32>(), Some(&vec![1, 2]));
+        history.turned(Direction::Redo, &action, vec![], vec![1, 2]);
+        assert_eq!(history.state().redo, None);
+        let whole = history.take(Direction::Undo, id).unwrap();
+        assert_eq!(whole.parts::<i32>(), Some(&vec![3, 1, 2]));
+
+        history.turned(Direction::Undo, &whole, vec![], vec![3, 1, 2]);
+        assert!(history.state().redo.is_some());
+        import(&mut history);
+        assert_eq!(history.state().redo, None);
     }
 }

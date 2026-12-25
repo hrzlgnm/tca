@@ -149,6 +149,7 @@
     mdiViewSequential,
     mdiWeatherNight,
     mdiWeatherSunny,
+    mdiRedo,
     mdiUndo,
   } from '@mdi/js'
   import Icon from '../Icon.svelte'
@@ -174,7 +175,7 @@
   import { createRangeLoader } from '../shared/range-load'
   import TrackDialog from '../time-tracking/TrackDialog.svelte'
   import { currentTheme, toggleTheme } from '../theme'
-  import { keyPress, settingsChord, undoChord } from '../keys'
+  import { keyPress, redoChord, settingsChord, undoChord } from '../keys'
   import { STILL_RUNNING, actionName, outcomeText } from './undo-text'
 
   let {
@@ -2037,7 +2038,7 @@
     return run
   }
 
-  /** What Undo would reverse next, for the palette to name. */
+  /** What Undo and Redo would turn next, for the palette to name. */
   let undoState = $state<UndoState>({})
   let undoReads = 0
   async function readUndoState() {
@@ -2051,9 +2052,9 @@
   }
 
   let undoing = false
-  /** Reverses `action`, or with none named, whatever is newest once every
-   * move already made has been sent. */
-  async function undo(action?: number) {
+  /** Undoes or redoes `action`, or with none named, whatever is next once
+   * every move already made has been sent. */
+  async function turn(verb: 'undo' | 'redo', action?: number) {
     if (undoing) {
       sayError(STILL_RUNNING)
       return
@@ -2062,11 +2063,11 @@
     const focused = document.activeElement
     try {
       await moving
-      const id = action ?? (await commands.getUndoState()).undo?.id
+      const id = action ?? (await commands.getUndoState())[verb]?.id
       if (id === undefined) return
-      const { outcome, changed } = await commands.undo(id, zone)
+      const { outcome, changed } = await commands[verb](id, zone)
       if (changed) absorb(changed)
-      const { message, refused } = outcomeText(outcome)
+      const { message, refused } = outcomeText(verb, outcome)
       if (refused) sayError(message)
       else say(message)
     } catch (err) {
@@ -3428,16 +3429,16 @@
           },
         ]
       : []),
-    ...(undoState.undo
-      ? [
-          {
-            label: `Undo ${actionName(undoState.undo)}`,
-            icon: mdiUndo,
-            shortcut: undoChord,
-            run: () => void undo(undoState.undo?.id),
-          },
-        ]
-      : []),
+    ...(['undo', 'redo'] as const).flatMap((verb) => {
+      const action = undoState[verb]
+      if (!action) return []
+      return {
+        label: `${verb === 'undo' ? 'Undo' : 'Redo'} ${actionName(action)}`,
+        icon: verb === 'undo' ? mdiUndo : mdiRedo,
+        shortcut: verb === 'undo' ? undoChord : redoChord,
+        run: () => void turn(verb, action.id),
+      }
+    }),
     // With only Subscriptions (read-only by being one), nothing can take a
     // new Event: say so instead of opening a create that can only fail.
     calendars.length && writableCalendars.length === 0
@@ -3890,7 +3891,13 @@
         if (stagedTimer) clearTimeout(stagedTimer)
         unmove(staged.occurrence)
         staged = null
-      } else if (!event.repeat) void undo()
+      } else if (!event.repeat) void turn('undo')
+      return
+    }
+    if (redoChord.match(event)) {
+      event.preventDefault()
+      if (picking) return
+      if (!event.repeat) void turn('redo')
       return
     }
     if (event.key === 'Escape') {
@@ -4782,7 +4789,7 @@
         <button onclick={dismissToast}>Dismiss</button>
       {:else if toast.undo != null}
         {const action = $derived(toast.undo)}
-        <button title={undoChord.label} onclick={() => undo(action)}>Undo</button>
+        <button title={undoChord.label} onclick={() => turn('undo', action)}>Undo</button>
       {/if}
     </div>
   {/if}

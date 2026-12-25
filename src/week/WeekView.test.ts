@@ -2213,7 +2213,7 @@ test('a press while an Undo still runs says so, and the mini-month takes no Ctrl
   await ctrlZ()
   await vi.waitFor(() => expect(core!.calls('undo')).toHaveLength(1))
   await ctrlZ()
-  await screen.findByText('The last Undo is still running.')
+  await screen.findByText('The last Undo or Redo is still running.')
   expect(core!.calls('undo')).toHaveLength(1)
   finish(undone())
   await screen.findByText('Undid delete “Standup”')
@@ -2314,4 +2314,25 @@ test('the toast waits while its Undo button is focused or the pointer is on it',
   button.blur()
   await vi.advanceTimersByTimeAsync(10_000)
   expect(screen.queryByTestId('toast')).toBeNull()
+})
+
+test('Ctrl+Shift+Z and the palette redo the action they name', async () => {
+  const redo = () => ({
+    outcome: { outcome: 'done', action: undoDelete },
+    changed: { upserted: [], removed: [standup().id] },
+  })
+  serve(() => [standup()], {
+    get_undo_state: () => ({ undo: null, redo: undoDelete }),
+    redo,
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Z', ctrlKey: true, shiftKey: true })
+  await screen.findByText('Redid delete “Standup”')
+  expect(core!.calls('redo')).toEqual([['redo', { actionId: 7, displayZone: 'UTC' }]])
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.click(await screen.findByText('Redo delete “Standup”'))
+  await vi.waitFor(() => expect(core!.calls('redo')).toHaveLength(2))
+  expect(core!.calls('undo')).toEqual([])
 })

@@ -1,13 +1,13 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-//! Undo over the one shared history (ADR 0026): this shell hands each
+//! Undo and Redo over the one shared history (ADR 0026): this shell hands each
 //! action to the domain that made it, so neither domain knows the other.
 
 use tauri::AppHandle;
 use tca_core::{
     contract::ApiError,
-    history::{Domain, UndoOutcome, UndoState},
+    history::{Direction, Domain, UndoOutcome, UndoState},
     store::CalendarId,
     undo::{self, UndoResult},
 };
@@ -29,12 +29,52 @@ pub async fn undo(
     action_id: u32,
     display_zone: String,
 ) -> Result<UndoResult, ApiError> {
-    let result = with_store(&accounts, move |store| {
-        let Some(action) = store.history().take(action_id) else {
+    turn(
+        &app,
+        &accounts,
+        &background,
+        Direction::Undo,
+        action_id,
+        display_zone,
+    )
+    .await
+}
+
+/// Applies the action the latest Undo reversed again, if `action_id` still
+/// names it.
+#[tauri::command]
+pub async fn redo(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    background: crate::sync::SharedSync<'_>,
+    action_id: u32,
+    display_zone: String,
+) -> Result<UndoResult, ApiError> {
+    turn(
+        &app,
+        &accounts,
+        &background,
+        Direction::Redo,
+        action_id,
+        display_zone,
+    )
+    .await
+}
+
+async fn turn(
+    app: &AppHandle,
+    accounts: &Shared<'_>,
+    background: &crate::sync::SharedSync<'_>,
+    direction: Direction,
+    action_id: u32,
+    display_zone: String,
+) -> Result<UndoResult, ApiError> {
+    let result = with_store(accounts, move |store| {
+        let Some(action) = store.history().take(direction, action_id) else {
             return Ok(UndoOutcome::Stale.into());
         };
         match action.domain {
-            Domain::Calendar => undo::undo(store, action, &display_zone),
+            Domain::Calendar => undo::turn(store, direction, action, &display_zone),
         }
     })
     .await?;
@@ -45,7 +85,7 @@ pub async fn undo(
         .flat_map(|changed| &changed.removed)
         .map(|id| id.calendar_id)
         .collect();
-    announce(&app, changed.clone());
+    announce(app, changed.clone());
     background.queue_calendars(changed.into_iter().map(CalendarId::from_raw));
     Ok(result)
 }

@@ -74,6 +74,11 @@ export const commands = {
 	 * over from an older one reverses nothing.
 	 */
 	undo: (actionId: number, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<UndoResult>("undo", { actionId, displayZone }, options),
+	/**
+	 * Applies the action the latest Undo reversed again, if `action_id` still
+	 * names it.
+	 */
+	redo: (actionId: number, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<UndoResult>("redo", { actionId, displayZone }, options),
 	listPendingChanges: (options?: InvokeOptions) => __TAURI_INVOKE<PendingChangeView[]>("list_pending_changes", undefined, options),
 	discardPendingChange: (changeId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_pending_change", { changeId }, options),
 	retryPendingChange: (changeId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("retry_pending_change", { changeId }, options),
@@ -1447,7 +1452,7 @@ export type UndoAction = {
 	reversible: boolean,
 };
 
-/**  What became of one Undo. */
+/**  What became of one Undo or Redo. */
 export type UndoOutcome = { outcome: "done"; action: UndoAction } | 
 /**  Dropped: the next Undo reaches the action before it. */
 { outcome: "refused"; action: UndoAction; reason: Refusal } | 
@@ -1465,9 +1470,10 @@ export type UndoResult = {
 /**  The action Undo would reverse and the one Redo would apply again. */
 export type UndoState = {
 	undo?: UndoAction | null,
+	redo?: UndoAction | null,
 };
 
-/**  The action Undo would reverse may be another one now. */
+/**  The actions Undo and Redo would turn may be another one now. */
 export type UndoStateChangedEvent = null;
 
 /**
