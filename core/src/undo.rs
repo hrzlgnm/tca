@@ -626,7 +626,10 @@ fn notifies(store: &Store, part: &Part) -> Result<bool, Stop> {
     };
     Ok(match &part.step {
         Step::Created(raw) | Step::Removed(raw) => meeting(raw),
-        Step::Split { tail, .. } | Step::Joined { tail, .. } => meeting(tail),
+        // Both change, and either may have attendees alone.
+        Step::Split { old, tail, .. } | Step::Joined { old, tail, .. } => {
+            meeting(old) || meeting(tail)
+        }
         // Only a later revision is news to them.
         Step::Changed(patch) => store
             .local_event(part.calendar, &part.uid)?

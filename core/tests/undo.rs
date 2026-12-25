@@ -141,9 +141,6 @@ fn world() -> World {
         if fault == Some(Fault::Forbidden) {
             return Some(Reply::new(403, ""));
         }
-        if fault == Some(Fault::Forbidden) {
-            return Some(Reply::new(403, ""));
-        }
         if fault == Some(Fault::Stale) {
             return Some(Reply::new(412, ""));
         }
@@ -3098,6 +3095,39 @@ fn a_series_with_attendees_is_undone_in_every_scope() {
             assert_eq!(world.days(), after, "{at}");
         }
     }
+}
+
+/// The old Series gets its Occurrences back, and its attendees hear of it.
+#[test]
+fn undoing_a_split_that_left_the_new_series_nobody_may_tell_the_old_ones() {
+    let ann = "ATTENDEE;ROLE=REQ-PARTICIPANT:mailto:ann@example.org\r\n";
+    let world = meeting_world(&SERIES.replacen(
+        "X-KEEP:yes\r\n",
+        &format!("X-KEEP:yes\r\nORGANIZER:mailto:me@example.com\r\n{ann}"),
+        1,
+    ));
+    world.change(
+        &world.on(15),
+        Scope::ThisAndFollowing,
+        &EventFields {
+            attendees: Some(AttendeesEdit {
+                before: vec![AttendeeInput {
+                    address: "ann@example.org".into(),
+                    name: None,
+                    role: AttendeeRole::Required,
+                }],
+                after: Vec::new(),
+            }),
+            ..EventFields::default()
+        },
+    );
+    world.push();
+    let server = world.on_server();
+    assert_eq!(server.len(), 2);
+    assert_eq!(server.join("").matches("ATTENDEE").count(), 1);
+    assert!(notifies(&world.try_undo().outcome));
+    world.push();
+    assert!(notifies(&world.turn(Direction::Redo).outcome));
 }
 
 /// Attendees of the new Series alone make it a Meeting, so its refusal is
