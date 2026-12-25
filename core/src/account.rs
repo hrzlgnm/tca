@@ -313,7 +313,7 @@ impl AccountSetup {
         // Needs login instead of leaving a password nobody owns.
         let id = store.add_account_with_calendars(&account, &pairs)?;
         if let Err(err) = store
-            .set_account_user_addresses(id, &found.user_addresses)
+            .set_account_user_addresses(id, found.user_addresses.as_deref().unwrap_or_default())
             .and_then(|()| store.set_account_outbox_url(id, found.outbox_url.as_deref()))
             .and_then(|()| store.set_account_scheduling(id, found.scheduling_available))
         {
@@ -405,7 +405,9 @@ impl AccountSetup {
             return Err(SetupError::UnknownAccount);
         }
         entry(keyring, &self.app_id, &account)?.set_password(password)?;
-        store.set_account_user_addresses(id, &found.user_addresses)?;
+        if let Some(addresses) = &found.user_addresses {
+            store.set_account_user_addresses(id, addresses)?;
+        }
         store.set_account_outbox_url(id, found.outbox_url.as_deref())?;
         store.set_account_scheduling(id, found.scheduling_available)?;
         store.set_needs_login(id, false)?;

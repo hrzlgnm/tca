@@ -9385,6 +9385,33 @@ fn a_new_alias_leaves_the_learned_contacts_of_every_calendar_for_good() {
 }
 
 #[test]
+fn an_address_no_longer_the_users_is_learned_from_new_events_only() {
+    let bob = || vec!["bob@example.org".to_owned()];
+    type Save = fn(&Fixture, Vec<String>);
+    let saves: [Save; 2] = [
+        |f, own| set_alias_addresses(&f.store, f.account, &own).unwrap(),
+        |f, own| f.store.set_account_user_addresses(f.account, &own).unwrap(),
+    ];
+    for save in saves {
+        let f = fixture();
+        // No contact is read before the address is taken away again.
+        let before = empty_calendar(&f, "before");
+        meet(&f, before, "ann", ANN);
+        meet(&f, before, "bob", BOB);
+        save(&f, bob());
+        let during = empty_calendar(&f, "during");
+        meet(&f, during, "ann", ANN);
+        meet(&f, during, "bob", BOB);
+        save(&f, vec![]);
+        for cal in [before, during] {
+            assert_eq!(listed(&f, cal), ["ann@example.org"]);
+            meet(&f, cal, "again", BOB);
+            assert_eq!(listed(&f, cal), ["ann@example.org", "bob@example.org"]);
+        }
+    }
+}
+
+#[test]
 fn an_edit_to_what_became_the_users_own_address_is_dropped() {
     let f = fixture();
     let cal = empty_calendar(&f, "people");

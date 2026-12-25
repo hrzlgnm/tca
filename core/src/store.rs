@@ -588,6 +588,7 @@ impl Store {
         addresses: &[String],
     ) -> Result<(), StoreError> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        fill_account_contacts(&tx, id)?;
         tx.execute(
             "UPDATE accounts SET user_addresses = ?2 WHERE id = ?1",
             params![id.0, serde_json::to_string(addresses)?],
@@ -605,6 +606,7 @@ impl Store {
         addresses: &[String],
     ) -> Result<(), StoreError> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        fill_account_contacts(&tx, id)?;
         tx.execute(
             "UPDATE accounts SET alias_addresses = ?2 WHERE id = ?1",
             params![id.0, serde_json::to_string(addresses)?],
@@ -1191,16 +1193,8 @@ impl Store {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         forget_own_contacts(&tx, calendar, &own_addresses(&tx, calendar)?)?;
         if !filled {
-            let mut stmt = tx.prepare("SELECT raw FROM resources WHERE calendar_id = ?1")?;
-            let mut rows = stmt.query([calendar.0])?;
-            while let Some(row) = rows.next()? {
-                learn_contacts(&tx, calendar, row.get_ref(0)?.as_blob()?)?;
-            }
+            learn_stored(&tx, calendar)?;
         }
-        tx.execute(
-            "UPDATE calendars SET contacts_filled = 1 WHERE id = ?1",
-            [calendar.0],
-        )?;
         tx.commit()?;
         Ok(())
     }
@@ -4034,6 +4028,35 @@ fn forget_own_contacts(
     )?;
     for learned in restored {
         give_way.execute(params![calendar.0, learned])?;
+    }
+    Ok(())
+}
+
+/// Learns the contacts of every resource `calendar` stores, which is then
+/// filled for good.
+fn learn_stored(conn: &Connection, calendar: CalendarId) -> Result<(), StoreError> {
+    let mut stmt = conn.prepare("SELECT raw FROM resources WHERE calendar_id = ?1")?;
+    let mut rows = stmt.query([calendar.0])?;
+    while let Some(row) = rows.next()? {
+        learn_contacts(conn, calendar, row.get_ref(0)?.as_blob()?)?;
+    }
+    conn.execute(
+        "UPDATE calendars SET contacts_filled = 1 WHERE id = ?1",
+        [calendar.0],
+    )?;
+    Ok(())
+}
+
+/// [`learn_stored`] in every Calendar of `account` not filled yet. Called
+/// before the Account's addresses change: filled later, a Calendar would learn
+/// an address that was the user's when its Events were stored.
+fn fill_account_contacts(conn: &Connection, account: AccountId) -> Result<(), StoreError> {
+    let calendars = conn
+        .prepare("SELECT id FROM calendars WHERE account_id = ?1 AND NOT contacts_filled")?
+        .query_map([account.0], |row| row.get(0).map(CalendarId))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for calendar in calendars {
+        learn_stored(conn, calendar)?;
     }
     Ok(())
 }

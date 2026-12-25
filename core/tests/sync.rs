@@ -1761,6 +1761,48 @@ fn refresh_stores_the_principals_addresses_in_order() {
 }
 
 #[test]
+fn a_refresh_that_fails_to_read_the_addresses_keeps_the_stored_ones() {
+    // Without the property at all (404) the server names no address.
+    for (status, kept) in [
+        ("500 Internal Server Error", vec!["mailto:me@example.org"]),
+        ("404 Not Found", vec![]),
+    ] {
+        let server = Http::serve_with(move |exchange| {
+            let props = match exchange.index() {
+                0 => "<d:current-user-principal><d:href>/p/</d:href></d:current-user-principal>",
+                1 => "<c:calendar-home-set><d:href>/cal/</d:href></c:calendar-home-set>",
+                _ => {
+                    "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>\
+                     <d:displayname>Fake</d:displayname>"
+                }
+            };
+            let href = ["/", "/p/", "/cal/"][exchange.index().min(2)];
+            let failed = if exchange.index() == 1 {
+                format!(
+                    "<d:propstat><d:prop><c:calendar-user-address-set/></d:prop>\
+                     <d:status>HTTP/1.1 {status}</d:status></d:propstat>"
+                )
+            } else {
+                String::new()
+            };
+            Some(Reply::xml(format!(
+                "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\" \
+                 xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:response><d:href>{href}</d:href>\
+                 <d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status>\
+                 </d:propstat>{failed}</d:response></d:multistatus>"
+            )))
+        });
+        let (_dir, store, creds, _cal) = fake_store(&server.url(), "/cal/");
+        lock(&store)
+            .set_account_user_addresses(creds.account, &["mailto:me@example.org".into()])
+            .unwrap();
+        Sync::new().refresh_account(&store, &creds).unwrap();
+        let stored = lock(&store).account_user_addresses(creds.account).unwrap();
+        assert_eq!(stored, kept, "{status}");
+    }
+}
+
+#[test]
 fn a_network_path_href_is_refused_before_any_fetch() {
     // An absolute href whose path starts with `//` would swap the host when
     // joined back: refuse it instead of sending the password elsewhere. The
