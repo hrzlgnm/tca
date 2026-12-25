@@ -1709,6 +1709,9 @@ impl Sync {
             return at(OutcomeKind::Conflict(pending::UNREADABLE_INTENT.into()));
         };
         let me = lock(store).user_addresses(calendar.id)?;
+        let mut noted = change.replaced.clone();
+        // The old Series as the server keeps what this push wrote.
+        let mut landed: Option<String> = None;
         for _ in 0..REPLAYS {
             let (head_raw, mut head) = match self.fetch_fresh(creds, &url)? {
                 Fresh::Present(found) => (found.fresh, found.event),
@@ -1739,17 +1742,25 @@ impl Sync {
                 return at(OutcomeKind::Conflict(pending::READ_ONLY.into()));
             }
             let was = head.clone();
-            let head_stands = patch.stands_in(&was);
+            // Written by an earlier attempt, as the patch says or as the
+            // server made of it.
+            let as_noted =
+                |raw: &str| parse_fresh(raw.as_bytes()).is_ok_and(|noted| noted.same_content(&was));
+            let head_stands =
+                patch.stands_in(&was) || landed.as_ref().is_some_and(|raw| as_noted(raw));
             let unchanged =
                 || parse_fresh(expected.as_bytes()).is_ok_and(|left| left.same_content(&was));
             if head.uid() != uid
-                || !(head_stands || unchanged())
-                || intent.replay_over(&mut head).is_err()
+                || !head_stands && (!unchanged() || intent.replay_over(&mut head).is_err())
             {
                 return clash();
             }
             match &new_series {
-                Some((_, event)) if event.same_content(&wanted) => {}
+                Some((_, event))
+                    if event.same_content(&wanted)
+                        || matches!(&noted, Some(Replaced::Split { tail, .. })
+                            if parse_fresh(tail.as_bytes())
+                                .is_ok_and(|made| made.same_content(event))) => {}
                 // Changed since, or something else took its place.
                 Some((raw, _)) => {
                     lock(store).record_server_copy(
@@ -1770,23 +1781,26 @@ impl Sync {
             {
                 return at(OutcomeKind::NoValidator);
             }
-            let taken = match &change.replaced {
-                Some(Replaced::Split { head, .. }) if head.stands_in(&was) => head.clone(),
+            let taken = match &noted {
+                Some(Replaced::Split { head, .. }) if head_stands => head.clone(),
                 _ => Patch::between(&was, &head),
             };
             // Both Series as the server keeps them: it may rewrite what it
             // is sent, which is no change to refuse a Redo for.
             let (mut old, mut new) = (head.to_bytes(), tail.as_bytes().to_vec());
+            if let (true, Some(raw)) = (head_stands, &landed) {
+                old = raw.as_bytes().to_vec();
+            }
             if let (true, Some((raw, _))) = (*split, &new_series) {
                 new.clone_from(&raw.raw);
             }
-            let note = |old: &[u8], new: &[u8]| {
-                let replaced = Replaced::Split {
+            let mut note = |old: &[u8], new: &[u8]| {
+                let replaced = noted.insert(Replaced::Split {
                     head: taken.clone(),
                     old: String::from_utf8_lossy(old).into_owned(),
                     tail: String::from_utf8_lossy(new).into_owned(),
-                };
-                lock(store).note_replaced(change.id, change.revision, &replaced)
+                });
+                lock(store).note_replaced(change.id, change.revision, replaced)
             };
             if !note(&old, &new)? {
                 return at(OutcomeKind::Discarded);
@@ -1804,6 +1818,7 @@ impl Sync {
                         )?;
                         if stored.is_what_the_put_wrote() {
                             new = stored.raw;
+                            note(&old, &new)?;
                         }
                     }
                     // An earlier attempt of it arrived after all.
@@ -1821,8 +1836,18 @@ impl Sync {
                             &stored.raw,
                             None,
                         )?;
+                        let confirmed = stored.confirmed;
                         if stored.is_what_the_put_wrote() {
                             old = stored.raw;
+                            note(&old, &new)?;
+                            landed = Some(String::from_utf8_lossy(&old).into_owned());
+                        }
+                        // The new Series goes only after a look that shows
+                        // its Occurrences back in the old one, and nothing
+                        // new in it: a server may ignore the DELETE's
+                        // If-Match.
+                        if !*split || !confirmed {
+                            continue;
                         }
                     }
                     Err(SyncError::PreconditionFailed | SyncError::NotFound) => continue,
@@ -2240,9 +2265,19 @@ impl Sync {
                             )?;
                             stored.put_etag = put_etag;
                             if stored.is_what_the_put_wrote()
-                                && let Some((_, old)) = &mut replaced_head
+                                && let Some((head, old)) = &mut replaced_head
                             {
                                 *old = String::from_utf8_lossy(&stored.raw).into_owned();
+                                // Kept if the create has to wait.
+                                lock(store).note_replaced(
+                                    change.id,
+                                    revision,
+                                    &Replaced::Split {
+                                        head: head.clone(),
+                                        old: old.clone(),
+                                        tail: String::from_utf8_lossy(tail).into_owned(),
+                                    },
+                                )?;
                             }
                         }
                         Ok(None) => return Ok(Outcome::at(OutcomeKind::RetryLater, revision)),

@@ -41,6 +41,10 @@ enum Fault {
     LostBefore,
     /// The server refuses it.
     Refused,
+    /// The server says the Event changed.
+    Stale,
+    /// Answered with a receipt, and not done.
+    Queued,
 }
 
 #[derive(Default)]
@@ -51,7 +55,8 @@ struct Shelf {
     fault_at: Mutex<u32>,
     down: Mutex<bool>,
     hold_writes: Mutex<bool>,
-    /// Another client's edit, from and to, right behind the next PUT.
+    /// Another client's edit, from and to, right behind the next PUT, of the
+    /// Event that holds the first.
     behind_put: Mutex<Option<(String, String)>>,
     /// How many PUTs pass before that one.
     behind_nth: Mutex<u32>,
@@ -120,6 +125,12 @@ fn world() -> World {
         if fault == Some(Fault::Refused) {
             return Some(Reply::new(400, ""));
         }
+        if fault == Some(Fault::Stale) {
+            return Some(Reply::new(412, ""));
+        }
+        if fault == Some(Fault::Queued) {
+            return Some(Reply::new(303, "").header("Location", "/receipt"));
+        }
         if fault.is_some() {
             *lock(&on.down) = true;
         }
@@ -158,7 +169,13 @@ fn world() -> World {
                     if *passing > 0 {
                         *passing -= 1;
                     } else if let Some((from, to)) = lock(&on.behind_put).take() {
-                        on.put(&path, &body.replace(&from, &to));
+                        let hit = lock(&on.events)
+                            .iter()
+                            .find(|(_, (_, raw))| raw.contains(&from))
+                            .map(|(path, (_, raw))| (path.clone(), raw.replace(&from, &to)));
+                        if let Some((path, raw)) = hit {
+                            on.put(&path, &raw);
+                        }
                     }
                     Reply::new(201, "").header("ETag", format!("\"{etag}\""))
                 }
@@ -1973,4 +1990,125 @@ fn a_rejoin_never_sent_or_in_conflict_can_be_discarded() {
         contract::discard_pending_change(&mut lock(&world.store), change).unwrap();
         world.settled();
     }
+}
+
+/// The Undo of a Split takes two writes: whatever becomes of either, no
+/// Occurrence is lost or shown twice, and Redo splits the Series again.
+#[test]
+fn a_disturbed_undo_of_a_split_loses_and_doubles_nothing() {
+    for (fault, nth) in [
+        (Fault::Queued, 1),
+        (Fault::Stale, 1),
+        (Fault::Stale, 2),
+        (Fault::Queued, 2),
+        (Fault::LostAfter, 2),
+    ] {
+        let world = split_world();
+        world.push();
+        let split = world.days();
+        world.undo();
+        *lock(&world.shelf.fault_at) = nth;
+        world.lose_next(fault);
+        for _ in 0..2 {
+            world.push();
+            world.back_up();
+        }
+        world.settled();
+        world.sync();
+        assert_eq!(world.days(), SERIES_DAYS);
+        world.redo();
+        world.push();
+        world.settled();
+        world.sync();
+        assert_eq!(world.days(), split);
+    }
+}
+
+#[test]
+fn an_edit_of_the_new_series_while_its_undo_is_sent_is_not_deleted() {
+    let world = split_world();
+    world.push();
+    world.undo();
+    *lock(&world.shelf.behind_put) = Some(("SUMMARY:Later".into(), "SUMMARY:Theirs".into()));
+    world.push();
+    assert_eq!(world.conflicts(), ["undo-clash"]);
+    assert!(
+        world
+            .on_server()
+            .iter()
+            .any(|raw| raw.contains("SUMMARY:Theirs"))
+    );
+}
+
+/// What the server made of the first write is kept if the second one fails.
+#[test]
+fn a_split_sent_in_two_goes_on_a_server_that_rewrites_events() {
+    let world = split_world();
+    *lock(&world.shelf.rewrites) = true;
+    let interrupted = |world: &World| {
+        *lock(&world.shelf.fault_at) = 2;
+        world.lose_next(Fault::LostBefore);
+        world.push();
+        world.back_up();
+        world.push();
+        world.settled();
+        world.sync();
+    };
+    interrupted(&world);
+    let split = world.days();
+    for _ in 0..2 {
+        world.undo();
+        world.push();
+        world.sync();
+        assert_eq!(world.days(), SERIES_DAYS);
+        world.redo();
+        interrupted(&world);
+        assert_eq!(world.days(), split);
+    }
+}
+
+#[test]
+fn a_redo_of_a_split_sent_in_two_goes_knows_what_the_server_made_of_the_first() {
+    let world = split_world();
+    world.push();
+    let split = world.days();
+    world.undo();
+    world.push();
+    world.redo();
+    *lock(&world.shelf.rewrites) = true;
+    *lock(&world.shelf.fault_at) = 2;
+    world.lose_next(Fault::LostBefore);
+    world.push();
+    world.back_up();
+    world.push();
+    world.settled();
+    world.sync();
+    assert_eq!(world.days(), split);
+    world.undo();
+    world.push();
+    world.settled();
+    assert_eq!(world.days(), SERIES_DAYS);
+}
+
+/// The new Series has nothing but the change that is cancelled to bring it
+/// to the server.
+#[test]
+fn deleting_the_old_half_of_an_unsent_split_done_again_keeps_the_new_one() {
+    let world = world();
+    contract::import_ics(
+        &mut lock(&world.store),
+        world.cal.raw(),
+        SERIES.as_bytes(),
+        "UTC",
+    )
+    .unwrap();
+    world.change(&world.on(15), Scope::ThisAndFollowing, &titled("Later"));
+    world.undo();
+    world.redo();
+    world.drop_from(&world.on(14), Scope::All);
+    let left = world.days();
+    world.push();
+    world.settled();
+    assert_eq!(world.on_server().len(), 1);
+    assert_eq!(world.days(), left);
 }

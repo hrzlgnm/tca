@@ -246,9 +246,11 @@ impl Patch {
             self.fields
                 .iter()
                 .any(|field| field.at.as_ref() == Some(&key))
-        }) && excluded
-            .into_iter()
-            .all(|name| self.fields.iter().any(|field| field.name == name))
+        }) && excluded.into_iter().all(|name| {
+            self.fields
+                .iter()
+                .any(|field| field.at.is_none() && field.name == name)
+        })
     }
 }
 
@@ -548,7 +550,12 @@ fn excluded_identity(line: &str, clock: &Clock) -> Option<super::IcalRecurDateTi
 /// An EXDATE as one line for each Occurrence it excludes.
 fn excluded_in(line: &IcalLine<'_>) -> Vec<String> {
     let text = written(line);
-    let (name, values) = text.split_once(':').unwrap_or((&text, ""));
+    // Not the first colon: a quoted parameter may hold one.
+    let values = unfolded(&line.raw_value_str());
+    let name = text
+        .strip_suffix(values.as_str())
+        .and_then(|name| name.strip_suffix(':'))
+        .unwrap_or(&text);
     values
         .split(',')
         .map(|one| format!("{name}:{}", one.trim()))
@@ -873,5 +880,43 @@ mod tests {
         let now = text(&now);
         assert_eq!(now.matches("TZID:America/New_York").count(), 1, "{now}");
         assert_eq!(now.matches("TZID:Europe/Berlin").count(), 1, "{now}");
+    }
+
+    #[test]
+    fn a_colon_in_a_parameter_does_not_split_an_exclusion() {
+        let written = "EXDATE;X-FROM=\"mailto:a@example.org\":20261215T090000Z,20261216T090000Z";
+        let items = parsed(&[written.into()]).unwrap();
+        let Some(IcalItem::Prop(line)) = items.first() else {
+            panic!("an EXDATE")
+        };
+        assert_eq!(
+            excluded_in(line),
+            [
+                "EXDATE;X-FROM=\"mailto:a@example.org\":20261215T090000Z",
+                "EXDATE;X-FROM=\"mailto:a@example.org\":20261216T090000Z",
+            ]
+        );
+    }
+
+    /// An Override may carry an EXDATE of its own, which says nothing of the
+    /// Series' one.
+    #[test]
+    fn an_exclusion_is_only_named_by_a_field_of_the_series() {
+        let line = "EXDATE:20261216T090000Z";
+        let event = event(&EVENT.replace("SUMMARY", &format!("{line}\r\nSUMMARY")));
+        let named = |at: Option<&str>| {
+            let field = Field {
+                at: at.map(str::to_owned),
+                name: line.into(),
+                before: vec![],
+                after: vec![line.into()],
+            };
+            Patch {
+                fields: vec![field],
+            }
+            .names_all_in(&event)
+        };
+        assert!(named(None));
+        assert!(!named(Some("RECURRENCE-ID:20261215T090000Z")));
     }
 }

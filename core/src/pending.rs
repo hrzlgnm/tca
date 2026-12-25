@@ -172,8 +172,15 @@ fn split_descendants(
                 // the read-only reversion already stood down.
                 && !matches!(change.state, crate::store::ChangeState::Reverted)
         }) {
-            let Some(Intent::Split { href: child, .. }) =
-                Intent::from_stored(&change.kind, &change.intent)
+            // A Redo of a Split makes one too.
+            let Some(
+                Intent::Split { href: child, .. }
+                | Intent::Rejoin {
+                    href: child,
+                    split: true,
+                    ..
+                },
+            ) = Intent::from_stored(&change.kind, &change.intent)
             else {
                 continue;
             };
