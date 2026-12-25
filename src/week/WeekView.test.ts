@@ -2322,7 +2322,9 @@ test('an Undo that removed nothing yet is an error, not a success', async () => 
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
   await ctrlZ()
-  expect((await screen.findByRole('alert')).textContent).toContain('Removed 0 of 3')
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toContain('Removed 0 of 3')
+  expect(alert.textContent).toContain("2 couldn't be changed yet: undo again later.")
 })
 
 test('the toast waits while its Undo button is focused or the pointer is on it', async () => {

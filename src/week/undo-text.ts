@@ -59,7 +59,7 @@ export function outcomeText(
       const rest = [
         kept &&
           `${kept} ${kept === 1 ? 'was' : 'were'} changed since and ${kept === 1 ? 'was' : 'were'} kept.`,
-        waiting && `${waiting} can't be reached now: ${verb} again to retry.`,
+        waiting && `${waiting} couldn't be changed yet: ${verb} again later.`,
       ].filter(Boolean)
       return {
         message: `${did} ${turned} of ${all} imported Events. ${rest.join(' ')}`,
