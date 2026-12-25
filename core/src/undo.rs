@@ -48,6 +48,9 @@ enum Step {
     Changed(Patch),
     Created(String),
     Removed(String),
+    /// Gone again before anything of it was sent, and never on the server
+    /// before that: no attendee ever knew of it.
+    Dropped(String),
     /// A Split took `head` off the Event, which now reads `old`, and made the
     /// Series `tail` of it.
     Split {
@@ -67,6 +70,8 @@ enum Step {
         patch: Patch,
         after: String,
     },
+    /// An import brought in somebody else's Meeting: that stays.
+    Theirs,
 }
 
 /// One Event an action changed, as Calendar keeps it. It is named by its UID, not its
@@ -119,9 +124,19 @@ fn text(event: &EventResource) -> String {
     String::from_utf8_lossy(&event.to_bytes()).into_owned()
 }
 
-/// Whether Undo covers `event` yet: one that is no Meeting.
-fn simple(event: &EventResource) -> bool {
-    event.organizers().is_empty()
+/// [`EventResource::brought_back`], for an Event kept as text.
+pub(crate) fn brought_back(raw: &str) -> String {
+    EventResource::parse(raw.as_bytes())
+        .map_or_else(|_| raw.to_owned(), |event| text(&event.brought_back()))
+}
+
+/// Whether `event` is the user's to take back: somebody else's Meeting is
+/// not, as its organizer may already have been told.
+fn own(store: &Store, calendar: CalendarId, event: &EventResource) -> bool {
+    !event.organizer_with_attendees()
+        || store
+            .user_addresses(calendar)
+            .is_ok_and(|me| !event.organized_by_another(&me))
 }
 
 fn record(
@@ -151,7 +166,7 @@ fn record(
 /// Records a new Event.
 pub(crate) fn created(store: &Store, calendar: CalendarId, raw: &[u8], change: ChangeId) {
     if let Ok(event) = EventResource::parse(raw) {
-        let step = simple(&event).then(|| Step::Created(text(&event)));
+        let step = own(store, calendar, &event).then(|| Step::Created(text(&event)));
         record(
             store,
             ActionKind::Create,
@@ -173,7 +188,9 @@ pub(crate) fn changed(store: &Store, kind: ActionKind, before: &LocalEvent, chan
     };
     let patch = Patch::between(&before.event, &after.event);
     if !patch.is_empty() {
-        let covered = patch.only_reminders() || (simple(&before.event) && simple(&after.event));
+        let covered = patch.only_reminders()
+            || (own(store, before.calendar, &before.event)
+                && own(store, before.calendar, &after.event));
         record(
             store,
             kind,
@@ -192,7 +209,7 @@ pub(crate) fn split(store: &Store, before: &LocalEvent, tail_uid: &str, change: 
     let head = read(before.event.uid());
     let tail = read(tail_uid);
     let step = head.zip(tail).and_then(|(head, tail)| {
-        (simple(&before.event) && simple(&tail.event)).then(|| Step::Split {
+        own(store, before.calendar, &tail.event).then(|| Step::Split {
             head: Patch::between(&before.event, &head.event),
             old: text(&head.event),
             tail: text(&tail.event),
@@ -211,7 +228,14 @@ pub(crate) fn split(store: &Store, before: &LocalEvent, tail_uid: &str, change: 
 /// Records the deletion of a whole Event. `change` is `None` for one that
 /// was never sent and is simply gone.
 pub(crate) fn deleted(store: &Store, event: &LocalEvent, change: Option<ChangeId>) {
-    let step = simple(&event.event).then(|| Step::Removed(text(&event.event)));
+    let step = own(store, event.calendar, &event.event).then(|| {
+        let raw = text(&event.event);
+        if change.is_some() || store.was_revived(event.calendar, event.event.uid()) {
+            Step::Removed(raw)
+        } else {
+            Step::Dropped(raw)
+        }
+    });
     record(
         store,
         ActionKind::Delete,
@@ -235,7 +259,7 @@ pub(crate) fn moved(
     moved: &EventResource,
     change: ChangeId,
 ) {
-    let step = simple(moved).then(|| Step::Moved {
+    let step = own(store, calendar, moved).then(|| Step::Moved {
         from: before.calendar,
         patch: Patch::between(&before.event, moved),
         after: text(moved),
@@ -256,18 +280,24 @@ pub(crate) fn imported(
     };
     let parts = events
         .into_iter()
-        .map(|(event, change)| {
-            simple(&event).then(|| Part {
-                calendar,
-                uid: event.uid().to_owned(),
-                step: Step::Created(text(&event)),
-                change: Some(change),
-            })
+        .map(|(event, change)| Part {
+            calendar,
+            uid: event.uid().to_owned(),
+            step: if own(store, calendar, &event) {
+                Step::Created(text(&event))
+            } else {
+                Step::Theirs
+            },
+            change: Some(change),
         })
-        .collect::<Option<Vec<Part>>>();
-    store
-        .history()
-        .record(Domain::Calendar, ActionKind::Import, title, parts);
+        .collect::<Vec<Part>>();
+    let ours = parts.iter().any(|part| !matches!(part.step, Step::Theirs));
+    store.history().record(
+        Domain::Calendar,
+        ActionKind::Import,
+        title,
+        ours.then_some(parts),
+    );
 }
 
 /// Forgets the action a discarded change carried: it never took effect.
@@ -349,6 +379,9 @@ pub(crate) fn correct(
             }
             (Step::Created(raw) | Step::Removed(raw), Some(Replaced::Event(really))) => {
                 raw.clone_from(really);
+                if !itself {
+                    *raw = brought_back(raw);
+                }
             }
             _ => {}
         }
@@ -389,7 +422,11 @@ pub(crate) fn corrected(intent: Intent, replaced: &Replaced) -> Option<Intent> {
             expected: old.clone(),
             patch: head.reversed(),
             href,
-            tail: tail.clone(),
+            tail: if split {
+                brought_back(tail)
+            } else {
+                tail.clone()
+            },
             split,
         }),
         (
@@ -458,13 +495,15 @@ pub fn turn(
     let (mut turned, mut left) = (Vec::new(), Vec::new());
     let (mut refusals, mut obstacle, mut error) = (Vec::new(), None, None);
     let mut touched = Vec::new();
+    let mut notifies = false;
     for part in parts {
         if error.is_some() {
             left.push(part);
             continue;
         }
         match reverse(store, &part) {
-            Ok(back) => {
+            Ok((back, told)) => {
+                notifies |= told;
                 turned.push(back);
                 touched.push(part);
             }
@@ -488,6 +527,7 @@ pub fn turn(
         refusals,
         waiting: left.len(),
         obstacle,
+        notifies,
     };
     store.history().turned(direction, &action, left, turned);
     if let Some(err) = error
@@ -580,8 +620,39 @@ fn usable(store: &Store, id: CalendarId) -> Result<StoredCalendar, Stop> {
     Ok(calendar)
 }
 
-/// Takes `part` back. The answer is the part that takes that back in turn.
-fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
+/// Whether the server may tell attendees that `part` was taken back.
+fn notifies(store: &Store, part: &Part) -> Result<bool, Stop> {
+    if !views::Context::of(store)?.scheduling(part.calendar) {
+        return Ok(false);
+    }
+    let meeting = |raw: &str| {
+        EventResource::parse(raw.as_bytes()).is_ok_and(|event| event.organizer_with_attendees())
+    };
+    Ok(match &part.step {
+        Step::Created(raw) | Step::Removed(raw) => meeting(raw),
+        // Both change, and either may have attendees alone.
+        Step::Split { old, tail, .. } | Step::Joined { old, tail, .. } => {
+            meeting(old) || meeting(tail)
+        }
+        // Only a later revision is news to them.
+        Step::Changed(patch) => store
+            .local_event(part.calendar, &part.uid)?
+            .is_some_and(|local| {
+                let mut undone = local.event.clone();
+                patch.reversed().apply(&mut undone).is_ok()
+                    && undone.last_sequence() > local.event.last_sequence()
+            }),
+        // A Meeting does not change its Calendar.
+        Step::Moved { .. } | Step::Dropped(_) | Step::Theirs => false,
+    })
+}
+
+/// Takes `part` back. The answer is the part that takes that back in turn,
+/// and whether attendees may hear of it.
+fn reverse(store: &mut Store, part: &Part) -> Result<(Part, bool), Stop> {
+    if matches!(part.step, Step::Theirs) {
+        return Err(Stop::Refused(Refusal::Unsupported));
+    }
     let changes = store.pending_changes()?;
     let original = part
         .change
@@ -602,7 +673,8 @@ fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
         step: match &part.step {
             Step::Changed(patch) => Step::Changed(patch.reversed()),
             Step::Created(raw) => Step::Removed(raw.clone()),
-            Step::Removed(raw) => Step::Created(raw.clone()),
+            Step::Removed(raw) => Step::Created(brought_back(raw)),
+            Step::Dropped(raw) => Step::Created(raw.clone()),
             Step::Split { head, old, tail } => Step::Joined {
                 head: head.reversed(),
                 old: taken_back(head, old).unwrap_or_default(),
@@ -611,13 +683,14 @@ fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
             Step::Joined { head, old, tail } => Step::Split {
                 head: head.reversed(),
                 old: taken_back(head, old).unwrap_or_default(),
-                tail: tail.clone(),
+                tail: brought_back(tail),
             },
             Step::Moved { patch, after, .. } => Step::Moved {
                 from: part.calendar,
                 patch: patch.reversed(),
                 after: taken_back(patch, after).unwrap_or_default(),
             },
+            Step::Theirs => Step::Theirs,
         },
         change,
         ..part.clone()
@@ -636,7 +709,14 @@ fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
                     {
                         turned.step = Step::Created(text(&back.event));
                     }
-                    Ok(turned)
+                    if let Step::Created(raw) = &part.step
+                        && !conflict
+                        && change.reverses.is_none()
+                        && !store.was_revived(part.calendar, &part.uid)
+                    {
+                        turned.step = Step::Dropped(raw.clone());
+                    }
+                    Ok((turned, false))
                 }
                 // Half of it may stand on the server: only finishing it can
                 // tell what there is to take back.
@@ -651,11 +731,22 @@ fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
     if store.live_resources_with_uid(part.calendar, &part.uid)? > 1 {
         return Err(Stop::Failed(Obstacle::Unsettled));
     }
+    let told = notifies(store, part)?;
     let local = store.local_event(part.calendar, &part.uid)?;
     let change = match (&part.step, local) {
-        (Step::Removed(_), Some(_)) => return Err(Stop::Refused(Refusal::AlreadyBack)),
-        (Step::Removed(raw), None) => {
+        (Step::Theirs, _) => return Err(Stop::Refused(Refusal::Unsupported)),
+        (Step::Removed(_) | Step::Dropped(_), Some(_)) => {
+            return Err(Stop::Refused(Refusal::AlreadyBack));
+        }
+        (Step::Removed(raw) | Step::Dropped(raw), None) => {
             let href = fresh_href(&calendar);
+            let raw = match part.step {
+                Step::Dropped(_) => raw.clone(),
+                _ => {
+                    store.note_revived(part.calendar, &part.uid);
+                    brought_back(raw)
+                }
+            };
             pending::queue_restore_event(store, part.calendar, &href, raw.as_bytes(), reverses)
                 .map_err(pending_error)?
         }
@@ -694,7 +785,11 @@ fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
                 old,
                 patch,
                 &href,
-                tail,
+                &if split {
+                    brought_back(tail)
+                } else {
+                    tail.clone()
+                },
                 split,
                 reverses,
             )
@@ -748,7 +843,7 @@ fn reverse(store: &mut Store, part: &Part) -> Result<Part, Stop> {
             .map_err(pending_error)?
         }
     };
-    Ok(turned(Some(change)))
+    Ok((turned(Some(change)), told))
 }
 
 /// Whether `change` takes back another one, for the push to settle both.

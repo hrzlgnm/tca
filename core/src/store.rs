@@ -438,6 +438,9 @@ pub struct Store {
     calendar_sync: RefCell<HashMap<CalendarId, Arc<Mutex<()>>>>,
     /// What Undo can reverse: in memory only, it ends with the session.
     history: RefCell<History>,
+    /// Deleted Events that Undo put back this session once the server may
+    /// have heard of the deletion, by Calendar and UID.
+    revived: RefCell<HashSet<(CalendarId, String)>>,
 }
 
 /// A fetched copy, ready to store.
@@ -508,6 +511,7 @@ impl Store {
             first_copies: RefCell::default(),
             in_flight: RefCell::default(),
             history: RefCell::default(),
+            revived: RefCell::default(),
             calendar_sync: RefCell::default(),
         })
     }
@@ -3523,6 +3527,14 @@ impl Store {
         self.history.borrow_mut()
     }
 
+    pub(crate) fn note_revived(&self, calendar: CalendarId, uid: &str) {
+        self.revived.borrow_mut().insert((calendar, uid.to_owned()));
+    }
+
+    pub(crate) fn was_revived(&self, calendar: CalendarId, uid: &str) -> bool {
+        self.revived.borrow().contains(&(calendar, uid.to_owned()))
+    }
+
     /// Saves what a change's write is about to replace on the server, for
     /// the revision being sent. Whether that revision still stands.
     pub fn note_replaced(
@@ -4634,7 +4646,7 @@ fn correct_reversal_tx(
             tx.execute(
                 "UPDATE resources SET raw = ?3, version = version + 1, span_known = 0
                   WHERE calendar_id = ?1 AND href = ?2 AND origin = 'local'",
-                params![calendar, href, raw.as_bytes()],
+                params![calendar, href, crate::undo::brought_back(raw).as_bytes()],
             )?;
         }
         (Some(intent), replaced) => correct_intent_tx(tx, seq, intent, replaced)?,

@@ -2145,7 +2145,7 @@ function serveUndo(undo: (args: Record<string, unknown>) => unknown, state: unkn
   })
 }
 const undone = () => ({
-  outcome: { outcome: 'done', action: undoDelete },
+  outcome: { outcome: 'done', action: undoDelete, notifies: false },
   changed: { upserted: [standup()], removed: [standup().id] },
 })
 const ctrlZ = (target: Element | Window = window) =>
@@ -2293,6 +2293,16 @@ test.each([
   expect((await screen.findByRole('alert')).textContent).toContain(message)
 })
 
+test('an Undo that reaches attendees says so', async () => {
+  serveUndo(() => ({
+    outcome: { outcome: 'done', action: undoDelete, notifies: true },
+  }))
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await ctrlZ()
+  await screen.findByText('Undid delete “Standup”. Attendees may be notified again.')
+})
+
 test('a partly done Undo says how many were removed and kept', async () => {
   serveUndo(() => ({
     outcome: {
@@ -2300,7 +2310,9 @@ test('a partly done Undo says how many were removed and kept', async () => {
       action: { ...undoDelete, kind: 'import', title: '' },
       turned: 10,
       kept: 2,
+      reason: 'changed',
       waiting: 0,
+      notifies: false,
     },
   }))
   render(WeekView, { zone: 'UTC' })
@@ -2352,7 +2364,7 @@ test('the toast waits while its Undo button is focused or the pointer is on it',
 
 test('Ctrl+Shift+Z and the palette redo the action they name', async () => {
   const redo = () => ({
-    outcome: { outcome: 'done', action: undoDelete },
+    outcome: { outcome: 'done', action: undoDelete, notifies: false },
     changed: { upserted: [], removed: [standup().id] },
   })
   serve(() => [standup()], {
