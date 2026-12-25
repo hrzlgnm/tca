@@ -261,6 +261,26 @@ jobs:
           disable_search: true
           fail_ci_if_error: false
 
+  cargo-crap:
+    name: CRAP (Rust)
+    needs: [changes, coverage-rust]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      pull-requests: write # Post or update the cargo-crap report comment
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coverage-rust
+          path: coverage
+      - uses: minikin/cargo-crap@e55e6649091d7972392d11032a0ed9366610cefa # v1
+        with:
+          lcov: coverage/lcov.info
+          args: --workspace
+          fail-changed: true
+
   # Release PRs only: a release ships the newest compatible dependencies.
   # Adapted from hrzlgnm/mdns-browser.
   lockfile-fresh:
@@ -293,6 +313,7 @@ jobs:
       - prettier
       - frontend
       - rust-checks
+      - cargo-crap
       - lockfile-fresh
     # Not `always()`: a run cancelled by a newer push must not leave a failed
     # aggregate on the commit, which would block the PR beside the surviving
@@ -302,5 +323,5 @@ jobs:
       - name: Check whether the needed jobs succeeded or failed
         uses: re-actors/alls-green@a638d6464689bbb24c325bb3fe9404d63a913030
         with:
-          allowed-skips: prettier, frontend, rust-checks, lockfile-fresh
+          allowed-skips: prettier, frontend, rust-checks, cargo-crap, lockfile-fresh
           jobs: ${{ toJSON(needs) }}
