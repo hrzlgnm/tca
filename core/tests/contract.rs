@@ -9304,6 +9304,36 @@ fn the_users_own_addresses_are_never_learned() {
 }
 
 #[test]
+fn leaving_the_user_out_keeps_the_names_and_order_of_the_others() {
+    let f = fixture();
+    let cal = empty_calendar(&f, "people");
+    let me = "ORGANIZER;CN=Myself:MAILTO:ME@example.org";
+    store_people(&f, cal, "old", &["DTSTART:20260601T100000Z", me, ANN]);
+    // Only the Override names the user as an attendee, and Bob.
+    let raw = people_event(
+        "new",
+        &["DTSTART:20260701T100000Z", "RRULE:FREQ=DAILY;COUNT=3"],
+    );
+    let changed = format!(
+        "BEGIN:VEVENT\r\nUID:new\r\nDTSTAMP:20260101T000000Z\r\n\
+         RECURRENCE-ID:20260702T100000Z\r\nDTSTART:20260702T110000Z\r\n\
+         ATTENDEE;CN=Myself:mailto:me@Example.org\r\n{BOB}\r\nEND:VEVENT\r\nEND:VCALENDAR"
+    );
+    let raw = raw.replace("END:VCALENDAR", &changed);
+    f.store
+        .record_server_copy(cal, "/dav/new.ics", None, raw.as_bytes())
+        .unwrap();
+    assert_eq!(
+        suggested(&f, cal),
+        json!([
+            { "email": "bob@example.org", "name": "Bob" },
+            { "email": "ann@example.org", "name": "Ann Lee" },
+        ])
+    );
+    assert_eq!(listed(&f, cal), ["ann@example.org", "bob@example.org"]);
+}
+
+#[test]
 fn a_new_alias_leaves_the_learned_contacts_of_every_calendar_for_good() {
     let mut f = fixture();
     let cal = empty_calendar(&f, "people");

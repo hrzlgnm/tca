@@ -21,7 +21,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use crate::{
     account::effective_addresses,
-    attendees::{is_contact_name, is_email_address, same},
+    attendees::{is_contact_name, is_email_address, same_address},
     ical::{
         CalendarReminder, ClockedReminder, EventResource, Occurrence, ParseError, When,
         bare_address, wall_seconds,
@@ -1220,7 +1220,7 @@ impl Store {
                 .map(|person| (person.address.clone(), person.name.clone())),
         );
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let people = without_own(&tx, calendar, people)?;
+        let people = forget_and_leave_out_own(&tx, calendar, people)?;
         // Inviting someone is the user's own word that they want them back.
         for person in &people {
             tx.execute(
@@ -3959,17 +3959,13 @@ fn own_addresses(conn: &Connection, calendar: CalendarId) -> Result<Vec<String>,
     Ok(found.unwrap_or_default())
 }
 
-/// Whether `address` is among the `own` ones, ignoring case, `mailto:` and
-/// the space around.
 fn is_own_address(own: &[String], address: &str) -> bool {
-    let address = bare_address(address.trim());
-    own.iter()
-        .any(|mine| same(bare_address(mine.trim()), address))
+    own.iter().any(|mine| same_address(mine, address))
 }
 
 /// `people` but for the user, whose stored contacts go too: an address may
 /// have been learned before it was known to be theirs.
-fn without_own(
+fn forget_and_leave_out_own(
     conn: &Connection,
     calendar: CalendarId,
     mut people: Vec<LearnedContact>,
@@ -4088,7 +4084,7 @@ fn learn_contacts(conn: &Connection, calendar: CalendarId, raw: &[u8]) -> Result
     if found.is_empty() {
         return Ok(());
     }
-    let found = without_own(conn, calendar, found)?;
+    let found = forget_and_leave_out_own(conn, calendar, found)?;
     // Expanding is the costly part.
     if found.is_empty() {
         return Ok(());

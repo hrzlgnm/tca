@@ -284,3 +284,9 @@ fn check_name(name: Option<&str>) -> Result<(), ApiError> {
 pub(crate) fn same(one: &str, other: &str) -> bool {
     one.eq_ignore_ascii_case(other)
 }
+
+/// Whether two addresses are one, ignoring case, `mailto:` and the space
+/// around.
+pub(crate) fn same_address(one: &str, other: &str) -> bool {
+    same(bare_address(one.trim()), bare_address(other.trim()))
+}

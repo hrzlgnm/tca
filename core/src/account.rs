@@ -14,7 +14,7 @@ use reqwest::blocking::Client;
 use url::Url;
 
 use crate::{
-    attendees::{is_email_address, same},
+    attendees::{is_email_address, same_address},
     contract::{ApiError, ErrorKind},
     dav::{self, DavError, Login},
     ical::bare_address,
@@ -549,11 +549,8 @@ pub(crate) fn effective_addresses(
 /// Appends `address` unless it is blank or `list` has it already, ignoring
 /// case and `mailto:`.
 fn add_address(list: &mut Vec<String>, address: &str) {
-    let wanted = bare_address(address.trim());
-    if !wanted.is_empty()
-        && !list
-            .iter()
-            .any(|one| same(bare_address(one.trim()), wanted))
+    if !bare_address(address.trim()).is_empty()
+        && !list.iter().any(|one| same_address(one, address))
     {
         list.push(address.to_owned());
     }
