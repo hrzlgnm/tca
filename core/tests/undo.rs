@@ -601,6 +601,24 @@ fn a_restored_event_deleted_again_stays_hidden_when_found_elsewhere() {
     assert!(world.shown().is_empty(), "{:?}", world.shown());
 }
 
+/// The server took none of it, so the user can let it go.
+#[test]
+fn a_restored_event_whose_uid_is_taken_can_be_discarded() {
+    let world = world();
+    let id = world.seed("a@tca");
+    world.delete(&id);
+    world.push();
+    world.undo();
+    world
+        .shelf
+        .put("/cal/other.ics", &vevent("a@tca", "SUMMARY:Theirs\r\n"));
+    world.push();
+    assert_eq!(world.conflicts(), ["rejected-409"]);
+    let mut store = lock(&world.store);
+    let change = store.pending_changes().unwrap().remove(0);
+    tca_core::pending::discard_change(&mut store, change.id).unwrap();
+}
+
 /// Nothing is left to write, so nothing needs an ETag to guard it.
 #[test]
 fn an_undo_that_landed_is_done_without_an_etag() {

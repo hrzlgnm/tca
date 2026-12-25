@@ -4443,6 +4443,8 @@
         style="height:{24 * HOUR}px; --hour:{HOUR}px; --step:{(HOUR * SNAP) / 60}px"
         bind:this={grid}
         tabindex="-1"
+        role="group"
+        aria-label={view === 'entries' ? 'Time entries' : 'Week'}
         onpointerdown={onGridDown}
         onpointermove={onGridMove}
         onpointerup={onGridUp}
@@ -5709,6 +5711,10 @@
     font: inherit;
     font-weight: 600;
     cursor: pointer;
+  }
+  /* The accent is too faint on the toast's own ground (ADR 0014). */
+  .toast button:focus-visible {
+    outline-color: currentColor;
   }
   .ev.changed::after,
   .ad.changed::after,

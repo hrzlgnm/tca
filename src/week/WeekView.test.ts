@@ -2169,7 +2169,9 @@ test("the toast's Undo names its action, and the focus moves to the week", async
   await screen.findByText('Undid delete “Standup”')
   expect(core!.calls('undo')).toEqual([['undo', { actionId: 7, displayZone: 'UTC' }]])
   expect(screen.getByRole('article', { name: /Standup/ })).toBeTruthy()
-  await vi.waitFor(() => expect(document.activeElement?.classList.contains('grid')).toBe(true))
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(screen.getByRole('group', { name: 'Week' })),
+  )
 })
 
 test('Ctrl+Z undoes the newest action, but not from a text field or a dialog', async () => {

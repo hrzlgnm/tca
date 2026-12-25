@@ -1437,10 +1437,8 @@ impl Sync {
             Ok(found) => found,
             Err(err) => return settle_failure(err, change.revision),
         };
-        // Nothing holds it, so no earlier attempt landed either.
-        if found.is_empty() {
-            release_create(store, change, uid)?;
-        }
+        let own = resource_url_for(creds, calendar, &change.target.href)?;
+        let mut landed = false;
         for path in found {
             let url = resource_url_for(creds, calendar, &path)?;
             let live = match self.read_resource(creds, &url) {
@@ -1448,6 +1446,7 @@ impl Sync {
                 Ok(None) => continue,
                 Err(err) => return settle_failure(err, change.revision),
             };
+            landed |= url == own;
             if parse_fresh(&live.raw).is_ok_and(|event| event.same_content(&wanted)) {
                 let settled = lock(store).adopt_restored(
                     change.id,
@@ -1464,6 +1463,10 @@ impl Sync {
                 };
                 return Ok(Outcome::at(kind, change.revision));
             }
+        }
+        // Nothing is at its own place, so no earlier attempt landed either.
+        if !landed {
+            release_create(store, change, uid)?;
         }
         refused()
     }
