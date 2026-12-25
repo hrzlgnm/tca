@@ -25,7 +25,7 @@ use tca_core::{
 
 use crate::{
     accounts::Accounts,
-    bindings::events::{CalendarChangedEvent, PendingChangedEvent},
+    bindings::events::{CalendarChangedEvent, PendingChangedEvent, UndoStateChangedEvent},
 };
 
 pub(crate) type Shared<'a> = State<'a, Arc<Accounts>>;
@@ -52,6 +52,7 @@ pub(crate) async fn with_store<T: Send + 'static>(
 pub(crate) fn announce(app: &AppHandle, calendar_ids: Vec<i64>) {
     let _ = CalendarChangedEvent(CalendarChanged { calendar_ids }).emit(app);
     let _ = PendingChangedEvent.emit(app);
+    let _ = UndoStateChangedEvent.emit(app);
 }
 
 #[tauri::command]

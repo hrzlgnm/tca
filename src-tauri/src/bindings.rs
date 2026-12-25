@@ -31,6 +31,11 @@ pub mod events {
     #[tauri_specta(event_name = "pendingChanged")]
     pub struct PendingChangedEvent;
 
+    /// The action Undo would reverse may be another one now.
+    #[derive(Clone, Copy, Debug, Serialize, specta::Type, Event)]
+    #[tauri_specta(event_name = "undoStateChanged")]
+    pub struct UndoStateChangedEvent;
+
     #[derive(Clone, Copy, Debug, Serialize, specta::Type, Event)]
     #[tauri_specta(event_name = "timeEntriesChanged")]
     pub struct TimeEntriesChangedEvent;
@@ -103,6 +108,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::calendar::retry_invitation,
             crate::calendar::dismiss_invitation_changes,
             crate::calendar::delete_event,
+            crate::undo::get_undo_state,
+            crate::undo::undo,
             crate::calendar::list_pending_changes,
             crate::calendar::discard_pending_change,
             crate::calendar::retry_pending_change,
@@ -158,6 +165,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             events::SyncStatusChangedEvent,
             events::SyncOutcomeEvent,
             events::PendingChangedEvent,
+            events::UndoStateChangedEvent,
             events::TimeEntriesChangedEvent,
             events::ClockodoChangedEvent,
             events::StartupRemindersReadyEvent,

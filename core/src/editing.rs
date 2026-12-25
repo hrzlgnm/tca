@@ -16,10 +16,11 @@ use crate::{
         Write, card_scope, changes_of, editable, find_event, free_href_in, fresh_name,
         pending_error, whole, writable,
     },
+    history::ActionKind,
     ical::{Changes, Edit, EditError, EventResource, Kind, RecurrenceChange, When},
     pending,
     store::{CalendarId, LocalEvent, Store},
-    views,
+    undo, views,
 };
 
 /// The update `contract::update_event` runs: changes an Event's fields at
@@ -97,7 +98,11 @@ pub fn update(
     let (removed, upserted) = delta(
         store, &context, &local, id, &display, fields, scope, &plan, &tail,
     );
-    Ok(MutationResult { upserted, removed })
+    Ok(MutationResult {
+        upserted,
+        removed,
+        undo: None,
+    })
 }
 
 /// Refuses an ask that cannot mean anything, before the store is read.
@@ -315,7 +320,7 @@ fn queue(
 ) -> Result<Option<(String, String)>, ApiError> {
     let target = whole(local);
     let mut tail = None;
-    match scope {
+    let change = match scope {
         Scope::All => pending::queue_edit(store, &target, plan.changes.clone()),
         Scope::ThisOne => {
             pending::queue_override(store, &target, &plan.recurrence_id, plan.changes.clone())
@@ -338,6 +343,15 @@ fn queue(
         }
     }
     .map_err(pending_error)?;
+    // The edit is queued by now: a failed read here must not report it as
+    // failed too, only leave it an action Undo can't reverse.
+    if scope == Scope::All
+        && let Ok(Some(after)) = store.local_event(local.calendar, local.event.uid())
+    {
+        undo::edited(store, local, &after.event, change);
+    } else {
+        undo::irreversible(store, ActionKind::Edit, local);
+    }
     Ok(tail)
 }
 
@@ -550,6 +564,7 @@ fn move_event(
         Some(changes.clone()),
     )
     .map_err(pending_error)?;
+    undo::irreversible(store, ActionKind::Move, local);
     let target_id = OccurrenceId {
         calendar_id: target_calendar_id,
         uid: id.uid.clone(),
@@ -568,6 +583,7 @@ fn move_event(
             uid: id.uid.clone(),
             recurrence_id: None,
         }],
+        undo: None,
     })
 }
 

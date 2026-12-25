@@ -78,6 +78,7 @@ const BACKGROUND = [
   'get_clockodo_status',
   'spell_model_enabled',
   'get_occurrence',
+  'get_undo_state',
 ]
 
 /** Serves the week and records every mutation the view sends. */

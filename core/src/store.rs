@@ -8,7 +8,7 @@
 //! from `raw`.
 
 use std::{
-    cell::RefCell,
+    cell::{RefCell, RefMut},
     collections::{HashMap, HashSet},
     fmt, fs, io,
     ops::Range,
@@ -22,12 +22,14 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use crate::{
     account::effective_addresses,
     attendees::{is_contact_name, is_email_address, same_address},
+    history::History,
     ical::{
         CalendarReminder, ClockedReminder, EventResource, Occurrence, ParseError, When,
         bare_address, wall_seconds,
     },
     intent::Intent,
     logging::{Category, Field, Level, Operation, Record, Sanitized},
+    undo::Replaced,
 };
 
 /// Schema migrations, in order: the database's `user_version` counts how
@@ -37,6 +39,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/learned_contacts.sql"),
     include_str!("store/alias_addresses.sql"),
     include_str!("store/learned_contact_edits.sql"),
+    include_str!("store/undo.sql"),
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -340,6 +343,25 @@ pub struct PendingChange {
     /// unrecorded (issue #94). Cleared as the outcome is recorded;
     /// a leftover from a dead run blocks discard until a push settles it.
     pub push_claimed_at: Option<Timestamp>,
+    /// What its write replaces on the server, once one was about to be sent.
+    pub replaced: Option<Replaced>,
+    /// The earlier change this one takes back, while that is still queued.
+    pub reverses: Option<ChangeId>,
+}
+
+impl PendingChange {
+    /// Whether a write of this change was ever sent, or may have been.
+    pub(crate) fn may_have_landed(&self) -> bool {
+        self.push_claimed_at.is_some()
+            || self.replaced.is_some()
+            || match Intent::from_stored(&self.kind, &self.intent) {
+                Some(Intent::Create { claimed, .. }) => claimed,
+                Some(Intent::Split { phase, .. } | Intent::Move { phase, .. }) => {
+                    phase != crate::intent::SplitPhase::None
+                }
+                _ => false,
+            }
+    }
 }
 
 /// How many of an Account's changes are in each state. Reverted ones count
@@ -408,6 +430,8 @@ pub struct Store {
     /// it (issue #78), so overlapping runs take turns instead of storing
     /// an older fetched copy over a newer one.
     calendar_sync: RefCell<HashMap<CalendarId, Arc<Mutex<()>>>>,
+    /// What Undo can reverse: in memory only, it ends with the session.
+    history: RefCell<History>,
 }
 
 /// A fetched copy, ready to store.
@@ -477,6 +501,7 @@ impl Store {
             arrived: RefCell::default(),
             first_copies: RefCell::default(),
             in_flight: RefCell::default(),
+            history: RefCell::default(),
             calendar_sync: RefCell::default(),
         })
     }
@@ -2000,7 +2025,7 @@ impl Store {
     /// Rebuilds one resource's firing rows over `[from, to)` and stamps it.
     fn build_reminder_rows(
         &self,
-        tx: &Transaction<'_>,
+        tx: &Connection,
         local: &LocalEvent,
         from: Timestamp,
         to: Timestamp,
@@ -2441,20 +2466,7 @@ impl Store {
         let copy = self.read_fetched(calendar, href, raw)?;
         let tx = self.conn.transaction()?;
         copy.upsert(&tx, calendar, href, etag, raw)?;
-        let delete_pending: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pending_changes
-              WHERE calendar_id = ?1 AND href = ?2 AND kind IN ('delete', 'move')
-                AND state = 'pending')",
-            params![calendar.0, href],
-            |row| row.get(0),
-        )?;
-        if delete_pending {
-            tx.execute(
-                "UPDATE resources SET deleted_at = ?3
-                  WHERE calendar_id = ?1 AND href = ?2",
-                params![calendar.0, href, Timestamp::now().as_second()],
-            )?;
-        }
+        keep_deleted_tx(&tx, calendar, href)?;
         // The verified Create validator lands in the same transaction
         // as the copy it came from: a crash between the two could never
         // leave a waiting Delete without its baseline (which would
@@ -2604,6 +2616,25 @@ impl Store {
             .optional()?)
     }
 
+    /// Runs `work` as one transaction: all of it stands, or none. The Store
+    /// calls it makes must write outside a transaction or in a savepoint.
+    pub(crate) fn atomically<T, E: From<StoreError>>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        const UNDONE: &str = "ROLLBACK TO atomically; RELEASE atomically";
+        let run = |store: &Self, sql| store.conn.execute_batch(sql).map_err(StoreError::from);
+        run(self, "SAVEPOINT atomically")?;
+        let result = work(self).and_then(|done| {
+            run(self, "RELEASE atomically")?;
+            Ok(done)
+        });
+        if result.is_err() {
+            run(self, UNDONE)?;
+        }
+        result
+    }
+
     /// Composes a local row and queues its change in one transaction: a
     /// crash must never leave a visible local Event with no intent to
     /// push it, nor an intent whose row never landed.
@@ -2617,7 +2648,7 @@ impl Store {
         intent: &serde_json::Value,
     ) -> Result<ChangeId, StoreError> {
         let uid = EventResource::parse(raw)?.uid().to_owned();
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         insert_local_row_tx(&tx, calendar, href, &uid, raw)?;
         let id = insert_change_tx(&tx, target, kind, intent)?;
         tx.commit()?;
@@ -2692,7 +2723,7 @@ impl Store {
         restore_raw: Option<&[u8]>,
         move_change: ChangeId,
     ) -> Result<(), StoreError> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         match restore_raw {
             Some(raw) => {
                 let uid = EventResource::parse(raw)?.uid().to_owned();
@@ -2752,7 +2783,7 @@ impl Store {
         kind: &str,
         intent: &serde_json::Value,
     ) -> Result<ChangeId, StoreError> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         tx.execute(
             "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -2834,7 +2865,7 @@ impl Store {
         creates: &[(String, i64, serde_json::Value)],
         also_delete_change: Option<ChangeId>,
     ) -> Result<(), StoreError> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         apply_cancellation_tx(&tx, calendar, delete_rows, creates, also_delete_change)?;
         tx.commit()?;
         Ok(())
@@ -3196,7 +3227,8 @@ impl Store {
     pub fn pending_changes(&self) -> Result<Vec<PendingChange>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT seq, calendar_id, href, recurrence_id, kind, intent, state,
-                    conflict_reason, attempts, next_attempt_at, revision, push_claimed_at_ms
+                    conflict_reason, attempts, next_attempt_at, revision, push_claimed_at_ms,
+                    replaced, reverses
              FROM pending_changes ORDER BY seq",
         )?;
         let mut rows = stmt.query([])?;
@@ -3220,6 +3252,12 @@ impl Store {
                 intent: serde_json::from_str(row.get_ref(5)?.as_str()?)?,
                 state,
                 attempts: u32::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
+                replaced: row
+                    .get_ref(12)?
+                    .as_str_or_null()?
+                    .map(serde_json::from_str)
+                    .transpose()?,
+                reverses: row.get::<_, Option<i64>>(13)?.map(ChangeId),
                 revision: u32::try_from(row.get::<_, i64>(10)?).unwrap_or(0),
                 push_claimed_at: push_claimed_at_ms
                     .map(Timestamp::from_millisecond)
@@ -3456,6 +3494,89 @@ impl Store {
         Ok(gone == 1)
     }
 
+    /// The session's actions, for Undo.
+    pub fn history(&self) -> RefMut<'_, History> {
+        self.history.borrow_mut()
+    }
+
+    /// Saves what a change's write is about to replace on the server, for
+    /// the revision being sent. Whether that revision still stands.
+    pub fn note_replaced(
+        &self,
+        change: ChangeId,
+        revision: u32,
+        replaced: &Replaced,
+    ) -> Result<bool, StoreError> {
+        let noted = self.conn.execute(
+            "UPDATE pending_changes SET replaced = ?3 WHERE seq = ?1 AND revision = ?2",
+            params![
+                change.0,
+                i64::from(revision),
+                serde_json::to_string(replaced)?
+            ],
+        )?;
+        Ok(noted == 1)
+    }
+
+    /// Forgets what a refused write was about to replace: it replaced
+    /// nothing.
+    pub fn forget_replaced(&self, change: ChangeId, revision: u32) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE pending_changes SET replaced = NULL WHERE seq = ?1 AND revision = ?2",
+            params![change.0, i64::from(revision)],
+        )?;
+        Ok(())
+    }
+
+    /// Names the earlier change this one takes back, if that still waits.
+    pub fn set_reverses(
+        &self,
+        change: ChangeId,
+        reverses: Option<ChangeId>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE pending_changes SET reverses = ?2 WHERE seq = ?1",
+            params![change.0, reverses.map(|id| id.0)],
+        )?;
+        Ok(())
+    }
+
+    /// Settles a restored Event the server already has, at `found`, where
+    /// another client or an earlier attempt put it: the server's copy takes
+    /// the local row's place, with every later change to it. A Delete among
+    /// them keeps it hidden.
+    pub fn adopt_restored(
+        &mut self,
+        change: ChangeId,
+        revision: u32,
+        target: &Target,
+        found: &str,
+        etag: Option<&str>,
+        raw: &[u8],
+    ) -> Result<bool, StoreError> {
+        let copy = self.read_fetched(target.calendar, found, raw)?;
+        let tx = self.conn.transaction()?;
+        let Some(replaced) = settle_change_tx(&tx, change, revision)? else {
+            return Ok(false);
+        };
+        copy.upsert(&tx, target.calendar, found, etag, raw)?;
+        tx.execute(
+            "UPDATE pending_changes SET href = ?3 WHERE calendar_id = ?1 AND href = ?2",
+            params![target.calendar.0, target.href, found],
+        )?;
+        tx.execute(
+            "DELETE FROM resources
+              WHERE calendar_id = ?1 AND href = ?2 AND origin = 'local'",
+            params![target.calendar.0, target.href],
+        )?;
+        keep_deleted_tx(&tx, target.calendar, found)?;
+        purge_unreferenced_tombstones(&tx)?;
+        tx.commit()?;
+        self.arrived.borrow_mut().extend(copy.arrived);
+        crate::undo::settled(&mut self.history.borrow_mut(), change, replaced.as_ref());
+        Ok(true)
+    }
+
     /// Drops a change — only the revision that was sent. An amendment
     /// made while its push was in flight keeps its intent queued for the
     /// next push. Whether the row went.
@@ -3465,13 +3586,13 @@ impl Store {
         revision: u32,
     ) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
-        let gone = tx.execute(
-            "DELETE FROM pending_changes WHERE seq = ?1 AND revision = ?2",
-            params![change.0, i64::from(revision)],
-        )?;
+        let Some(replaced) = settle_change_tx(&tx, change, revision)? else {
+            return Ok(false);
+        };
         purge_unreferenced_tombstones(&tx)?;
         tx.commit()?;
-        Ok(gone == 1)
+        crate::undo::settled(&mut self.history.borrow_mut(), change, replaced.as_ref());
+        Ok(true)
     }
 
     /// Drops a pending Split and its still-local tail row in one
@@ -3693,7 +3814,7 @@ impl Store {
         calendar: CalendarId,
         href: &str,
     ) -> Result<(), StoreError> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         tx.execute(
             "UPDATE resources SET deleted_at = NULL WHERE calendar_id = ?1 AND href = ?2",
             params![calendar.0, href],
@@ -3705,7 +3826,7 @@ impl Store {
     }
 
     pub fn remove_change(&mut self, change: ChangeId) -> Result<(), StoreError> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         tx.execute("DELETE FROM pending_changes WHERE seq = ?1", [change.0])?;
         purge_unreferenced_tombstones(&tx)?;
         tx.commit()?;
@@ -4327,7 +4448,7 @@ fn contact_row(name: Option<&str>, seen: &[i64], named: &[i64], now: i64) -> Opt
 /// Inserts (or refreshes) a locally composed row, refusing a href the
 /// server already owns. Runs inside the caller's transaction.
 fn insert_local_row_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     calendar: CalendarId,
     href: &str,
     uid: &str,
@@ -4357,9 +4478,103 @@ fn insert_local_row_tx(
     learn_contacts(tx, calendar, raw)
 }
 
+/// Hides the row at `href` again, just written from the server's copy, while
+/// a change that takes it away still waits.
+fn keep_deleted_tx(
+    tx: &Transaction<'_>,
+    calendar: CalendarId,
+    href: &str,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE resources SET deleted_at = ?3
+          WHERE calendar_id = ?1 AND href = ?2
+            AND EXISTS(SELECT 1 FROM pending_changes
+              WHERE calendar_id = ?1 AND href = ?2 AND state = 'pending'
+                AND kind IN ('delete', 'move'))",
+        params![calendar.0, href, Timestamp::now().as_second()],
+    )?;
+    Ok(())
+}
+
+/// Removes a settled change at the revision that was sent, and corrects the
+/// reversal behind it. The answer is what the change replaced, or `None`
+/// when that revision no longer stands.
+fn settle_change_tx(
+    tx: &Connection,
+    change: ChangeId,
+    revision: u32,
+) -> Result<Option<Option<Replaced>>, StoreError> {
+    let removed = tx
+        .query_row(
+            "DELETE FROM pending_changes WHERE seq = ?1 AND revision = ?2
+             RETURNING replaced",
+            params![change.0, i64::from(revision)],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?;
+    let Some(replaced) = removed else {
+        return Ok(None);
+    };
+    let replaced: Option<Replaced> = replaced
+        .map(|text| serde_json::from_str(&text))
+        .transpose()?;
+    correct_reversal_tx(tx, change, replaced.as_ref())?;
+    Ok(Some(replaced))
+}
+
+/// Tells the queued Undo of a settled change what that change really
+/// replaced, in the transaction that settles it: from then on the server no
+/// longer says.
+fn correct_reversal_tx(
+    tx: &Connection,
+    change: ChangeId,
+    replaced: Option<&Replaced>,
+) -> Result<(), StoreError> {
+    let reversal = tx
+        .query_row(
+            "UPDATE pending_changes SET reverses = NULL WHERE reverses = ?1
+             RETURNING seq, calendar_id, href, kind, intent",
+            [change.0],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let (Some((seq, calendar, href, kind, intent)), Some(replaced)) = (reversal, replaced) else {
+        return Ok(());
+    };
+    let intent = Intent::from_stored(&kind, &serde_json::from_str(&intent)?);
+    match (intent, replaced) {
+        // The restored Event is the row itself.
+        (Some(Intent::Create { .. }), Replaced::Event(raw)) => {
+            tx.execute(
+                "UPDATE resources SET raw = ?3, version = version + 1, span_known = 0
+                  WHERE calendar_id = ?1 AND href = ?2 AND origin = 'local'",
+                params![calendar, href, raw.as_bytes()],
+            )?;
+        }
+        (Some(intent), replaced) => {
+            if let Some(corrected) = crate::undo::corrected(intent, replaced) {
+                tx.execute(
+                    "UPDATE pending_changes SET intent = ?2 WHERE seq = ?1",
+                    params![seq, corrected.to_stored().1.to_string()],
+                )?;
+            }
+        }
+        (None, _) => {}
+    }
+    Ok(())
+}
+
 /// Inserts one Pending change row inside the caller's transaction.
 fn insert_change_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     target: &Target,
     kind: &str,
     intent: &serde_json::Value,
@@ -4379,7 +4594,7 @@ fn insert_change_tx(
 }
 
 fn apply_cancellation_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     calendar: CalendarId,
     delete_rows: &[String],
     creates: &[(String, i64, serde_json::Value)],
@@ -4421,7 +4636,7 @@ fn apply_cancellation_tx(
     Ok(())
 }
 
-fn purge_unreferenced_tombstones(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+fn purge_unreferenced_tombstones(tx: &Connection) -> rusqlite::Result<()> {
     tx.execute(
         "DELETE FROM resources AS r WHERE deleted_at IS NOT NULL AND NOT EXISTS (
              SELECT 1 FROM pending_changes AS p
@@ -4505,7 +4720,7 @@ fn back_up(conn: &Connection, path: &Path, version: usize) -> Result<(), OpenErr
 /// Migrations run with foreign keys off, as SQLite's table-rebuild recipe
 /// needs (with them on, dropping the old table would cascade); this checks
 /// that each migration left every reference intact before it commits.
-fn check_foreign_keys(tx: &Transaction<'_>) -> Result<(), OpenError> {
+fn check_foreign_keys(tx: &Connection) -> Result<(), OpenError> {
     let broken: bool = tx.prepare("PRAGMA foreign_key_check")?.exists([])?;
     if broken {
         return Err(OpenError::Sqlite(rusqlite::Error::SqliteFailure(
@@ -4550,7 +4765,7 @@ pub struct FeedRows<'a> {
 
 /// Inserts a Subscription's Calendar; `None` when the URL is taken.
 fn insert_subscription(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     url: &str,
     kind: SubscriptionKind,
     display_name: &str,
@@ -4578,7 +4793,7 @@ fn insert_subscription(
 /// Stores a feed snapshot's rows and validators; see
 /// [`Store::apply_feed_snapshot`]. Returns `(changed, removed)`.
 fn write_feed_snapshot(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     calendar: CalendarId,
     rows: &FeedRows<'_>,
 ) -> Result<(u32, u32), StoreError> {
@@ -4764,7 +4979,7 @@ fn user_version(conn: &Connection) -> rusqlite::Result<usize> {
     Ok(usize::try_from(version).unwrap_or(usize::MAX))
 }
 
-fn set_user_version(tx: &Transaction<'_>, version: usize) -> rusqlite::Result<()> {
+fn set_user_version(tx: &Connection, version: usize) -> rusqlite::Result<()> {
     tx.pragma_update(None, "user_version", version as i64)
 }
 

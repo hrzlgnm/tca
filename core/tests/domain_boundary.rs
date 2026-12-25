@@ -9,7 +9,7 @@ use std::{fs, path::Path};
 
 /// What Time tracking may use besides itself: infrastructure that belongs
 /// to neither domain.
-const SHARED: [&str; 5] = ["api", "http", "logging", "mutex", "store"];
+const SHARED: [&str; 6] = ["api", "history", "http", "logging", "mutex", "store"];
 
 /// The crate modules `source` names: `crate::a::…` and each `a` of a
 /// `crate::{a, …}` list, comments left out.

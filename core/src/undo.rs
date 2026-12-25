@@ -1,0 +1,384 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! How Calendar reverses its own actions (ADR 0026). Each Event action
+//! leaves a [`Held`] in the shared history, saying what it changed. Undoing
+//! it withdraws the change if nothing of it was ever sent, and otherwise
+//! queues a guarded change behind it that takes it back.
+
+use jiff::tz::TimeZone;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    api::ApiError,
+    contract::{ImportedEvent, MutationResult, OccurrenceId, fresh_name},
+    history::{Action, ActionKind, Domain, History, Obstacle, Refusal, UndoOutcome},
+    ical::{EventResource, Patch},
+    intent::Intent,
+    pending::{self, PendingError},
+    store::{CalendarId, ChangeId, ChangeState, LocalEvent, PendingChange, Store},
+    views,
+};
+
+/// What a write replaces on the server, saved with its Pending change before
+/// it is sent. Once the write settles it says what the change really did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Replaced {
+    /// An edit's fields, with the values on either side.
+    Fields(Patch),
+    /// The whole Event a create wrote or a delete removed.
+    Event(String),
+}
+
+/// What an action did to one Event.
+#[derive(Clone, Debug)]
+enum Step {
+    Changed(Patch),
+    Created(String),
+    Removed(String),
+}
+
+/// What Calendar keeps of an action. The Event is named by its UID, not its
+/// address: an Event restored at a new address is still this one.
+#[derive(Clone, Debug)]
+struct Held {
+    calendar: CalendarId,
+    uid: String,
+    step: Step,
+    /// The Pending change that carries it, until that settles.
+    change: Option<ChangeId>,
+}
+
+/// What an Undo did, with the Occurrences it changed.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoResult {
+    pub outcome: UndoOutcome,
+    pub changed: Option<MutationResult>,
+}
+
+impl From<UndoOutcome> for UndoResult {
+    /// An Undo that changed nothing.
+    fn from(outcome: UndoOutcome) -> Self {
+        Self {
+            outcome,
+            changed: None,
+        }
+    }
+}
+
+/// Why an action was not reversed.
+enum Stop {
+    Refused(Refusal),
+    Failed(Obstacle),
+    Error(ApiError),
+}
+
+impl<E: Into<ApiError>> From<E> for Stop {
+    fn from(err: E) -> Self {
+        Self::Error(err.into())
+    }
+}
+
+fn pending_error(err: PendingError) -> ApiError {
+    crate::contract::pending_error(err)
+}
+
+fn text(event: &EventResource) -> String {
+    String::from_utf8_lossy(&event.to_bytes()).into_owned()
+}
+
+/// Whether Undo covers `event` yet: a one-off Event that is no Meeting.
+fn simple(event: &EventResource) -> bool {
+    !event.is_series() && event.organizers().is_empty()
+}
+
+fn record(
+    store: &Store,
+    kind: ActionKind,
+    event: &EventResource,
+    calendar: CalendarId,
+    step: Option<Step>,
+    change: Option<ChangeId>,
+) {
+    let held = step.map(|step| Held {
+        calendar,
+        uid: event.uid().to_owned(),
+        step,
+        change,
+    });
+    store.history().record(
+        Domain::Calendar,
+        kind,
+        event.summary().unwrap_or_default(),
+        held,
+    );
+}
+
+/// Records a new Event.
+pub(crate) fn created(store: &Store, calendar: CalendarId, raw: &[u8], change: ChangeId) {
+    if let Ok(event) = EventResource::parse(raw) {
+        let step = simple(&event).then(|| Step::Created(text(&event)));
+        record(
+            store,
+            ActionKind::Create,
+            &event,
+            calendar,
+            step,
+            Some(change),
+        );
+    }
+}
+
+/// Records an edit in place. One that changed nothing is no action.
+pub(crate) fn edited(store: &Store, before: &LocalEvent, after: &EventResource, change: ChangeId) {
+    let patch = Patch::between(&before.event, after);
+    if patch.is_empty() {
+        return;
+    }
+    let covered = !before.event.is_series()
+        && !after.is_series()
+        && (patch.only_reminders() || (simple(&before.event) && simple(after)));
+    record(
+        store,
+        ActionKind::Edit,
+        after,
+        before.calendar,
+        covered.then_some(Step::Changed(patch)),
+        Some(change),
+    );
+}
+
+/// Records the deletion of a whole Event. `change` is `None` for one that
+/// was never sent and is simply gone.
+pub(crate) fn deleted(store: &Store, event: &LocalEvent, change: Option<ChangeId>) {
+    let step = simple(&event.event).then(|| Step::Removed(text(&event.event)));
+    record(
+        store,
+        ActionKind::Delete,
+        &event.event,
+        event.calendar,
+        step,
+        change,
+    );
+}
+
+/// Records an action Undo can only explain.
+pub(crate) fn irreversible(store: &Store, kind: ActionKind, event: &LocalEvent) {
+    record(store, kind, &event.event, event.calendar, None, None);
+}
+
+/// Records an import, one action however many Events it queued.
+pub(crate) fn imported(store: &Store, events: &[ImportedEvent]) {
+    let title = match events {
+        [] => return,
+        [only] => only.summary.clone(),
+        _ => String::new(),
+    };
+    store
+        .history()
+        .record(Domain::Calendar, ActionKind::Import, title, None::<Held>);
+}
+
+/// Forgets the action a discarded change carried: it never took effect.
+pub(crate) fn forget(store: &Store, change: ChangeId) {
+    store
+        .history()
+        .forget(|held: &Held| held.change == Some(change));
+}
+
+/// Corrects the actions a settled change carried: what it replaced on the
+/// server may not be what tca showed when the user acted.
+pub(crate) fn settled(history: &mut History, change: ChangeId, replaced: Option<&Replaced>) {
+    for held in history.held_mut::<Held>() {
+        if held.change != Some(change) {
+            continue;
+        }
+        held.change = None;
+        match (&mut held.step, replaced) {
+            (Step::Changed(patch), Some(Replaced::Fields(really))) => *patch = really.clone(),
+            (Step::Created(raw) | Step::Removed(raw), Some(Replaced::Event(really))) => {
+                raw.clone_from(really);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The intent of a queued reversal once the change it takes back settled,
+/// when what that replaced makes a difference to it.
+pub(crate) fn corrected(intent: Intent, replaced: &Replaced) -> Option<Intent> {
+    match (intent, replaced) {
+        (Intent::Restore { uid, .. }, Replaced::Fields(really)) => Some(Intent::Restore {
+            uid,
+            patch: really.reversed(),
+        }),
+        (
+            Intent::Delete {
+                force,
+                base_etag,
+                await_create,
+                theirs,
+                expected: Some(_),
+            },
+            Replaced::Event(really),
+        ) => Some(Intent::Delete {
+            force,
+            base_etag,
+            await_create,
+            theirs,
+            expected: Some(really.clone()),
+        }),
+        _ => None,
+    }
+}
+
+/// Reverses `action`, taken from the history, and puts it back if it has to
+/// wait.
+pub fn undo(store: &mut Store, action: Action, display_zone: &str) -> Result<UndoResult, ApiError> {
+    let view = action.view();
+    let Some(held) = action.held::<Held>().cloned() else {
+        return Ok(UndoOutcome::Refused {
+            action: view,
+            reason: Refusal::Unsupported,
+        }
+        .into());
+    };
+    let reversed = crate::api::display_zone(display_zone)
+        .map_err(Stop::Error)
+        // Read first: once reversed, a failure would hide that it was.
+        .and_then(|display| Ok((display, views::Context::of(store)?)))
+        .and_then(|read| reverse(store, &held).map(|()| read));
+    match reversed {
+        Ok((display, context)) => Ok(UndoResult {
+            outcome: UndoOutcome::Done { action: view },
+            changed: Some(delta(store, &context, &held, &display)),
+        }),
+        Err(Stop::Refused(reason)) => Ok(UndoOutcome::Refused {
+            action: view,
+            reason,
+        }
+        .into()),
+        Err(Stop::Failed(obstacle)) => {
+            store.history().keep(action);
+            Ok(UndoOutcome::Failed {
+                action: view,
+                obstacle,
+            }
+            .into())
+        }
+        Err(Stop::Error(err)) => {
+            store.history().keep(action);
+            Err(err)
+        }
+    }
+}
+
+/// The Event's Occurrences as the Undo left them.
+fn delta(
+    store: &Store,
+    context: &views::Context,
+    held: &Held,
+    display: &TimeZone,
+) -> MutationResult {
+    let id = OccurrenceId {
+        calendar_id: held.calendar.raw(),
+        uid: held.uid.clone(),
+        recurrence_id: None,
+    };
+    MutationResult {
+        upserted: views::upserted(store, context, &id, display),
+        removed: vec![id],
+        undo: None,
+    }
+}
+
+fn reverse(store: &mut Store, held: &Held) -> Result<(), Stop> {
+    let changes = store.pending_changes()?;
+    let original = held
+        .change
+        .and_then(|id| changes.iter().find(|change| change.id == id));
+    // Told before the Calendar's own state: that it became read-only is why
+    // the change never got there.
+    if original.is_some_and(|change| change.state == ChangeState::Reverted) {
+        return Err(Stop::Refused(Refusal::NeverReached));
+    }
+    let calendar = store
+        .calendar(held.calendar)?
+        .ok_or(Stop::Refused(Refusal::CalendarGone))?;
+    if calendar.gone {
+        return Err(Stop::Refused(Refusal::CalendarGone));
+    }
+    if calendar.read_only {
+        return Err(Stop::Refused(Refusal::CalendarReadOnly));
+    }
+    if calendar.disabled {
+        return Err(Stop::Failed(Obstacle::CalendarDisabled {
+            name: calendar.display_name,
+        }));
+    }
+    if let Some(change) = original {
+        let conflict = matches!(change.state, ChangeState::Conflict(_));
+        if conflict || pending::never_sent(store, change, &changes) {
+            return match pending::discard_change(store, change.id) {
+                Ok(()) => Ok(()),
+                // Half of it may stand on the server: only finishing it can
+                // tell what there is to take back.
+                Err(PendingError::WrongState(_) | PendingError::InFlight) => {
+                    Err(Stop::Failed(Obstacle::Unsettled))
+                }
+                Err(err) => Err(pending_error(err).into()),
+            };
+        }
+    }
+    let reverses = original.map(|change| change.id);
+    if store.live_resources_with_uid(held.calendar, &held.uid)? > 1 {
+        return Err(Stop::Failed(Obstacle::Unsettled));
+    }
+    let local = store.local_event(held.calendar, &held.uid)?;
+    match (&held.step, local) {
+        (Step::Removed(_), Some(_)) => Err(Stop::Refused(Refusal::AlreadyBack)),
+        (Step::Removed(raw), None) => {
+            let href = format!(
+                "{}/{}.ics",
+                calendar.href.trim_end_matches('/'),
+                fresh_name()
+            );
+            pending::queue_restore_event(store, held.calendar, &href, raw.as_bytes(), reverses)
+                .map_err(pending_error)?;
+            Ok(())
+        }
+        (_, None) => Err(Stop::Refused(Refusal::Gone)),
+        (Step::Created(raw), Some(local)) => {
+            let unchanged = EventResource::parse(raw.as_bytes())
+                .is_ok_and(|written| written.same_content(&local.event));
+            if !unchanged {
+                return Err(Stop::Refused(Refusal::Changed));
+            }
+            pending::queue_guarded_delete(store, &crate::contract::whole(&local), raw, reverses)
+                .map_err(pending_error)?;
+            Ok(())
+        }
+        (Step::Changed(patch), Some(local)) => {
+            let patch = patch.reversed();
+            if patch.apply(&mut local.event.clone()).is_err() {
+                return Err(Stop::Refused(Refusal::Changed));
+            }
+            pending::queue_restore(
+                store,
+                &crate::contract::whole(&local),
+                &held.uid,
+                patch,
+                reverses,
+            )
+            .map_err(pending_error)?;
+            Ok(())
+        }
+    }
+}
+
+/// Whether `change` takes back another one, for the push to settle both.
+pub(crate) fn reversal_of(change: ChangeId, changes: &[PendingChange]) -> Option<&PendingChange> {
+    changes.iter().find(|other| other.reverses == Some(change))
+}

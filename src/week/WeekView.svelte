@@ -52,6 +52,7 @@
     type EntryEdit,
     type EventClass,
     type EventTransparency,
+    type UndoState,
   } from '../contract'
   import { datedInWeek, timeTrackingRange } from '../time-tracking/range'
   import {
@@ -148,6 +149,7 @@
     mdiViewSequential,
     mdiWeatherNight,
     mdiWeatherSunny,
+    mdiUndo,
   } from '@mdi/js'
   import Icon from '../Icon.svelte'
   import Billable from '../time-tracking/Billable.svelte'
@@ -172,7 +174,8 @@
   import { createRangeLoader } from '../shared/range-load'
   import TrackDialog from '../time-tracking/TrackDialog.svelte'
   import { currentTheme, toggleTheme } from '../theme'
-  import { keyPress, settingsChord } from '../keys'
+  import { keyPress, settingsChord, undoChord } from '../keys'
+  import { STILL_RUNNING, actionName, outcomeText } from './undo-text'
 
   let {
     zone,
@@ -1268,7 +1271,8 @@
   /** How long successful-action and error toasts stay visible. */
   const TOAST_MS = 9_000
   const ERROR_TOAST_MS = 12_000
-  type ToastContent = { message: string; kind: 'ordinary' | 'error' }
+  /** `undo` is the action the toast's Undo button reverses. */
+  type ToastContent = { message: string; kind: 'ordinary' | 'error'; undo?: number | null }
   type Toast = ToastContent
   let toast = $state<Toast | null>(null)
   let toastRemaining = $state(TOAST_MS)
@@ -1280,14 +1284,17 @@
     toastExpiresAt = 0
     toast = null
   }
-  function pauseErrorToast() {
-    if (toast?.kind !== 'error' || toastTimer === undefined) return
+  function pauseToast() {
+    if (toastTimer === undefined) return
     toastRemaining = Math.max(0, toastExpiresAt - Date.now())
     clearTimeout(toastTimer)
     toastTimer = undefined
   }
-  function resumeErrorToast() {
-    if (toast?.kind !== 'error' || toastTimer !== undefined) return
+  function resumeToast(event: Event) {
+    if (!toast || toastTimer !== undefined) return
+    // Leaving with the pointer keeps it while focused, and the reverse.
+    const container = event.currentTarget as Element
+    if (container.matches(event.type === 'focusout' ? ':hover' : ':focus-within')) return
     const remaining = toastRemaining
     if (remaining <= 0) {
       dismissToast()
@@ -1300,7 +1307,7 @@
     const container = event.currentTarget
     const next = event.relatedTarget
     if (!(container instanceof Element) || !(next instanceof Node) || !container.contains(next)) {
-      resumeErrorToast()
+      resumeToast(event)
     }
   }
   function showToast(content: ToastContent) {
@@ -1312,7 +1319,8 @@
     toast = content
     toastTimer = setTimeout(dismissToast, duration)
   }
-  const say = (message: string) => showToast({ message, kind: 'ordinary' })
+  const say = (message: string, undo?: number | null) =>
+    showToast({ message, kind: 'ordinary', undo })
   const sayError = (message: string) => showToast({ message, kind: 'error' })
   const fail = (err: unknown) => sayError(apiError(err).message)
 
@@ -1376,7 +1384,7 @@
     try {
       const result = await apply()
       absorb(result, selectStart)
-      say(label)
+      say(label, result.undo)
       return result
     } catch (err) {
       fail(err)
@@ -2002,7 +2010,7 @@
           ? saved.fields.start
           : saved.fields.start?.local.slice(0, 16),
       )
-      say(`Saved “${title}”`)
+      say(`Saved “${title}”`, result.undo)
       if (mine === popoverSession()) closePopover()
     } catch (err) {
       if (mine === popoverSession()) {
@@ -2027,6 +2035,52 @@
     const run = replying.then(work)
     replying = run.catch(() => {})
     return run
+  }
+
+  /** What Undo would reverse next, for the palette to name. */
+  let undoState = $state<UndoState>({})
+  let undoReads = 0
+  async function readUndoState() {
+    const read = ++undoReads
+    try {
+      const state = await commands.getUndoState()
+      if (read === undoReads) undoState = state
+    } catch {
+      // Naming the action is a convenience; undoing it reports its errors.
+    }
+  }
+
+  let undoing = false
+  /** Reverses `action`, or with none named, whatever is newest once every
+   * move already made has been sent. */
+  async function undo(action?: number) {
+    if (undoing) {
+      sayError(STILL_RUNNING)
+      return
+    }
+    undoing = true
+    const focused = document.activeElement
+    try {
+      await moving
+      const id = action ?? (await commands.getUndoState()).undo?.id
+      if (id === undefined) return
+      const { outcome, changed } = await commands.undo(id, zone)
+      if (changed) absorb(changed)
+      const { message, refused } = outcomeText(outcome)
+      if (refused) sayError(message)
+      else say(message)
+    } catch (err) {
+      fail(err)
+    } finally {
+      undoing = false
+      void readUndoState()
+    }
+    // The toast's button, or the card, went away with the focus on it - unless
+    // the user has moved on meanwhile.
+    await tick()
+    const lost = !document.activeElement || document.activeElement === document.body
+    if (lost && focused && focused !== document.body && !focused.isConnected)
+      grid?.focus({ preventScroll: true })
   }
 
   /** Answers an Invitation, at one Occurrence or the whole Series. */
@@ -3374,6 +3428,16 @@
           },
         ]
       : []),
+    ...(undoState.undo
+      ? [
+          {
+            label: `Undo ${actionName(undoState.undo)}`,
+            icon: mdiUndo,
+            shortcut: undoChord,
+            run: () => void undo(undoState.undo?.id),
+          },
+        ]
+      : []),
     // With only Subscriptions (read-only by being one), nothing can take a
     // new Event: say so instead of opening a create that can only fail.
     calendars.length && writableCalendars.length === 0
@@ -3817,6 +3881,18 @@
       openPalette()
       return
     }
+    if (undoChord.match(event)) {
+      event.preventDefault()
+      // The mini-month is a dialog, as those above.
+      if (picking) return
+      // A move still being nudged was never made: this takes it back.
+      if (staged) {
+        if (stagedTimer) clearTimeout(stagedTimer)
+        unmove(staged.occurrence)
+        staged = null
+      } else if (!event.repeat) void undo()
+      return
+    }
     if (event.key === 'Escape') {
       if (staged && selected && key(staged.occurrence) === key(selected)) {
         if (stagedTimer) clearTimeout(stagedTimer)
@@ -3828,6 +3904,14 @@
       } else select(null)
       return
     }
+    // Enter presses the toast's button and Tab leaves it: neither is the
+    // selected Event's there.
+    if (
+      ['Enter', ' ', 'Tab'].includes(event.key) &&
+      event.target instanceof Element &&
+      event.target.closest('.toast button')
+    )
+      return
     if (event.key === 'Tab' && !picking) {
       // No Events to step to in the Time entries view: Tab walks the lane.
       if (view === 'entries') return
@@ -3888,6 +3972,8 @@
       await reloadCalendar()
       await refreshDetail()
     })
+    const stopUndo = onCoreEvent(events.undoStateChanged, readUndoState)
+    void readUndoState()
     const stopEntries = onCoreEvent(events.timeEntriesChanged, () => reloadTracking())
     const stopTracker = onCoreEvent(events.clockodoChanged, async () => {
       // Another login (or none): the old account's choices never show.
@@ -3995,6 +4081,7 @@
       clearInterval(clock)
       clearInterval(every)
       window.removeEventListener('focus', refreshEntries)
+      stopUndo.then((unlisten) => unlisten())
       stopEntries.then((unlisten) => unlisten())
       stopTracker.then((unlisten) => unlisten())
       clearTimeout(toastTimer)
@@ -4355,6 +4442,9 @@
         class={['grid', { entries: view === 'entries' }]}
         style="height:{24 * HOUR}px; --hour:{HOUR}px; --step:{(HOUR * SNAP) / 60}px"
         bind:this={grid}
+        tabindex="-1"
+        role="group"
+        aria-label={view === 'entries' ? 'Time entries' : 'Week'}
         onpointerdown={onGridDown}
         onpointermove={onGridMove}
         onpointerup={onGridUp}
@@ -4680,14 +4770,19 @@
       class={['toast', { 'toast-error': toast.kind === 'error' }]}
       role={toast.kind === 'error' ? 'alert' : 'status'}
       data-testid="toast"
-      onfocusin={pauseErrorToast}
+      onfocusin={pauseToast}
       onfocusout={onToastFocusOut}
+      onpointerenter={pauseToast}
+      onpointerleave={resumeToast}
       transition:fly={{ y: 12, duration: motion(180) }}
     >
       {#if toast.kind === 'error'}<strong class="toast-error-cue">Error</strong>{/if}
       <span>{toast.message}</span>
       {#if toast.kind === 'error'}
         <button onclick={dismissToast}>Dismiss</button>
+      {:else if toast.undo != null}
+        {const action = $derived(toast.undo)}
+        <button title={undoChord.label} onclick={() => undo(action)}>Undo</button>
       {/if}
     </div>
   {/if}
@@ -5375,6 +5470,20 @@
       0 var(--step),
       0 calc(var(--step) * 3);
   }
+  /* It gets the focus after an Undo. The ring is a layer of its own: the
+   * columns would cover the grid's outline, and the scroller cuts off what is
+   * outside it. */
+  .grid:focus-visible {
+    outline: none;
+  }
+  .grid:focus-visible::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    pointer-events: none;
+  }
   .col {
     position: absolute;
     top: 0;
@@ -5602,6 +5711,10 @@
     font: inherit;
     font-weight: 600;
     cursor: pointer;
+  }
+  /* The accent is too faint on the toast's own ground (ADR 0014). */
+  .toast button:focus-visible {
+    outline-color: currentColor;
   }
   .ev.changed::after,
   .ad.changed::after,

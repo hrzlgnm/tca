@@ -38,6 +38,8 @@ export function conflictText(reason: string): string {
       return 'Its Calendar is gone from the server, so your change was not sent.'
     case 'delete-races-edit':
       return 'The Event changed on the server since you deleted or moved it, so it was not removed there.'
+    case 'undo-clash':
+      return 'The Event changed on the server since, so your Undo was not sent.'
     case 'move-target-taken':
       return 'Another Event already stands where this one was to move.'
     case 'split-raced':

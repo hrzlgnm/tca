@@ -17,6 +17,19 @@ export const keyPress = (pressed: string): Shortcut => ({
   match: (event) => event.key === pressed,
 })
 
+/** Whether a key is the one Undo is on: what types z, or on a layout with
+ *  other letters (я, ζ) the key in its place. Not that key on every layout: on
+ *  QWERTZ it types y, on Dvorak a semicolon. */
+const isZ = ({ key, code }: KeyboardEvent) =>
+  key.toLowerCase() === 'z' || (code === 'KeyZ' && !/^[\x20-\x7e]$/.test(key))
+
+/** Undo: Shift is Redo's, so it must be up. */
+export const undoChord: Shortcut = {
+  label: 'Ctrl Z',
+  match: (event) =>
+    isZ(event) && !event.altKey && !event.shiftKey && (event.ctrlKey || event.metaKey),
+}
+
 /** The platform's settings chord (Ctrl+, / Cmd+,): the App opens Settings on
  *  it, and the palette's Settings row prints it. */
 export const settingsChord: Shortcut = {

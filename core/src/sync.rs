@@ -1209,6 +1209,17 @@ impl Sync {
         Ok(dav::get(&self.client, url, Some(&login(creds)))?)
     }
 
+    /// The paths of the Events with `uid` in the Calendar at `url`.
+    pub(crate) fn resources_with_uid(
+        &self,
+        creds: &Credentials,
+        url: &Url,
+        uid: &str,
+    ) -> Result<Vec<String>, SyncError> {
+        check_origin(creds, url)?;
+        Ok(dav::paths_with_uid(&self.client, url, &login(creds), uid)?)
+    }
+
     /// PUTs a resource and returns what the server stored: the body is
     /// always GET back, because servers rewrite it. `etag` is the `If-Match`
     /// precondition; `None` overwrites unconditionally.

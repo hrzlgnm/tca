@@ -19,6 +19,7 @@ mod subscriptions;
 mod sync;
 mod time_tracker;
 mod tray;
+mod undo;
 mod update;
 
 use std::sync::{Arc, Mutex};

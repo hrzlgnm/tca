@@ -19,12 +19,13 @@ use url::Url;
 
 use crate::{
     account::checked_url,
-    ical::{EditError, EventResource, SplitError, is_task_only},
+    ical::{EditError, EventResource, Patch, SplitError, is_task_only},
     intent::{Intent, SplitPhase},
     logging::{Category, Field, Level, Operation, Record},
     mutex::lock,
     pending,
     store::{CalendarId, ChangeId, PendingChange, PushClaim, Store, StoredCalendar},
+    undo::Replaced,
 };
 
 use super::{
@@ -86,6 +87,19 @@ impl Sync {
             // backing off.
             PushClaim::Busy => return Ok(Outcome::at(OutcomeKind::Busy, revision)),
         }
+        // Whether an earlier push may have landed something of it.
+        let sent_before = change.may_have_landed();
+        // As it stands now: an earlier change this run settled may have
+        // corrected what an Undo waiting behind it restores.
+        let current = lock(store)
+            .pending_changes()?
+            .into_iter()
+            .find(|pending| pending.id == change.id);
+        let Some(change) = &current else {
+            lock(store).end_push(change.id)?;
+            return Ok(Outcome::at(OutcomeKind::Gone, revision));
+        };
+        let revision = change.revision;
         // Removed between the claim and the write: the cascade took the
         // claimed row with it, and the change must not upload after its
         // Account is gone.
@@ -129,7 +143,7 @@ impl Sync {
             .replay(store, creds, calendar, change, &wrote)
             .and_then(|outcome| keep_refused_meeting(store, calendar, change, outcome));
         let outcome = match replayed {
-            Ok(outcome) => self.settle(store, change, outcome, now, &wrote)?,
+            Ok(outcome) => self.settle(store, change, outcome, now, &wrote, sent_before)?,
             Err(SyncError::Unauthorized) => {
                 let _ = lock(store).set_needs_login(creds.account, true);
                 claim.settled = if wrote.get() {
@@ -175,6 +189,20 @@ impl Sync {
         Ok(outcome)
     }
 
+    /// Drops a change that ended in Conflict without landing, with the Undo
+    /// queued behind it. Whether there was one.
+    fn drop_undone(&self, store: &Mutex<Store>, change: &PendingChange) -> Result<bool, SyncError> {
+        let mut store = lock(store);
+        let waiting = store.pending_changes()?;
+        if crate::undo::reversal_of(change.id, &waiting).is_none() {
+            return Ok(false);
+        }
+        // The verdict is in: the claim guards nothing any more.
+        store.end_push(change.id)?;
+        // One that can't be dropped stays the user's Conflict to settle.
+        Ok(pending::drop_with_reversal(&mut store, change.id).unwrap_or(false))
+    }
+
     /// Records what one replayed attempt settled at: a Conflict is marked at
     /// the outcome's own revision (never the current one), a retry earns its
     /// backoff, and everything else the replay already settled.
@@ -185,9 +213,15 @@ impl Sync {
         outcome: Outcome,
         now: Timestamp,
         wrote: &Cell<bool>,
+        inherited: bool,
     ) -> Result<Outcome, SyncError> {
         let revision = outcome.revision;
         match outcome.kind {
+            // Nothing of it reached the server, now or earlier, and the user
+            // has already undone it: both changes go.
+            OutcomeKind::Conflict(_) if !inherited && self.drop_undone(store, change)? => {
+                Ok(Outcome::at(OutcomeKind::Discarded, revision))
+            }
             OutcomeKind::Conflict(reason) => {
                 let marked = lock(store).mark_conflict_at_revision(change.id, revision, &reason)?;
                 let kind = if marked {
@@ -278,6 +312,25 @@ impl Sync {
                 return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
             }
         }
+        // A restored Event waits until the one its delete removes is gone:
+        // a server takes a UID only once.
+        if let Intent::Create { uid, .. } = &intent {
+            let store = lock(store);
+            let mut leaving = false;
+            for other in store.pending_changes()? {
+                leaving |= other.id < change.id
+                    && other.kind == "delete"
+                    && other.state != crate::store::ChangeState::Reverted
+                    && other.target.calendar == change.target.calendar
+                    && store
+                        .server_copy(other.target.calendar, &other.target.href)?
+                        .and_then(|row| EventResource::parse(&row.raw).ok())
+                        .is_some_and(|event| event.uid() == uid);
+            }
+            if leaving {
+                return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
+            }
+        }
         // The revision each outcome applies at is carried by the outcome
         // itself: the snapshot revision, unless this push's own phase
         // transitions (each bumps it) produced a newer token. Applying it
@@ -287,7 +340,10 @@ impl Sync {
             Intent::Create { uid, .. } => {
                 self.push_create(store, creds, calendar, change, &uid, wrote)
             }
-            Intent::Edit(_) | Intent::Exclude { .. } | Intent::Truncate { .. } => {
+            Intent::Edit(_)
+            | Intent::Exclude { .. }
+            | Intent::Truncate { .. }
+            | Intent::Restore { .. } => {
                 self.push_edit(store, creds, calendar, change, &intent, wrote)
             }
             Intent::Move { .. } => self.push_move(store, creds, calendar, change, &intent, wrote),
@@ -383,6 +439,8 @@ impl Sync {
         wrote: &Cell<bool>,
     ) -> Result<Outcome, SyncError> {
         let url = resource_url_for(creds, calendar, &change.target.href)?;
+        // What the attempts that may have landed replaced.
+        let mut earlier = change.replaced.clone();
         for _ in 0..REPLAYS {
             let before = lock(store).server_copy(calendar.id, &change.target.href)?;
             let before_etag = before.as_ref().and_then(|row| row.etag.clone());
@@ -469,6 +527,7 @@ impl Sync {
                 };
                 return Ok(Outcome::at(kind, change.revision));
             }
+            let was = event.clone();
             // An edit that can't apply over the fresh copy must not PUT
             // that copy unchanged: it is the user's Conflict to settle.
             if let Err(err) = intent.replay_over(&mut event) {
@@ -490,6 +549,7 @@ impl Sync {
                 use crate::ical::SplitError;
                 let reason: String = match &err {
                     crate::intent::ReplayError::Replaced => pending::EVENT_GONE.into(),
+                    crate::intent::ReplayError::Clash => pending::UNDO_CLASH.into(),
                     crate::intent::ReplayError::Split(split) => match split {
                         SplitError::CutGone | SplitError::NotSeries => {
                             pending::OCCURRENCE_GONE.into()
@@ -513,11 +573,34 @@ impl Sync {
                 };
                 return Ok(Outcome::at(OutcomeKind::Conflict(reason), change.revision));
             }
+            // Every restored field already reads as it should: an earlier
+            // attempt landed, or somebody else put it back.
+            if matches!(&intent, Intent::Restore { patch, .. } if patch.stands_in(&was)) {
+                lock(store).remove_change_at_revision(change.id, change.revision)?;
+                return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
+            }
             if fresh.etag.is_none() {
                 // No validator, no safe PUT: without If-Match a server
                 // edit between this fetch and the write would be
                 // overwritten blind. Keep the intent for a later sync.
                 return Ok(Outcome::at(OutcomeKind::NoValidator, change.revision));
+            }
+            // What this write replaces, for an Undo of it: after a lost
+            // answer the server no longer says. A field that already holds
+            // what an earlier attempt wrote is that attempt having landed,
+            // so what it replaced there still stands.
+            let mut replaced = Patch::between(&was, &event);
+            if let Some(Replaced::Fields(earlier)) = &earlier {
+                replaced = replaced.resuming(earlier, &was);
+            }
+            if !intent.is_reply()
+                && !lock(store).note_replaced(
+                    change.id,
+                    change.revision,
+                    &Replaced::Fields(replaced.clone()),
+                )?
+            {
+                return Ok(Outcome::at(OutcomeKind::Discarded, change.revision));
             }
             wrote.set(true);
             // A resend asks the server to send the REPLY again even though
@@ -536,7 +619,21 @@ impl Sync {
             } else {
                 event.to_bytes()
             };
-            match self.write_resource(creds, &url, &body, fresh.etag.as_deref()) {
+            let written = self.write_resource(creds, &url, &body, fresh.etag.as_deref());
+            // Refused: what the server holds from now on is not this write's
+            // doing, only maybe that of an earlier attempt.
+            if written.as_ref().is_err_and(refuses) {
+                match &mut earlier {
+                    None => lock(store).forget_replaced(change.id, change.revision)?,
+                    Some(replaced) => {
+                        if let Replaced::Fields(patch) = replaced {
+                            *patch = patch.unless_overtaken(&was);
+                        }
+                        lock(store).note_replaced(change.id, change.revision, replaced)?;
+                    }
+                }
+            }
+            match written {
                 Ok(stored) => {
                     // SCHEDULE-FORCE-SEND is a delivery instruction, never part
                     // of the canonical copy: a server that echoes it back does
@@ -659,6 +756,19 @@ impl Sync {
                             OutcomeKind::Conflict(pending::INVITATION_NOT_RESENT.into()),
                             change.revision,
                         ));
+                    }
+                    // The server may spell what it was sent its own way, and
+                    // an Undo compares with that - but only a read-back no
+                    // later edit can have touched says so.
+                    if stored.put_etag.is_some()
+                        && stored.put_etag == stored.etag
+                        && let Ok(landed) = parse_fresh(&raw)
+                    {
+                        lock(store).note_replaced(
+                            change.id,
+                            change.revision,
+                            &Replaced::Fields(replaced.landed_as(&landed)),
+                        )?;
                     }
                     lock(store).remove_change_at_revision(change.id, change.revision)?;
                     return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
@@ -1262,11 +1372,7 @@ impl Sync {
                     // be discarded nor safely queued a Delete (that
                     // would delete the foreign Event). The local row
                     // stays put for the user to discard or restore.
-                    let unclaimed = Intent::Create {
-                        uid: intended_uid.to_string(),
-                        claimed: false,
-                    };
-                    lock(store).set_intent_checked(change.id, &unclaimed.to_stored().1)?;
+                    release_create(store, change, intended_uid)?;
                     return Ok(Outcome::at(
                         OutcomeKind::Conflict(pending::rejected(412)),
                         change.revision,
@@ -1285,6 +1391,16 @@ impl Sync {
                     &stored.raw,
                     verified,
                 )?;
+                // As the server spells it: an Undo compares with that. Not
+                // if another client may have written it, whose Event an Undo
+                // must not delete.
+                if verified.is_some() {
+                    lock(store).note_replaced(
+                        change.id,
+                        change.revision,
+                        &Replaced::Event(String::from_utf8_lossy(&stored.raw).into_owned()),
+                    )?;
+                }
                 lock(store).remove_change_at_revision(change.id, change.revision)?;
                 Ok(Outcome::at(OutcomeKind::Pushed, change.revision))
             }
@@ -1297,8 +1413,72 @@ impl Sync {
                 change,
                 change.revision,
             ),
+            // The Calendar already has an Event with this UID.
+            Err(SyncError::Rejected(409)) => {
+                self.adopt_if_back(store, creds, calendar, change, intended_uid, &row.raw)
+            }
             Err(err) => settle_failure(err, change.revision),
         }
+    }
+
+    /// A create refused because its UID is taken: a restored Event is done
+    /// when the one that is live reads the same. Any other holder of the UID,
+    /// or none to be found, is the user's Conflict.
+    fn adopt_if_back(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        calendar: &StoredCalendar,
+        change: &PendingChange,
+        uid: &str,
+        raw: &[u8],
+    ) -> Result<Outcome, SyncError> {
+        let refused = || {
+            Ok(Outcome::at(
+                OutcomeKind::Conflict(pending::rejected(409)),
+                change.revision,
+            ))
+        };
+        let Ok(wanted) = EventResource::parse(raw) else {
+            return refused();
+        };
+        let home = resource_url_for(creds, calendar, &calendar.href)?;
+        let found = match self.resources_with_uid(creds, &home, uid) {
+            Ok(found) => found,
+            Err(err) => return settle_failure(err, change.revision),
+        };
+        let own = resource_url_for(creds, calendar, &change.target.href)?;
+        let mut landed = false;
+        for path in found {
+            let url = resource_url_for(creds, calendar, &path)?;
+            let live = match self.read_resource(creds, &url) {
+                Ok(Some(live)) => live,
+                Ok(None) => continue,
+                Err(err) => return settle_failure(err, change.revision),
+            };
+            landed |= url == own;
+            if parse_fresh(&live.raw).is_ok_and(|event| event.same_content(&wanted)) {
+                let settled = lock(store).adopt_restored(
+                    change.id,
+                    change.revision,
+                    &change.target,
+                    &path,
+                    live.etag.as_deref(),
+                    &live.raw,
+                )?;
+                let kind = if settled {
+                    OutcomeKind::Pushed
+                } else {
+                    OutcomeKind::Discarded
+                };
+                return Ok(Outcome::at(kind, change.revision));
+            }
+        }
+        // Nothing is at its own place, so no earlier attempt landed either.
+        if !landed {
+            release_create(store, change, uid)?;
+        }
+        refused()
     }
 
     fn push_delete(
@@ -1315,6 +1495,7 @@ impl Sync {
             base_etag,
             await_create: _,
             theirs,
+            expected,
         } = intent
         else {
             unreachable!("push_delete is only called for a Delete intent")
@@ -1413,11 +1594,38 @@ impl Sync {
             // user decides instead of the delete winning by default.
             let verified = matches!((&known_etag, &fresh.etag), (Some(a), Some(b)) if a == b);
             let raced = !verified;
-            if raced && !force {
+            // An Undo of a create asks whether the Event still reads as it
+            // was written, and nothing overrides that.
+            if let Some(expected) = expected {
+                let unchanged = parse_fresh(&fresh.raw).is_ok_and(|event| {
+                    parse_fresh(expected.as_bytes())
+                        .is_ok_and(|written| written.same_content(&event))
+                });
+                if !unchanged {
+                    return Ok(Outcome::at(
+                        OutcomeKind::Conflict(pending::UNDO_CLASH.into()),
+                        change.revision,
+                    ));
+                }
+                // An edit after that read would go unseen: only If-Match
+                // makes the server check it. As for an edit, a later sync
+                // tries again.
+                if fresh.etag.is_none() {
+                    return Ok(Outcome::at(OutcomeKind::NoValidator, change.revision));
+                }
+            } else if raced && !force {
                 return Ok(Outcome::at(
                     OutcomeKind::Conflict(pending::DELETE_RACES_EDIT.into()),
                     change.revision,
                 ));
+            }
+            // The Event as it goes: an Undo brings this one back.
+            if !lock(store).note_replaced(
+                change.id,
+                current_revision,
+                &Replaced::Event(String::from_utf8_lossy(&fresh.raw).into_owned()),
+            )? {
+                return Ok(Outcome::at(OutcomeKind::Discarded, current_revision));
             }
             wrote.set(true);
             match self.delete_resource(creds, &url, fresh.etag.as_deref()) {
@@ -2060,6 +2268,29 @@ fn classify(err: SyncError) -> Result<OutcomeKind, SyncError> {
         SyncError::PreconditionFailed | SyncError::NotFound => OutcomeKind::RetryLater,
         SyncError::Server(_) => OutcomeKind::RetryLater,
     })
+}
+
+/// Releases a Create's claim once nothing of it can be on the server, so
+/// that the user can discard it again.
+fn release_create(
+    store: &Mutex<Store>,
+    change: &PendingChange,
+    uid: &str,
+) -> Result<(), SyncError> {
+    let unclaimed = Intent::Create {
+        uid: uid.to_owned(),
+        claimed: false,
+    };
+    lock(store).set_intent_checked(change.id, &unclaimed.to_stored().1)?;
+    Ok(())
+}
+
+/// Whether an answer proves that the write it is for did not happen.
+fn refuses(err: &SyncError) -> bool {
+    matches!(
+        err,
+        SyncError::PreconditionFailed | SyncError::AlreadyExists | SyncError::Forbidden
+    ) || matches!(err, SyncError::Rejected(status) if *status != 408)
 }
 
 /// [`classify`], settled at the revision the failed push was working at.
