@@ -1160,7 +1160,8 @@ fn delete_time_entry_locked(
     // showed. One that moved away is deleted all the same.
     let (gone, billed) = match tracker.live(store, &current)? {
         Live::There { entry, billed } => (entry, billed),
-        Live::Elsewhere | Live::Gone => (current, false),
+        Live::Elsewhere { billed } => (current, billed),
+        Live::Gone => (current, false),
     };
     connection.ensure_same_tracker(&lock(store))?;
     // The DELETE reconciles its own lost answer under its login.

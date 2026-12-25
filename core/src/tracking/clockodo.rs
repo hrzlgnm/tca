@@ -563,19 +563,29 @@ impl Api {
                 let billed = raw.billable == Some(BILLED);
                 Ok(raw
                     .time_entry()?
-                    .map_or(Live::Elsewhere, |entry| Live::There { entry, billed }))
+                    .map_or(Live::Elsewhere { billed }, |entry| Live::There {
+                        entry,
+                        billed,
+                    }))
             }
-            None if self.entry_exists(login, before.id)? => Ok(Live::Elsewhere),
-            None => Ok(Live::Gone),
+            None => Ok(self
+                .entry_billed(login, before.id)?
+                .map_or(Live::Gone, |billed| Live::Elsewhere { billed })),
         }
     }
 
     /// Whether `GET /v2/entries/{id}` still finds an entry.
     fn entry_exists(&self, login: Login<'_>, id: i64) -> Result<bool, TrackerError> {
+        Ok(self.entry_billed(login, id)?.is_some())
+    }
+
+    /// Whether the entry `GET /v2/entries/{id}` finds is on a bill, if it
+    /// finds one.
+    fn entry_billed(&self, login: Login<'_>, id: i64) -> Result<Option<bool>, TrackerError> {
         let path = format!("v2/entries/{id}");
         match self.send::<serde_json::Value>(self.client.get(self.url(&path)?), &path, login) {
-            Ok(_) => Ok(true),
-            Err(TrackerError::NotFound(_)) => Ok(false),
+            Ok(reply) => Ok(Some(reply["entry"]["billable"] == BILLED)),
+            Err(TrackerError::NotFound(_)) => Ok(None),
             Err(err) => Err(err),
         }
     }
@@ -1321,7 +1331,9 @@ pub(crate) enum Live {
         billed: bool,
     },
     /// It exists, but far from where it was or as something else.
-    Elsewhere,
+    Elsewhere {
+        billed: bool,
+    },
     Gone,
 }
 

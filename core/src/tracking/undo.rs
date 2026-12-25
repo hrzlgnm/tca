@@ -371,7 +371,7 @@ fn reverse(
                 }
                 Some(entry)
             }
-            Live::Elsewhere => return Err(Stop::Refused(Refusal::Changed)),
+            Live::Elsewhere { .. } => return Err(Stop::Refused(Refusal::Changed)),
             // The try that was not answered deleted it.
             Live::Gone if part.before.is_none() && part.tried.is_some() => {
                 return Ok(part.turned(store, None, connection)?);

@@ -51,6 +51,8 @@ struct Clockodo {
     /// Leaves the entry an unanswered POST made out of the next list.
     lists_late: bool,
     unlisted: Option<i64>,
+    /// An entry outside every span that is listed.
+    moved: Option<i64>,
     /// The status for the next write.
     refuse: Option<u16>,
     /// Holds the next DELETE until the server is told to go on.
@@ -135,7 +137,7 @@ impl Clockodo {
                 let listed: Vec<Value> = self
                     .entries
                     .iter()
-                    .filter(|(id, _)| Some(**id) != late)
+                    .filter(|(id, _)| ![late, self.moved].contains(&Some(**id)))
                     .map(|(_, entry)| entry.clone())
                     .collect();
                 (200, Self::list(&listed))
@@ -536,6 +538,26 @@ fn an_entry_like_it_on_other_work_is_not_taken_for_the_lost_booking() {
         drop(clockodo);
         world.undo();
         assert_eq!(lock(&world.clockodo).entries.len(), 2, "{field}");
+    }
+}
+
+/// On a bill all the same, though tca can't show it any more.
+#[test]
+fn a_billed_entry_that_moved_or_became_a_lump_sum_is_not_booked_again() {
+    for (field, value) in [
+        ("duration", Value::Null),
+        ("time_since", "2020-01-01T08:00:00Z".into()),
+    ] {
+        let world = world();
+        let booked = world.book("Standup", "08:00", "08:15", vec![]);
+        let mut clockodo = lock(&world.clockodo);
+        clockodo.moved = (field == "time_since").then_some(900);
+        let entry = clockodo.entries.get_mut(&900).unwrap();
+        entry["billable"] = 2.into();
+        entry[field] = value;
+        drop(clockodo);
+        world.delete(booked.entry.id);
+        assert_eq!(world.refused(), Refusal::Billed, "{field}");
     }
 }
 
