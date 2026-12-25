@@ -790,6 +790,34 @@ impl Sync {
         Ok(Outcome::at(OutcomeKind::RetryLater, change.revision))
     }
 
+    /// Deletes the copy an interrupted Move made at `url`, if nobody changed
+    /// it since. Whether none is left.
+    fn clear_own_copy(
+        &self,
+        creds: &Credentials,
+        url: &Url,
+        change: &PendingChange,
+    ) -> Result<bool, SyncError> {
+        let Some(copy) = self.read_resource(creds, url)? else {
+            return Ok(true);
+        };
+        let ours = matches!(&change.replaced, Some(Replaced::Moved { after, .. })
+        if parse_fresh(after.as_bytes()).is_ok_and(|sent| {
+            parse_fresh(&copy.raw).is_ok_and(|there| there.same_content(&sent))
+        }));
+        if !ours || copy.etag.is_none() {
+            return Ok(false);
+        }
+        match self.delete_resource(creds, url, copy.etag.as_deref()) {
+            Ok(DeleteConfirmation::Confirmed) | Err(SyncError::NotFound) => Ok(true),
+            Ok(DeleteConfirmation::Uncertain(_))
+            | Err(SyncError::PreconditionFailed | SyncError::Rejected(_) | SyncError::Forbidden) => {
+                Ok(false)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// Pushes a cross-Calendar Move ("Move to calendar …"): create the
     /// Event in the target Calendar first, then delete the source —
     /// never the other way round, so a crash between the legs leaves a
@@ -819,6 +847,7 @@ impl Sync {
             phase: start_phase,
             base_etag,
             await_create,
+            back,
         } = intent
         else {
             unreachable!("push_move is only called for a Move intent")
@@ -879,6 +908,7 @@ impl Sync {
                 base_etag: etag.clone(),
                 await_create: *await_create,
                 changes: move_changes.clone(),
+                back: back.clone(),
             };
             Ok(lock(store).set_intent_at_revision(
                 change.id,
@@ -995,6 +1025,7 @@ impl Sync {
             // after the read: an unreadable source (401, outage) must
             // not trap the move in Attempted.
             let me = lock(store).user_addresses(calendar.id)?;
+            let mut replaced = None;
             let put_raw = match self.read_resource(creds, &source_url) {
                 Ok(Some(fresh)) => {
                     copied_etag = fresh.etag.clone();
@@ -1030,6 +1061,32 @@ impl Sync {
                             return Ok(Outcome::at(OutcomeKind::Conflict(reason.into()), revision));
                         }
                         Ok(mut fresh_event) => {
+                            let was = fresh_event.clone();
+                            let changed = back.as_ref().is_some_and(|back| {
+                                !parse_fresh(back.expected.as_bytes())
+                                    .is_ok_and(|expected| expected.same_content(&was))
+                                    || back.patch.apply(&mut fresh_event).is_err()
+                            });
+                            if changed {
+                                // Released only without a copy an earlier
+                                // attempt left: a discard would orphan it.
+                                if phase == SplitPhase::Attempted {
+                                    wrote.set(true);
+                                    match self.clear_own_copy(creds, &target_url, change) {
+                                        Ok(true) => {
+                                            if let Some(rev) = release(store, revision)? {
+                                                revision = rev;
+                                            }
+                                        }
+                                        Ok(false) => {}
+                                        Err(err) => return settle_failure(err, revision),
+                                    }
+                                }
+                                return Ok(Outcome::at(
+                                    OutcomeKind::Conflict(pending::UNDO_CLASH.into()),
+                                    revision,
+                                ));
+                            }
                             if let Some(changes) = move_changes
                                 && fresh_event
                                     .try_apply(&crate::ical::Edit::Update(changes.clone()))
@@ -1051,6 +1108,7 @@ impl Sync {
                                     revision,
                                 ));
                             }
+                            replaced = Some(Patch::between(&was, &fresh_event));
                             fresh_event.to_bytes()
                         }
                         Err(_) => {
@@ -1066,7 +1124,9 @@ impl Sync {
                         }
                     }
                 }
-                Ok(None) => match &row {
+                // An Undo's source was on the server, so somebody deleted the
+                // Event: it is not brought back from what tca remembers.
+                Ok(None) => match row.as_ref().filter(|_| back.is_none()) {
                     Some(row) => row.raw.clone(),
                     None => {
                         // No cached preview and no live source. A
@@ -1110,6 +1170,19 @@ impl Sync {
                     None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
                 }
             }
+            // What the Move changes along the way, for an Undo of it.
+            let moved = |raw: &[u8]| {
+                replaced.as_ref().map(|patch: &Patch| Replaced::Moved {
+                    patch: parse_fresh(raw)
+                        .map_or_else(|_| patch.clone(), |landed| patch.landed_as(&landed)),
+                    after: String::from_utf8_lossy(raw).into_owned(),
+                })
+            };
+            if let Some(moved) = moved(&put_raw)
+                && !lock(store).note_replaced(change.id, revision, &moved)?
+            {
+                return Ok(Outcome::at(OutcomeKind::Discarded, revision));
+            }
             let confirmed_etag = copied_etag.clone().or_else(|| base_etag.clone());
             wrote.set(true);
             match self.create_resource(creds, &target_url, &put_raw) {
@@ -1144,6 +1217,14 @@ impl Sync {
                         // on the destination while the Move was pending.
                         verified,
                     )?;
+                    let landed = if verified.is_some() {
+                        &stored.raw
+                    } else {
+                        &put_raw
+                    };
+                    if let Some(moved) = moved(landed) {
+                        lock(store).note_landed(change.id, revision, &moved)?;
+                    }
                     match persist(store, revision, SplitPhase::Confirmed, &confirmed_etag)? {
                         Some(rev) => revision = rev,
                         None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
@@ -1172,6 +1253,9 @@ impl Sync {
                                 // queued on the destination.
                                 None,
                             )?;
+                            if let Some(moved) = moved(&stored.raw) {
+                                lock(store).note_landed(change.id, revision, &moved)?;
+                            }
                             match persist(store, revision, SplitPhase::Confirmed, &confirmed_etag)?
                             {
                                 Some(rev) => revision = rev,

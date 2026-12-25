@@ -89,6 +89,14 @@ pub enum UndoOutcome {
     Done {
         action: UndoAction,
     },
+    /// Only some of its parts were turned. Those `kept` were refused for
+    /// good; those `waiting` can be tried again.
+    Partly {
+        action: UndoAction,
+        turned: u32,
+        kept: u32,
+        waiting: u32,
+    },
     /// Dropped: the next Undo reaches the action before it.
     Refused {
         action: UndoAction,
@@ -101,6 +109,44 @@ pub enum UndoOutcome {
     },
     /// The action asked for is no longer the newest; nothing was done.
     Stale,
+}
+
+/// How turning an action's parts went, for either domain to add up.
+#[derive(Debug, Default)]
+pub struct Tally {
+    pub turned: usize,
+    /// Why the parts refused for good were.
+    pub refusals: Vec<Refusal>,
+    /// The parts to try again.
+    pub waiting: usize,
+    /// Why the first of those waits.
+    pub obstacle: Option<Obstacle>,
+}
+
+impl Tally {
+    pub fn outcome(self, action: UndoAction) -> UndoOutcome {
+        let count = |some: usize| u32::try_from(some).unwrap_or(u32::MAX);
+        match (self.turned, self.refusals.first(), self.obstacle) {
+            (0, None, Some(obstacle)) => UndoOutcome::Failed { action, obstacle },
+            // One reason for all of them; several are counted.
+            (0, Some(reason), None)
+                if self.waiting == 0 && self.refusals.iter().all(|other| other == reason) =>
+            {
+                UndoOutcome::Refused {
+                    action,
+                    reason: *reason,
+                }
+            }
+            (_, None, None) if self.waiting == 0 => UndoOutcome::Done { action },
+            // A refused part leaves the action, so it is told now or never.
+            _ => UndoOutcome::Partly {
+                action,
+                turned: count(self.turned),
+                kept: count(self.refusals.len()),
+                waiting: count(self.waiting),
+            },
+        }
+    }
 }
 
 /// Which way an action is turned: taken back, or applied again.
@@ -288,6 +334,29 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_does_not_hide_the_parts_an_error_left_waiting() {
+        let tally = Tally {
+            refusals: vec![Refusal::Changed],
+            waiting: 2,
+            ..Tally::default()
+        };
+        let action = recorded(1).state().undo.unwrap();
+        let outcome = tally.outcome(action);
+        assert!(
+            matches!(
+                outcome,
+                UndoOutcome::Partly {
+                    turned: 0,
+                    kept: 1,
+                    waiting: 2,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
     fn it_keeps_the_latest_fifty_actions() {
         let mut history = recorded(52);
         let mut titles = Vec::new();
@@ -337,5 +406,38 @@ mod tests {
         assert!(history.state().redo.is_some());
         import(&mut history);
         assert_eq!(history.state().redo, None);
+    }
+
+    /// One reason says it for all; several would be told as the first.
+    #[test]
+    fn parts_refused_for_different_reasons_are_counted() {
+        let refused = |refusals: &[Refusal]| {
+            let tally = Tally {
+                refusals: refusals.to_vec(),
+                ..Tally::default()
+            };
+            tally.outcome(UndoAction {
+                id: 1,
+                kind: ActionKind::Import,
+                title: String::new(),
+                reversible: true,
+            })
+        };
+        assert!(matches!(
+            refused(&[Refusal::Gone, Refusal::Gone]),
+            UndoOutcome::Refused {
+                reason: Refusal::Gone,
+                ..
+            }
+        ));
+        assert!(matches!(
+            refused(&[Refusal::Gone, Refusal::Changed]),
+            UndoOutcome::Partly {
+                turned: 0,
+                kept: 2,
+                waiting: 0,
+                ..
+            }
+        ));
     }
 }

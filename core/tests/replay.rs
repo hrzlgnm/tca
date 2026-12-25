@@ -1254,6 +1254,7 @@ fn set_move_phase(
         base_etag: base_etag.map(str::to_owned),
         await_create: false,
         changes: None,
+        back: None,
     };
     assert!(
         lock(store)
@@ -5044,6 +5045,7 @@ fn a_move_recreates_a_destination_removed_before_its_delete_retry() {
         base_etag: source_etag,
         await_create: false,
         changes: None,
+        back: None,
     };
     assert!(
         lock(&store)
@@ -5180,6 +5182,7 @@ fn a_move_recreates_a_destination_whose_cached_row_was_purged() {
         base_etag: source_etag,
         await_create: false,
         changes: None,
+        back: None,
     };
     assert!(
         lock(&store)
@@ -5246,6 +5249,7 @@ fn a_move_attempted_retry_recreates_a_destination_removed_with_a_stale_cached_ro
         base_etag: source_etag,
         await_create: false,
         changes: None,
+        back: None,
     };
     assert!(
         lock(&store)
@@ -5299,6 +5303,7 @@ fn a_move_with_a_missing_destination_releases_its_claim_when_a_date_edit_no_long
         base_etag: None,
         await_create: false,
         changes: Some(changes),
+        back: None,
     };
     assert!(
         lock(&store)
@@ -5354,6 +5359,7 @@ fn a_move_with_a_landed_destination_keeps_its_claim_when_a_date_edit_no_longer_a
         base_etag: None,
         await_create: false,
         changes: Some(changes),
+        back: None,
     };
     assert!(
         lock(&store)
@@ -5406,6 +5412,7 @@ fn a_move_whose_recreate_landed_but_source_vanished_completes_not_releases() {
         base_etag: None,
         await_create: false,
         changes: None,
+        back: None,
     };
     assert!(
         lock(&store)

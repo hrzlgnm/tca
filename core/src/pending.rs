@@ -12,7 +12,7 @@ use std::fmt;
 
 use crate::{
     ical::{EventResource, ParseError, Patch, SplitError},
-    intent::Intent,
+    intent::{Back, Intent},
     logging::Sanitized,
     logging::{Category, Field, Level, Operation, Record},
     store::{CalendarId, ChangeId, ChangeState, PendingChange, Store, StoreError, Target},
@@ -732,6 +732,30 @@ pub fn queue_move(
     pre_raw: &[u8],
     changes: Option<crate::ical::Changes>,
 ) -> Result<ChangeId, PendingError> {
+    queue_move_guarded(
+        store,
+        target,
+        target_calendar,
+        target_href,
+        raw,
+        pre_raw,
+        changes,
+        None,
+    )
+}
+
+/// [`queue_move`], or with `back` the Undo of one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn queue_move_guarded(
+    store: &mut Store,
+    target: &Target,
+    target_calendar: crate::store::CalendarId,
+    target_href: &str,
+    raw: &[u8],
+    pre_raw: &[u8],
+    changes: Option<crate::ical::Changes>,
+    back: Option<Back>,
+) -> Result<ChangeId, PendingError> {
     let uid = EventResource::parse(raw)?.uid().to_owned();
     let row = store
         .server_copy(target.calendar, &target.href)?
@@ -772,6 +796,7 @@ pub fn queue_move(
         base_etag,
         await_create,
         changes,
+        back,
     };
     let (kind, payload) = intent.to_stored();
     let result = store

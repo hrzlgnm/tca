@@ -352,16 +352,8 @@ pub struct PendingChange {
 impl PendingChange {
     /// Whether this came after `earlier`, on an Event `earlier` changed.
     pub(crate) fn builds_on(&self, earlier: &Self) -> bool {
-        let named = |change: &Self| {
-            let tail = Intent::split_tail_href(&change.kind, &change.intent).map(str::to_owned);
-            [Some(change.target.href.clone()), tail]
-        };
         self.id > earlier.id
-            && self.target.calendar == earlier.target.calendar
-            && named(self)
-                .iter()
-                .flatten()
-                .any(|href| named(earlier).iter().flatten().any(|other| other == href))
+            && affected_rows(self).any(|row| affected_rows(earlier).any(|other| other == row))
     }
 
     /// Whether a write of this change was ever sent, or may have been.
@@ -2708,7 +2700,7 @@ impl Store {
         source_raw: &[u8],
     ) -> Result<ChangeId, StoreError> {
         let uid = EventResource::parse(raw)?.uid().to_owned();
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         if let Some((delete_rows, creates)) = cancel {
             apply_cancellation_tx(&tx, target.calendar, delete_rows, creates, None)?;
         }
@@ -3558,6 +3550,21 @@ impl Store {
             params![change.0, i64::from(revision)],
         )?;
         Ok(())
+    }
+
+    /// [`Store::note_replaced`] once the Event stands on the server, while
+    /// the rest of the change is still to do.
+    pub fn note_landed(
+        &self,
+        change: ChangeId,
+        revision: u32,
+        replaced: &Replaced,
+    ) -> Result<bool, StoreError> {
+        let noted = self.note_replaced(change, revision, replaced)?;
+        if noted {
+            crate::undo::correct(&mut self.history.borrow_mut(), change, None, Some(replaced));
+        }
+        Ok(noted)
     }
 
     /// Names the earlier change this one takes back, if that still waits.
@@ -4602,6 +4609,26 @@ fn correct_reversal_tx(
     };
     let intent = Intent::from_stored(&kind, &serde_json::from_str(&intent)?);
     match (intent, replaced) {
+        // The Event that goes back is composed already, at its destination.
+        (
+            Some(
+                ref intent @ Intent::Move {
+                    calendar_id,
+                    ref href,
+                    ..
+                },
+            ),
+            Replaced::Moved { patch, after },
+        ) => {
+            if let Some(raw) = crate::undo::taken_back(patch, after) {
+                tx.execute(
+                    "UPDATE resources SET raw = ?3, version = version + 1, span_known = 0
+                      WHERE calendar_id = ?1 AND href = ?2 AND origin = 'local'",
+                    params![calendar_id, href, raw.as_bytes()],
+                )?;
+            }
+            correct_intent_tx(tx, seq, intent.clone(), replaced)?;
+        }
         // The restored Event is the row itself.
         (Some(Intent::Create { .. }), Replaced::Event(raw)) => {
             tx.execute(
@@ -4610,17 +4637,25 @@ fn correct_reversal_tx(
                 params![calendar, href, raw.as_bytes()],
             )?;
         }
-        (Some(intent), replaced) => {
-            if let Some(corrected) = crate::undo::corrected(intent, replaced) {
-                tx.execute(
-                    "UPDATE pending_changes SET intent = ?2 WHERE seq = ?1",
-                    params![seq, corrected.to_stored().1.to_string()],
-                )?;
-            }
-        }
+        (Some(intent), replaced) => correct_intent_tx(tx, seq, intent, replaced)?,
         (None, _) => {}
     }
     Ok(reversal)
+}
+
+fn correct_intent_tx(
+    tx: &Connection,
+    seq: i64,
+    intent: Intent,
+    replaced: &Replaced,
+) -> Result<(), StoreError> {
+    if let Some(corrected) = crate::undo::corrected(intent, replaced) {
+        tx.execute(
+            "UPDATE pending_changes SET intent = ?2 WHERE seq = ?1",
+            params![seq, corrected.to_stored().1.to_string()],
+        )?;
+    }
+    Ok(())
 }
 
 /// Inserts one Pending change row inside the caller's transaction.

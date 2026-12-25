@@ -112,6 +112,7 @@ pub fn apply(
         imported: Vec::new(),
         skipped: import.skipped.into_iter().map(skipped_view).collect(),
     };
+    let mut events = Vec::new();
     let mut remaining = import.events.into_iter();
     while let Some(event) = remaining.next() {
         let uid = event.uid().to_owned();
@@ -121,8 +122,9 @@ pub fn apply(
                 return Ok(None);
             }
             let href = free_href_in(store, calendar.id, &fresh_name())?;
-            pending::queue_create(store, calendar.id, &href, &event.to_bytes())
+            let change = pending::queue_create(store, calendar.id, &href, &event.to_bytes())
                 .map_err(pending_error)?;
+            events.push((event, change));
             Ok(Some(href))
         })();
         match queued {
@@ -149,7 +151,7 @@ pub fn apply(
             }
         }
     }
-    crate::undo::imported(store, &report.imported);
+    crate::undo::imported(store, calendar.id, events);
     Ok(report)
 }
 
