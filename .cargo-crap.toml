@@ -1,3 +1,6 @@
+# Copyright 2026 hrzlgnm
+# SPDX-License-Identifier: MIT
+
 # Functions the CRAP gate in CI skips. The gate fails a pull request that
 # touches any function above the threshold, however small the change, and most
 # of these can't pass until they are split. Take a function off the list once
