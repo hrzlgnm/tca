@@ -92,7 +92,8 @@ pub fn import_known_words(contents: String, key: String) -> Result<Vec<String>, 
 
 #[cfg(test)]
 mod tests {
-    use super::SpellConfig;
+    use super::{SpellConfig, import_known_words};
+    use tca_core::api::ErrorKind;
 
     fn parts(endpoint: Option<&str>, model: Option<&str>) -> SpellConfig {
         SpellConfig::from_parts(endpoint.map(str::to_owned), model.map(str::to_owned))
@@ -111,5 +112,34 @@ mod tests {
         assert!(!parts(Some("  "), Some("m")).enabled());
         assert!(!parts(Some("http://127.0.0.1:8080"), Some(" \t")).enabled());
         assert!(parts(Some(" http://127.0.0.1:8080 "), Some(" m ")).enabled());
+    }
+
+    #[test]
+    fn a_refused_import_says_what_is_wrong_with_the_file_or_the_key() {
+        let refused = |contents: &str, key: &str| {
+            let err = import_known_words(contents.into(), key.into()).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::Validation);
+            err.message
+        };
+        assert_eq!(
+            refused("words = []", "words..mine"),
+            "The key path is empty or has an empty segment."
+        );
+        assert_eq!(
+            refused("words = [", "words"),
+            "The file is not valid HOCON."
+        );
+        assert_eq!(
+            refused("include \"other.conf\"\nwords = []", "words"),
+            "Includes are not followed: import a file without include directives."
+        );
+        assert_eq!(refused("words = []", "names"), "No value at that key.");
+        assert_eq!(refused("words = 1", "words"), "That key is not a list.");
+        assert_eq!(
+            refused(&"#".repeat((1 << 20) + 1), "words"),
+            "The file is too large to import."
+        );
+        let long = format!("words = [{}]", vec!["1"; 100_001].join(","));
+        assert_eq!(refused(&long, "words"), "The list is too large to import.");
     }
 }

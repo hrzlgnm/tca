@@ -52,6 +52,14 @@ fn previewed() -> String {
     format!("{}/", rig_url())
 }
 
+fn form_without_email() -> SetupForm {
+    SetupForm {
+        address: "http://127.0.0.1:9/".into(),
+        username: "tca".into(),
+        advanced_url: None,
+    }
+}
+
 fn new_store() -> (tempfile::TempDir, Mutex<Store>) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("tca.db")).unwrap();
@@ -140,11 +148,7 @@ fn the_typed_email_address_names_the_account() {
 fn without_an_email_address_nothing_is_added_before_the_server_is_contacted() {
     let (setup, _dir, store) = setup();
     // Discovery would fail for this address; the missing email is found first.
-    let no_email = SetupForm {
-        address: "http://127.0.0.1:9/".into(),
-        username: "tca".into(),
-        advanced_url: None,
-    };
+    let no_email = form_without_email();
     assert!(matches!(
         setup.preview(&no_email),
         Err(SetupError::NoEmailAddress)
@@ -412,4 +416,38 @@ fn a_keyring_failure_on_add_saves_nothing() {
         Err(SetupError::NoKeyring)
     ));
     assert!(listed(&setup, &store).is_empty());
+}
+
+/// The setup form shows the refusal as it is worded here.
+#[test]
+fn a_refused_setup_tells_the_user_what_to_change() {
+    let (setup, _dir, store) = setup();
+    let refused = |form: &SetupForm, url: &str| {
+        setup
+            .add(&store, form, url, "tca")
+            .map(|_| ())
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        refused(&form_without_email(), &previewed()),
+        "no email address given: enter one as the address or user name, so \
+         Invitations can be matched to the Account"
+    );
+    assert_eq!(
+        refused(&email_form(), "http://dav.example.org/"),
+        "http://dav.example.org/ uses plain http; only https is allowed, except to this computer"
+    );
+    let (no_calendars, _server) = serve(NO_CALENDARS);
+    assert_eq!(
+        refused(&email_form(), &no_calendars),
+        format!("{no_calendars} has no calendars for events")
+    );
+    setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap();
+    assert_eq!(
+        refused(&email_form(), &previewed()),
+        "this login on this server is already added"
+    );
 }

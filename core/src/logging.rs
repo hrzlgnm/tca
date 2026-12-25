@@ -906,6 +906,28 @@ mod tests {
         assert_eq!(records[0].operation_id, id, "same id as the Rust record");
     }
 
+    /// The frontend names kinds as the contract does, the log in its own
+    /// style: a kind it can't place would drop out of a bug report.
+    #[test]
+    fn every_error_kind_the_frontend_reports_reaches_the_log() {
+        for (reported, logged) in [
+            ("validation", "validation"),
+            ("notFound", "not_found"),
+            ("readOnly", "read_only"),
+            ("needsLogin", "needs_login"),
+            ("network", "network"),
+            ("doubleBooking", "double_booking"),
+            ("staleMapping", "stale_mapping"),
+            ("alreadySynced", "already_synced"),
+            ("bookingUncertain", "booking_uncertain"),
+            ("internal", "internal"),
+        ] {
+            let (_, records) =
+                capture(|| forward("error", "frontend", "command", Some(reported), None));
+            assert_eq!(records[0].fields, [Field::Kind(logged)], "{reported}");
+        }
+    }
+
     #[test]
     fn a_failed_update_check_is_told_from_a_failed_command() {
         let (_, records) = capture(|| forward("warn", "frontend", "update", None, None));
