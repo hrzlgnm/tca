@@ -104,11 +104,11 @@ jobs:
     permissions:
       contents: read
       checks: write # Needed for the JUnit report's check run
-    # Reused from mdns-browser: Ubuntu 26.04 with libwebkit2gtk-4.1-dev and
+    # Shared Tauri builder image (from hrzlgnm/actions): Ubuntu 26.04 with libwebkit2gtk-4.1-dev and
     # librsvg2-dev preinstalled, so no slow apt-get step here. Digest pinned;
     # renovate bumps it. The Radicale rig below runs natively (no Docker in-container).
     container:
-      image: ghcr.io/hrzlgnm/mdns-browser-ubuntu-builder:v1@sha256:c184d053389d96bbbea835fd15c9071d4e63b4e787408734512f17baadf091a0
+      image: ghcr.io/hrzlgnm/tauri-builder-ubuntu:v1@sha256:cf3cc40a910e44ac0eb6217098a972525fb8b5b197992d19ae2f857d1d8e3af0
     env:
       TCA_TEST_RADICALE_URL: http://127.0.0.1:5232
       # sccache caches per-crate compiler output in the GitHub Actions cache; it can't cache
@@ -212,7 +212,7 @@ jobs:
       contents: read
       id-token: write # Needed for tokenless Codecov upload via GitHub OIDC
     container:
-      image: ghcr.io/hrzlgnm/mdns-browser-ubuntu-builder:v1@sha256:c184d053389d96bbbea835fd15c9071d4e63b4e787408734512f17baadf091a0
+      image: ghcr.io/hrzlgnm/tauri-builder-ubuntu:v1@sha256:cf3cc40a910e44ac0eb6217098a972525fb8b5b197992d19ae2f857d1d8e3af0
     env:
       TCA_TEST_RADICALE_URL: http://127.0.0.1:5232
       CARGO_INCREMENTAL: "0"
