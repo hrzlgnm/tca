@@ -263,6 +263,8 @@ fn turn_parts(
         let (mut turned, mut left) = (Vec::new(), Vec::new());
         let mut refusals = Vec::new();
         let (mut obstacle, mut error) = (None, None);
+        // Why what covers the other entries is not there.
+        let mut uncovered = None;
         for mut part in parts {
             // One that could not be asked, or is not known to have landed:
             // the rest waits with it.
@@ -271,15 +273,19 @@ fn turn_parts(
                 continue;
             }
             // Covered entries go only once what covers them is there.
-            if let (Direction::Redo, None, Some(reason)) =
-                (direction, &part.before, refusals.first().copied())
-            {
+            let covered = direction == Direction::Redo && part.before.is_none();
+            if let (true, Some(reason)) = (covered, uncovered) {
                 refusals.push(reason);
                 continue;
             }
             match reverse(tracker, store, &mut part, zone, &connection) {
                 Ok(back) => turned.push(back),
-                Err(Stop::Refused(reason)) => refusals.push(reason),
+                Err(Stop::Refused(reason)) => {
+                    if !covered {
+                        uncovered = Some(reason);
+                    }
+                    refusals.push(reason);
+                }
                 Err(Stop::Failed(why)) => {
                     obstacle = Some(why);
                     left.push(part);

@@ -2007,6 +2007,7 @@ impl TimeTracker {
                         && made.text.as_deref() == entry.text
                         && made.customer_id == Some(entry.customers_id)
                         && made.project_id == entry.projects_id
+                        && made.subproject_id == entry.subprojects_id
                         && made.service_id == Some(entry.services_id)
                 })
                 .map(|made| Created {

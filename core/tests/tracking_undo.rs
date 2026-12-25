@@ -521,20 +521,22 @@ fn a_booking_clockodo_lists_late_is_not_made_twice() {
 }
 
 #[test]
-fn an_entry_like_it_on_another_service_is_not_taken_for_the_lost_booking() {
-    let world = world();
-    let booked = world.book("Standup", "08:00", "08:15", vec![]);
-    let mut theirs = lock(&world.clockodo).entries[&900].clone();
-    world.delete(booked.entry.id);
-    world.lose(1, Fault::Vanishes, false);
-    world.failed(Direction::Undo);
-    let mut clockodo = lock(&world.clockodo);
-    theirs["id"] = 990.into();
-    theirs["services_id"] = 6.into();
-    clockodo.entries.insert(990, theirs);
-    drop(clockodo);
-    world.undo();
-    assert_eq!(lock(&world.clockodo).entries.len(), 2);
+fn an_entry_like_it_on_other_work_is_not_taken_for_the_lost_booking() {
+    for (field, other) in [("services_id", 6), ("subprojects_id", 7)] {
+        let world = world();
+        let booked = world.book("Standup", "08:00", "08:15", vec![]);
+        let mut theirs = lock(&world.clockodo).entries[&900].clone();
+        world.delete(booked.entry.id);
+        world.lose(1, Fault::Vanishes, false);
+        world.failed(Direction::Undo);
+        let mut clockodo = lock(&world.clockodo);
+        theirs["id"] = 990.into();
+        theirs[field] = other.into();
+        clockodo.entries.insert(990, theirs);
+        drop(clockodo);
+        world.undo();
+        assert_eq!(lock(&world.clockodo).entries.len(), 2, "{field}");
+    }
 }
 
 /// Booked again it would be billed twice. What was deleted along with it
@@ -730,6 +732,37 @@ fn a_changed_booking_stays_and_the_covered_entries_come_back() {
         "{outcome:?}"
     );
     assert_eq!(world.there().len(), 3);
+}
+
+/// The booking is there again, so whatever else it covers has to go.
+#[test]
+fn redo_keeps_only_the_covered_entry_that_changed() {
+    let world = world();
+    covering(&world);
+    world.undo();
+    let mut clockodo = lock(&world.clockodo);
+    let one = clockodo
+        .entries
+        .values_mut()
+        .find(|entry| entry["text"] == "One")
+        .unwrap();
+    one["billable"] = 0.into();
+    drop(clockodo);
+    let outcome = world.turn(Direction::Redo);
+    assert!(
+        matches!(
+            outcome,
+            UndoOutcome::Partly {
+                turned: 2,
+                kept: 1,
+                reason: Some(Refusal::Changed),
+                waiting: 0,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(world.there(), ["One 08:15", "Workshop 08:00"]);
 }
 
 #[test]
