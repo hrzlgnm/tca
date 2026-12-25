@@ -5012,42 +5012,39 @@ fn a_delete_queued_on_a_moves_destination_settles_after_the_move_creates_it() {
     assert!(lock(&store).pending_changes().unwrap().is_empty());
 }
 
+/// Until the Move lands, the server has nothing at the new place: asking for
+/// it would read as the Event being gone.
 #[test]
-fn an_edit_of_a_moved_event_waits_until_the_move_has_created_it() {
-    let (_dir, store) = rig();
-    let id = account(&store);
-    // The destination syncs first, before the Move out of the source.
-    let destination = scratch(&store, id, "replay", "a-edit-behind-move");
-    let source = scratch(&store, id, "replay", "b-edit-behind-move");
-    let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
-    let moved_href = format!("{}a.ics", destination.href);
-    pending::queue_move(
-        &mut lock(&store),
-        &target(source.cal, &href),
-        destination.cal,
-        &moved_href,
-        &event("a@tca"),
-        &event("a@tca"),
-        None,
-    )
-    .unwrap();
-    pending::queue_retitle(
-        &lock(&store),
-        &target(destination.cal, &moved_href),
-        "Daily",
-    )
-    .unwrap();
+fn an_edit_of_a_moved_event_asks_the_server_nothing_until_the_move_landed() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let server = Http::serve_with({
+        let requests = Arc::clone(&requests);
+        move |exchange| {
+            requests
+                .lock()
+                .unwrap()
+                .push(exchange.request().line().to_owned());
+            Some(Reply::new(503, ""))
+        }
+    });
+    let (_dir, store, creds, _source, destination, _change) = move_store(&server.url());
+    let push = || {
+        let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+        assert_eq!((report.pushed, report.conflicts), (0, 0), "{report:?}");
+        std::mem::take(&mut *requests.lock().unwrap())
+    };
+    assert!(!push().is_empty(), "the Move was tried");
 
-    let on_server = || rig_get(&format!("{}{moved_href}", rig_url())).unwrap();
-    let first = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
-    assert_eq!((first.pushed, first.conflicts), (1, 0), "{first:?}");
-    assert!(on_server().contains("SUMMARY:Synced"));
-
-    let later = now() + jiff::SignedDuration::from_hours(1);
-    let second = Sync::new().push_pending(&store, &creds(id), later).unwrap();
-    assert_eq!((second.pushed, second.conflicts), (1, 0), "{second:?}");
-    assert!(on_server().contains("SUMMARY:Daily"));
-    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    // The Move is backing off when the user edits the Event at its new place.
+    pending::queue_retitle(&lock(&store), &target(destination, "/cal2/a.ics"), "Daily").unwrap();
+    assert_eq!(push(), Vec::<String>::new());
+    let waiting = lock(&store).pending_changes().unwrap();
+    assert_eq!(waiting.len(), 2);
+    assert!(
+        waiting
+            .iter()
+            .all(|change| change.state == ChangeState::Pending)
+    );
 }
 
 /// A server takes a UID only once per Calendar: an Event put back while its
