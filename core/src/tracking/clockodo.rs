@@ -561,11 +561,15 @@ impl Api {
         match found {
             Some(raw) => {
                 let billed = raw.billable == Some(BILLED);
-                Ok(raw
-                    .time_entry()?
-                    .map_or(Live::Elsewhere { billed, span: None }, |entry| {
-                        Live::There { entry, billed }
-                    }))
+                let since = raw.started();
+                Ok(raw.time_entry()?.map_or(
+                    Live::Elsewhere {
+                        billed,
+                        since,
+                        until: None,
+                    },
+                    |entry| Live::There { entry, billed },
+                ))
             }
             None => self.elsewhere(login, before.id),
         }
@@ -582,12 +586,14 @@ impl Api {
         match self.send::<serde_json::Value>(self.client.get(self.url(&path)?), &path, login) {
             Ok(mut reply) => {
                 let found = reply["entry"].take();
+                let billed = found["billable"] == BILLED;
+                let raw = serde_json::from_value::<RawEntry>(found).ok();
                 Ok(Live::Elsewhere {
-                    billed: found["billable"] == BILLED,
-                    span: serde_json::from_value::<RawEntry>(found)
-                        .ok()
+                    billed,
+                    since: raw.as_ref().and_then(RawEntry::started),
+                    until: raw
                         .and_then(|raw| raw.time_entry().ok().flatten())
-                        .map(|entry| (entry.since, entry.until)),
+                        .map(|entry| entry.until),
                 })
             }
             Err(TrackerError::NotFound(_)) => Ok(Live::Gone),
@@ -1338,8 +1344,9 @@ pub(crate) enum Live {
     /// It exists, but far from where it was or as something else.
     Elsewhere {
         billed: bool,
-        /// From when to when, unless it is no span of work any more.
-        span: Option<(i64, i64)>,
+        since: Option<i64>,
+        /// `None` if it is no span of work any more.
+        until: Option<i64>,
     },
     Gone,
 }
@@ -1375,6 +1382,12 @@ struct RawEntry {
 }
 
 impl RawEntry {
+    /// When it starts, whatever its type.
+    fn started(&self) -> Option<i64> {
+        let since = self.time_since.parse::<Timestamp>().ok()?;
+        Some(since.as_second())
+    }
+
     /// The span of work, or `None` for a lump sum (an amount, with no
     /// duration) or a running clock (no end yet).
     fn time_entry(self) -> Result<Option<StoredTimeEntry>, TrackerError> {

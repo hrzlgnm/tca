@@ -636,7 +636,7 @@ fn an_entry_moved_before_the_edit_lock_or_over_midnight_is_not_deleted() {
 }
 
 /// One moved far away comes back where it was in Clockodo, not where the lane
-/// had it. A lump sum without an end can still be deleted.
+/// had it.
 #[test]
 fn a_deleted_entry_that_had_moved_far_comes_back_where_it_was() {
     let world = world();
@@ -651,17 +651,40 @@ fn a_deleted_entry_that_had_moved_far_comes_back_where_it_was() {
     world.undo();
     let since = lock(&world.clockodo).entries[&901]["time_since"].clone();
     assert_eq!(since, "2026-11-02T10:00:00Z");
+}
 
-    let world = self::world();
-    let booked = world.book("Standup", "08:00", "08:15", vec![]);
-    let mut clockodo = lock(&world.clockodo);
-    clockodo.moved = Some(900);
-    let entry = clockodo.entries.get_mut(&900).unwrap();
-    entry["duration"] = Value::Null;
-    entry["time_until"] = Value::Null;
-    drop(clockodo);
-    world.delete(booked.entry.id);
-    assert!(lock(&world.clockodo).entries.is_empty());
+/// What became a lump sum, or a clock that runs, has no end: it goes unless
+/// the edit lock holds it, and is never booked again as a span of work.
+#[test]
+fn a_lump_sum_is_deleted_for_good_but_not_before_the_edit_lock() {
+    for (far, since, locked) in [
+        (false, "2026-12-13T20:00:00Z", true),
+        (true, "2026-11-02T08:00:00Z", true),
+        (false, "2026-12-14T00:00:00Z", false),
+        (true, "2026-12-28T00:00:00Z", false),
+    ] {
+        let world = world();
+        let booked = world.book("Standup", "08:00", "08:15", vec![]);
+        let mut clockodo = lock(&world.clockodo);
+        clockodo.edit_lock = Some("2026-12-14");
+        clockodo.moved = far.then_some(900);
+        let entry = clockodo.entries.get_mut(&900).unwrap();
+        entry["time_since"] = since.into();
+        entry["time_until"] = Value::Null;
+        entry["duration"] = Value::Null;
+        drop(clockodo);
+        world.tracker.refresh_edit_lock(&world.store).unwrap();
+        let deleted =
+            tracking::delete_time_entry(&world.tracker, &world.store, booked.entry.id, "UTC");
+        if locked {
+            deleted.unwrap_err();
+            assert_eq!(lock(&world.clockodo).entries.len(), 1, "{since}");
+        } else {
+            assert_eq!(deleted.unwrap(), None, "{since}");
+            assert_eq!(world.refused(), Refusal::Unsupported);
+            assert!(lock(&world.clockodo).entries.is_empty());
+        }
+    }
 }
 
 #[test]

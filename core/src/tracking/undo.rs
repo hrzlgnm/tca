@@ -31,9 +31,9 @@ struct Part {
     /// The entry before the action and after it; `None` where there is none.
     before: Option<StoredTimeEntry>,
     after: Option<StoredTimeEntry>,
-    /// The entry it deleted was on a bill: booked again, it would be billed
-    /// a second time.
-    billed: bool,
+    /// Why the entry it deleted can't be booked again: one on a bill would be
+    /// billed a second time.
+    refuses: Option<Refusal>,
     /// Reversing it was tried and not answered. For an entry to book again,
     /// the ids Clockodo listed before that.
     tried: Option<Vec<i64>>,
@@ -44,8 +44,8 @@ struct Part {
 pub(super) struct Change {
     pub before: Option<StoredTimeEntry>,
     pub after: Option<StoredTimeEntry>,
-    /// The entry it deleted was on a bill.
-    pub billed: bool,
+    /// Why the entry it deleted can't be booked again.
+    pub refuses: Option<Refusal>,
 }
 
 /// Why a part was not reversed.
@@ -132,6 +132,10 @@ pub(super) fn deleted(
     connection: &Connection<'_>,
 ) -> Result<Option<u32>, ApiError> {
     let title = gone.before.as_ref().map_or_else(String::new, title);
+    if gone.refuses == Some(Refusal::Unsupported) {
+        irreversible(store, ActionKind::DeleteEntry, title, connection);
+        return Ok(None);
+    }
     record(
         store,
         ActionKind::DeleteEntry,
@@ -166,7 +170,7 @@ fn record(
             user,
             before: change.before,
             after: change.after,
-            billed: change.billed,
+            refuses: change.refuses,
             tried: None,
         })
         .collect();
@@ -341,8 +345,8 @@ fn reverse(
         Ok(())
     };
     ours()?;
-    if part.billed {
-        return Err(Stop::Refused(Refusal::Billed));
+    if let Some(reason) = part.refuses {
+        return Err(Stop::Refused(reason));
     }
     let edit_lock = lock(store).edit_lock().map_err(ApiError::from)?;
     for entry in [&part.before, &part.after].into_iter().flatten() {
@@ -482,7 +486,7 @@ impl Part {
             user: self.user,
             before: self.after.clone(),
             after: restored,
-            billed: false,
+            refuses: None,
             tried: None,
         })
     }

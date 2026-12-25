@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     api::{ApiError, ErrorKind},
-    history::ActionKind,
+    history::{ActionKind, Refusal},
     logging::{self, Category, Field, Level, Operation},
     mutex::lock,
     store::Store,
@@ -542,7 +542,7 @@ fn saved(
     let mut changes = vec![undo::Change {
         before,
         after: Some(after.clone()),
-        billed: false,
+        refuses: None,
     }];
     let mut outcome = Covered::default();
     let mut unknown = None;
@@ -908,15 +908,20 @@ fn locked_out(store: &Mutex<Store>, at: Timestamp, zone: &str) -> Result<(), Api
 /// the popover.
 fn editable(entry: &StoredTimeEntry, edit_lock: Option<&str>, zone: &str) -> Result<(), ApiError> {
     ensure_single_day(entry.since, entry.until, zone)?;
-    if before_lock(&day_in(entry.since, zone), edit_lock) {
+    // No id check: an entry cached before its ids were stored carries
+    // none, but an edit supplies a fresh choice and a delete needs
+    // only the id — refusing either would strand such rows forever.
+    unlocked(entry.since, edit_lock, zone)
+}
+
+/// Refuses an entry that starts before the edit lock.
+fn unlocked(since: i64, edit_lock: Option<&str>, zone: &str) -> Result<(), ApiError> {
+    if before_lock(&day_in(since, zone), edit_lock) {
         return Err(ApiError::validation(format!(
             "this entry is before the edit lock ({})",
             edit_lock.unwrap_or_default()
         )));
     }
-    // No id check: an entry cached before its ids were stored carries
-    // none, but an edit supplies a fresh choice and a delete needs
-    // only the id — refusing either would strand such rows forever.
     Ok(())
 }
 
@@ -1158,20 +1163,33 @@ fn delete_time_entry_locked(
     editable(&current, edit_lock.as_deref(), zone)?;
     // Undo books it again with what Clockodo has, not with what the lane
     // showed. One that moved away is deleted all the same.
-    let (gone, billed) = match tracker.live(store, &current)? {
-        Live::There { entry, billed } => (entry, billed),
-        Live::Elsewhere { billed, span } => {
-            let (since, until) = span.unwrap_or((current.since, current.until));
-            let moved = StoredTimeEntry {
-                since,
-                until,
-                ..current
-            };
-            (moved, billed)
+    // It may have changed in Clockodo since the lane showed it: the edit
+    // lock and the single day go by what it is now.
+    let on_bill = |billed: bool| billed.then_some(Refusal::Billed);
+    let (gone, refuses) = match tracker.live(store, &current)? {
+        Live::There { entry, billed } => (entry, on_bill(billed)),
+        Live::Elsewhere {
+            billed,
+            since,
+            until,
+        } => {
+            let since = since.unwrap_or(current.since);
+            unlocked(since, edit_lock.as_deref(), zone)?;
+            match until {
+                Some(until) => (
+                    StoredTimeEntry {
+                        since,
+                        until,
+                        ..current
+                    },
+                    on_bill(billed),
+                ),
+                // A lump sum or a running clock: nothing tca can book.
+                None => (current, on_bill(billed).or(Some(Refusal::Unsupported))),
+            }
         }
-        Live::Gone => (current, false),
+        Live::Gone => (current, None),
     };
-    // It may have changed in Clockodo since the lane showed it.
     editable(&gone, edit_lock.as_deref(), zone)?;
     connection.ensure_same_tracker(&lock(store))?;
     // The DELETE reconciles its own lost answer under its login.
@@ -1189,7 +1207,7 @@ fn delete_time_entry_locked(
     Ok(undo::Change {
         before: Some(gone),
         after: None,
-        billed,
+        refuses,
     })
 }
 
