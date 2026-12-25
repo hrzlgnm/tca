@@ -9234,13 +9234,197 @@ fn inviting_an_edited_contact_of_a_planned_event_suggests_it_at_once() {
 }
 
 #[test]
-fn a_contact_edited_to_the_users_own_address_is_listed_but_not_suggested() {
+fn a_contact_cannot_be_edited_to_an_address_of_the_users_own() {
+    let f = fixture();
+    set_alias_addresses(&f.store, f.account, &["alias@example.org".into()]).unwrap();
+    let cal = empty_calendar(&f, "people");
+    meet(&f, cal, "ann", ANN);
+    let (listed, offered) = (contacts_of(&f, cal), suggested(&f, cal));
+    for own in ["ME@example.org", " alias@Example.org "] {
+        let err = edit_contact(&f, cal, "ann@example.org", own, Some("Ann")).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation, "{own:?}");
+        assert!(err.message.contains(own.trim()), "{}", err.message);
+        assert_eq!(contacts_of(&f, cal), listed);
+        assert_eq!(suggested(&f, cal), offered);
+    }
+}
+
+/// The addresses of `cal`'s learned contacts, as Settings lists them.
+fn listed(f: &Fixture, cal: CalendarId) -> Vec<String> {
+    let found = contacts_of(f, cal).into_iter();
+    found.map(|contact| contact.email).collect()
+}
+
+#[test]
+fn the_users_own_addresses_are_never_learned() {
+    // Without a server address set the Account's email address is the user's;
+    // with one, only what it lists.
+    for (server, own, others) in [
+        (vec![], vec!["me"], vec!["work", "home"]),
+        (
+            vec!["mailto:Work@Example.org", " MAILTO:home@example.org "],
+            vec!["work", "home"],
+            vec!["me"],
+        ),
+    ] {
+        let f = fixture();
+        let server: Vec<String> = server.into_iter().map(str::to_owned).collect();
+        f.store
+            .set_account_user_addresses(f.account, &server)
+            .unwrap();
+        set_alias_addresses(&f.store, f.account, &["alias@example.org".into()]).unwrap();
+        let cal = empty_calendar(&f, "people");
+        let organizer = format!("ORGANIZER;CN=Myself:MAILTO:{}@Example.ORG", own[0]);
+        let mut lines = vec!["DTSTART:20260601T100000Z".to_owned(), organizer];
+        for who in own.iter().chain(&["alias"]).chain(&others) {
+            lines.push(format!(
+                "ATTENDEE:mailto:{}@example.org",
+                who.to_uppercase()
+            ));
+        }
+        lines.push(ANN.to_owned());
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        store_people(&f, cal, "all", &lines);
+        // Nor does storing it again teach them.
+        store_people(&f, cal, "all", &lines);
+
+        let mut expected: Vec<String> = others
+            .iter()
+            .map(|who| format!("{}@example.org", who.to_uppercase()))
+            .chain(["ann@example.org".to_owned()])
+            .collect();
+        expected.sort_by_key(|address| address.to_lowercase());
+        let mut found = listed(&f, cal);
+        found.sort_by_key(|address| address.to_lowercase());
+        assert_eq!(found, expected);
+        let mut offered = suggested_now(&f, cal);
+        offered.sort_by_key(|address| address.to_lowercase());
+        assert_eq!(offered, expected);
+    }
+}
+
+#[test]
+fn a_new_alias_leaves_the_learned_contacts_of_every_calendar_for_good() {
+    let mut f = fixture();
+    let cal = empty_calendar(&f, "people");
+    let closed = empty_calendar(&f, "closed");
+    for cal in [cal, closed] {
+        meet(&f, cal, "ann", ANN);
+        meet(&f, cal, "bob", BOB);
+    }
+    f.store.set_calendar_read_only(closed, true).unwrap();
+    f.store.set_calendar_hidden(closed, true).unwrap();
+    f.store.set_calendar_disabled(closed, true).unwrap();
+    let other = f
+        .store
+        .add_account(&NewAccount {
+            base_url: "https://dav.example.com/".into(),
+            username: "other".into(),
+            email_address: "other@example.com".into(),
+        })
+        .unwrap();
+    let others = f.store.add_calendar(other, "/other/", "Other").unwrap();
+    let feed = f
+        .store
+        .add_subscription(
+            "https://feeds.example.org/team.ics",
+            tca_core::store::SubscriptionKind::Feed,
+            "Team",
+            None,
+        )
+        .unwrap()
+        .unwrap();
+
+    set_alias_addresses(&f.store, f.account, &["BOB@example.org".into()]).unwrap();
+    // Another Account's address is a person like any other, and a
+    // Subscription has no user.
+    let me = "ATTENDEE:mailto:me@example.org";
+    for cal in [others, feed] {
+        store_people(&f, cal, "all", &["DTSTART:20260601T100000Z", BOB, me]);
+        assert_eq!(listed(&f, cal), ["bob@example.org", "me@example.org"]);
+        assert_eq!(suggested_now(&f, cal).len(), 2);
+    }
+    // Taking the alias away teaches nothing from the Events stored.
+    for aliases in [vec!["BOB@example.org".to_owned()], vec![]] {
+        set_alias_addresses(&f.store, f.account, &aliases).unwrap();
+        for cal in [cal, closed] {
+            assert_eq!(listed(&f, cal), ["ann@example.org"]);
+            assert_eq!(suggested_now(&f, cal), ["ann@example.org"]);
+        }
+    }
+}
+
+#[test]
+fn an_edit_to_what_became_the_users_own_address_is_dropped() {
     let f = fixture();
     let cal = empty_calendar(&f, "people");
     meet(&f, cal, "ann", ANN);
-    edit_contact(&f, cal, "ann@example.org", "ME@example.org", None).unwrap();
-    assert_eq!(suggested(&f, cal), json!([]));
-    assert_eq!(contacts_of(&f, cal)[0].email, "ME@example.org");
+    edit_contact(&f, cal, "ann@example.org", "alias@example.org", Some("X")).unwrap();
+    set_alias_addresses(&f.store, f.account, &["Alias@example.org".into()]).unwrap();
+    let contacts = contacts_of(&f, cal);
+    assert_eq!(contacts.len(), 1);
+    assert_eq!(contacts[0].email, "ann@example.org");
+    assert_eq!(contacts[0].name.as_deref(), Some("Ann Lee"));
+    assert!(!contacts[0].edited);
+    assert_eq!(
+        suggested(&f, cal),
+        json!([{ "email": "ann@example.org", "name": "Ann Lee" }])
+    );
+}
+
+#[test]
+fn dropping_an_edit_never_shows_an_address_twice() {
+    let f = fixture();
+    let cal = empty_calendar(&f, "people");
+    meet(&f, cal, "ann", ANN);
+    meet(&f, cal, "bob", BOB);
+    edit_contact(&f, cal, "ann@example.org", "alias@example.org", None).unwrap();
+    // The address Ann left is Bob's now.
+    edit_contact(&f, cal, "bob@example.org", "ann@example.org", Some("Bob")).unwrap();
+    set_alias_addresses(&f.store, f.account, &["alias@example.org".into()]).unwrap();
+    let contacts = contacts_of(&f, cal);
+    assert_eq!(contacts.len(), 1);
+    assert_eq!(contacts[0].email, "ann@example.org");
+    assert_eq!(contacts[0].name.as_deref(), Some("Bob"));
+    assert_eq!(suggested_now(&f, cal), ["ann@example.org"]);
+}
+
+#[test]
+fn inviting_oneself_changes_no_learned_contact() {
+    let mut f = fixture();
+    let cal = calendar_with_ann_and_bob(&f);
+    // Deleted as another person, before the address was the user's.
+    let alias = "ATTENDEE:mailto:alias@example.org";
+    meet(&f, cal, "alias", alias);
+    contract::delete_learned_contact(&f.store, cal.raw(), "alias@example.org").unwrap();
+    set_alias_addresses(&f.store, f.account, &["alias@example.org".into()]).unwrap();
+    let before = (contacts_of(&f, cal), suggested_now(&f, cal));
+
+    contract::update_event(
+        &mut f.store,
+        &id(cal, "mine", None),
+        &inviting(vec![
+            invited("ME@example.org"),
+            invited("ALIAS@example.org"),
+        ]),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let day = from_now(7 * 24 * 60).strftime("%Y-%m-%d").to_string();
+    let new: NewEvent = serde_json::from_value(json!({
+        "calendarId": cal.raw(), "title": "Kick-off",
+        "start": format!("{day}T09:00"), "end": format!("{day}T10:00"),
+        "attendees": [{"address": "Alias@example.org", "name": "I", "role": "required"}],
+    }))
+    .unwrap();
+    contract::create_event(&mut f.store, &new, "UTC").unwrap();
+    assert_eq!((contacts_of(&f, cal), suggested_now(&f, cal)), before);
+
+    // Still deleted once it is somebody else's again.
+    set_alias_addresses(&f.store, f.account, &[]).unwrap();
+    meet(&f, cal, "later", alias);
+    assert_eq!((contacts_of(&f, cal), suggested_now(&f, cal)), before);
 }
 
 #[test]

@@ -520,15 +520,27 @@ const KNOWN_PROVIDERS: &[(&str, &str)] = &[];
 /// it, else the Account's email address; then the aliases the user added by
 /// hand, unless already listed. Empty when none is known.
 pub(crate) fn account_addresses(account: &StoredAccount) -> Vec<String> {
-    let email = &account.account.email_address;
-    let mut found = if !account.user_addresses.is_empty() {
-        account.user_addresses.clone()
+    effective_addresses(
+        &account.account.email_address,
+        &account.user_addresses,
+        &account.alias_addresses,
+    )
+}
+
+/// [`account_addresses`] from the three stored values it is made of.
+pub(crate) fn effective_addresses(
+    email: &str,
+    user_addresses: &[String],
+    alias_addresses: &[String],
+) -> Vec<String> {
+    let mut found = if !user_addresses.is_empty() {
+        user_addresses.to_vec()
     } else if email.trim().is_empty() {
         vec![]
     } else {
-        vec![email.clone()]
+        vec![email.to_owned()]
     };
-    for alias in &account.alias_addresses {
+    for alias in alias_addresses {
         add_address(&mut found, alias);
     }
     found
