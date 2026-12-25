@@ -19,9 +19,9 @@ export const keyPress = (pressed: string): Shortcut => ({
 
 /** Whether a key is the one Undo is on: what types z, or on a layout with
  *  other letters (я, ζ) the key in its place. Not that key on every layout: on
- *  QWERTZ it types y. */
+ *  QWERTZ it types y, on Dvorak a semicolon. */
 const isZ = ({ key, code }: KeyboardEvent) =>
-  key.toLowerCase() === 'z' || (code === 'KeyZ' && !/^[a-z]$/i.test(key))
+  key.toLowerCase() === 'z' || (code === 'KeyZ' && !/^[\x20-\x7e]$/.test(key))
 
 /** Undo: Shift is Redo's, so it must be up. */
 export const undoChord: Shortcut = {

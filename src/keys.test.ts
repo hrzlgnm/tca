@@ -13,4 +13,5 @@ test('Undo is the key that types z, or on a layout without one the key in its pl
   // QWERTZ: the letters changed places.
   expect(press('z', 'KeyY')).toBe(true)
   expect(press('y', 'KeyZ')).toBe(false)
+  expect(press(';', 'KeyZ')).toBe(false)
 })
