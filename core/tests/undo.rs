@@ -74,6 +74,8 @@ struct Shelf {
     unnamed: Mutex<bool>,
     /// Writes the first as the second in what it stores.
     moves_zone: Mutex<Option<(&'static str, &'static str)>>,
+    /// Adds a parameter to a title it stores.
+    respells: Mutex<bool>,
     version: AtomicU32,
 }
 
@@ -180,14 +182,19 @@ fn world() -> World {
                     if let Some((from, to)) = *lock(&on.moves_zone) {
                         body = body.replace(from, to);
                     }
+                    if *lock(&on.respells) {
+                        body = body.replace("SUMMARY:", "SUMMARY;LANGUAGE=en:");
+                    }
                     let etag = on.put(&path, &body);
                     let mut passing = lock(&on.behind_nth);
                     if *passing > 0 {
                         *passing -= 1;
                     } else if let Some((from, to)) = lock(&on.behind_put).take() {
+                        // The one just written, or else another.
                         let hit = lock(&on.events)
                             .iter()
-                            .find(|(_, (_, raw))| raw.contains(&from))
+                            .filter(|(_, (_, raw))| raw.contains(&from))
+                            .max_by_key(|(_, (etag, _))| *etag)
                             .map(|(path, (_, raw))| (path.clone(), raw.replace(&from, &to)));
                         if let Some((path, raw)) = hit {
                             on.put(&path, &raw);
@@ -2146,7 +2153,7 @@ fn undoing_a_move_whose_answer_was_lost_brings_the_event_back() {
             let world = world();
             let other = world.other();
             let id = world.seed("a@tca");
-            // The server's title is one tca has not seen.
+            // The server's location is one tca has not seen.
             world.elsewhere("LOCATION:Room 1", "LOCATION:Room 2");
             world.move_to(&id, other, Some("Review"));
             *lock(&world.shelf.fault_at) = write;
@@ -2161,6 +2168,72 @@ fn undoing_a_move_whose_answer_was_lost_brings_the_event_back() {
             let server = &world.on_server()[0];
             assert!(server.contains("SUMMARY:Standup"), "{server}");
             assert!(server.contains("LOCATION:Room 2"), "{server}");
+        }
+    }
+}
+
+#[test]
+fn a_moved_event_deleted_elsewhere_is_not_brought_back() {
+    let world = world();
+    let other = world.other();
+    let id = world.seed("a@tca");
+    world.move_to(&id, other, None);
+    world.push_all();
+    world.undo();
+    lock(&world.shelf.events).clear();
+    world.push();
+    world.push();
+    assert_eq!(world.conflicts(), ["event-gone"]);
+    assert!(world.homes().is_empty());
+}
+
+#[test]
+fn a_move_with_a_new_title_is_undone_on_a_server_that_respells_it() {
+    let world = world();
+    let other = world.other();
+    let id = world.seed("a@tca");
+    *lock(&world.shelf.respells) = true;
+    world.move_to(&id, other, Some("Review"));
+    world.push_all();
+    world.sync();
+    world.undo();
+    world.push_all();
+    assert_eq!(world.homes(), [HOME]);
+    assert_eq!(world.shown(), ["Standup"]);
+}
+
+/// The Undo's own copy arrived, but its answer did not, and the Event was
+/// changed before the next try.
+#[test]
+fn an_undo_of_a_move_that_clashes_leaves_no_copy_of_its_own() {
+    for touched in [false, true] {
+        let world = world();
+        let other = world.other();
+        let id = world.seed("a@tca");
+        world.move_to(&id, other, None);
+        world.push_all();
+        world.undo();
+        world.lose_next(Fault::LostAfter);
+        world.push();
+        world.back_up();
+        let there = lock(&world.shelf.events).clone();
+        for (path, (_, raw)) in there {
+            if touched || path.starts_with(OTHER) {
+                world.shelf.put(&path, &raw.replace("Room 1", "Room 2"));
+            }
+        }
+        world.push();
+        assert_eq!(world.conflicts(), ["undo-clash"]);
+        let change = lock(&world.store).pending_changes().unwrap()[0].id;
+        let discarded = tca_core::pending::discard_change(&mut lock(&world.store), change);
+        // Somebody changed the copy: neither is tca's to delete.
+        assert_eq!(discarded.is_err(), touched);
+        assert_eq!(world.homes().len(), if touched { 2 } else { 1 });
+        if !touched {
+            world.push();
+            world.sync();
+            assert_eq!(world.homes(), [OTHER]);
+            assert_eq!(world.shown(), ["Standup"]);
         }
     }
 }
@@ -2187,7 +2260,7 @@ fn a_moved_event_changed_since_stays_where_it_is() {
 }
 
 #[test]
-fn a_move_waits_for_a_disabled_calendar_and_ends_with_a_gone_one() {
+fn a_move_waits_for_a_disabled_calendar_and_ends_with_a_read_only_one() {
     let world = world();
     let other = world.other();
     let id = world.seed("a@tca");

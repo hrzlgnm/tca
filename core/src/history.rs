@@ -128,10 +128,15 @@ impl Tally {
         let count = |some: usize| u32::try_from(some).unwrap_or(u32::MAX);
         match (self.turned, self.refusals.first(), self.obstacle) {
             (0, None, Some(obstacle)) => UndoOutcome::Failed { action, obstacle },
-            (0, Some(reason), None) if self.waiting == 0 => UndoOutcome::Refused {
-                action,
-                reason: *reason,
-            },
+            // One reason for all of them; several are counted.
+            (0, Some(reason), None)
+                if self.waiting == 0 && self.refusals.iter().all(|other| other == reason) =>
+            {
+                UndoOutcome::Refused {
+                    action,
+                    reason: *reason,
+                }
+            }
             (_, None, None) if self.waiting == 0 => UndoOutcome::Done { action },
             // A refused part leaves the action, so it is told now or never.
             _ => UndoOutcome::Partly {
@@ -401,5 +406,38 @@ mod tests {
         assert!(history.state().redo.is_some());
         import(&mut history);
         assert_eq!(history.state().redo, None);
+    }
+
+    /// One reason says it for all; several would be told as the first.
+    #[test]
+    fn parts_refused_for_different_reasons_are_counted() {
+        let refused = |refusals: &[Refusal]| {
+            let tally = Tally {
+                refusals: refusals.to_vec(),
+                ..Tally::default()
+            };
+            tally.outcome(UndoAction {
+                id: 1,
+                kind: ActionKind::Import,
+                title: String::new(),
+                reversible: true,
+            })
+        };
+        assert!(matches!(
+            refused(&[Refusal::Gone, Refusal::Gone]),
+            UndoOutcome::Refused {
+                reason: Refusal::Gone,
+                ..
+            }
+        ));
+        assert!(matches!(
+            refused(&[Refusal::Gone, Refusal::Changed]),
+            UndoOutcome::Partly {
+                turned: 0,
+                kept: 2,
+                waiting: 0,
+                ..
+            }
+        ));
     }
 }

@@ -790,6 +790,34 @@ impl Sync {
         Ok(Outcome::at(OutcomeKind::RetryLater, change.revision))
     }
 
+    /// Deletes the copy an interrupted Move made at `url`, if nobody changed
+    /// it since. Whether none is left.
+    fn clear_own_copy(
+        &self,
+        creds: &Credentials,
+        url: &Url,
+        change: &PendingChange,
+    ) -> Result<bool, SyncError> {
+        let Some(copy) = self.read_resource(creds, url)? else {
+            return Ok(true);
+        };
+        let ours = matches!(&change.replaced, Some(Replaced::Moved { after, .. })
+        if parse_fresh(after.as_bytes()).is_ok_and(|sent| {
+            parse_fresh(&copy.raw).is_ok_and(|there| there.same_content(&sent))
+        }));
+        if !ours || copy.etag.is_none() {
+            return Ok(false);
+        }
+        match self.delete_resource(creds, url, copy.etag.as_deref()) {
+            Ok(DeleteConfirmation::Confirmed) | Err(SyncError::NotFound) => Ok(true),
+            Ok(DeleteConfirmation::Uncertain(_))
+            | Err(SyncError::PreconditionFailed | SyncError::Rejected(_) | SyncError::Forbidden) => {
+                Ok(false)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// Pushes a cross-Calendar Move ("Move to calendar …"): create the
     /// Event in the target Calendar first, then delete the source —
     /// never the other way round, so a crash between the legs leaves a
@@ -1040,10 +1068,19 @@ impl Sync {
                                     || back.patch.apply(&mut fresh_event).is_err()
                             });
                             if changed {
-                                if phase == SplitPhase::Attempted
-                                    && let Some(rev) = release(store, revision)?
-                                {
-                                    revision = rev;
+                                // Released only without a copy an earlier
+                                // attempt left: a discard would orphan it.
+                                if phase == SplitPhase::Attempted {
+                                    wrote.set(true);
+                                    match self.clear_own_copy(creds, &target_url, change) {
+                                        Ok(true) => {
+                                            if let Some(rev) = release(store, revision)? {
+                                                revision = rev;
+                                            }
+                                        }
+                                        Ok(false) => {}
+                                        Err(err) => return settle_failure(err, revision),
+                                    }
                                 }
                                 return Ok(Outcome::at(
                                     OutcomeKind::Conflict(pending::UNDO_CLASH.into()),
@@ -1087,7 +1124,9 @@ impl Sync {
                         }
                     }
                 }
-                Ok(None) => match &row {
+                // An Undo's source was on the server, so somebody deleted the
+                // Event: it is not brought back from what tca remembers.
+                Ok(None) => match row.as_ref().filter(|_| back.is_none()) {
                     Some(row) => row.raw.clone(),
                     None => {
                         // No cached preview and no live source. A
@@ -1133,8 +1172,9 @@ impl Sync {
             }
             // What the Move changes along the way, for an Undo of it.
             let moved = |raw: &[u8]| {
-                replaced.clone().map(|patch| Replaced::Moved {
-                    patch,
+                replaced.as_ref().map(|patch: &Patch| Replaced::Moved {
+                    patch: parse_fresh(raw)
+                        .map_or_else(|_| patch.clone(), |landed| patch.landed_as(&landed)),
                     after: String::from_utf8_lossy(raw).into_owned(),
                 })
             };
