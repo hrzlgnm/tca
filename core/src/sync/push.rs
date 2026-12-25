@@ -1797,6 +1797,7 @@ impl Sync {
             if let (true, Some((raw, _))) = (*split, &new_series) {
                 new.clone_from(&raw.raw);
             }
+            let tried = noted.is_some();
             let mut note = |old: &[u8], new: &[u8]| {
                 let replaced = noted.insert(Replaced::Split {
                     head: taken.clone(),
@@ -1809,6 +1810,14 @@ impl Sync {
                 return at(OutcomeKind::Discarded);
             }
             wrote.set(true);
+            // Nothing of it stands when the very first write is not allowed,
+            // so a Calendar turned read-only can revert it.
+            let first_refused = |err: &SyncError| {
+                if !tried && matches!(err, SyncError::Forbidden) {
+                    lock(store).forget_replaced(change.id, change.revision)?;
+                }
+                Ok::<_, SyncError>(())
+            };
             if *split && new_series.is_none() {
                 match self.create_resource(creds, &tail_url, tail.as_bytes()) {
                     Ok(stored) => {
@@ -1826,7 +1835,10 @@ impl Sync {
                     }
                     // An earlier attempt of it arrived after all.
                     Err(SyncError::AlreadyExists) => continue,
-                    Err(err) => return settle_failure(err, change.revision),
+                    Err(err) => {
+                        first_refused(&err)?;
+                        return settle_failure(err, change.revision);
+                    }
                 }
             }
             if !head_stands {
@@ -1854,7 +1866,12 @@ impl Sync {
                         }
                     }
                     Err(SyncError::PreconditionFailed | SyncError::NotFound) => continue,
-                    Err(err) => return settle_failure(err, change.revision),
+                    Err(err) => {
+                        if !*split {
+                            first_refused(&err)?;
+                        }
+                        return settle_failure(err, change.revision);
+                    }
                 }
             }
             if !*split && let Some((raw, _)) = &new_series {

@@ -1387,6 +1387,11 @@ fn revert_calendar(store: &Mutex<Store>, calendar: CalendarId) -> Result<u32, Sy
                 let _ = crate::pending::discard_change(&mut lock(store), change.id);
                 continue;
             }
+            Some(Intent::Rejoin { .. }) if change.replaced.is_some() => {
+                // One of its two writes may stand on the server: like an
+                // attempted Split, it stays pending for a later push.
+                continue;
+            }
             Some(Intent::Rejoin { href, split, .. }) => {
                 let mut store = lock(store);
                 let local = store

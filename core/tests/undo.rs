@@ -41,6 +41,8 @@ enum Fault {
     LostBefore,
     /// The server refuses it.
     Refused,
+    /// The server doesn't allow it.
+    Forbidden,
     /// The server says the Event changed.
     Stale,
     /// Answered with a receipt, and not done.
@@ -127,6 +129,9 @@ fn world() -> World {
         if fault == Some(Fault::Refused) {
             return Some(Reply::new(400, ""));
         }
+        if fault == Some(Fault::Forbidden) {
+            return Some(Reply::new(403, ""));
+        }
         if fault == Some(Fault::Stale) {
             return Some(Reply::new(412, ""));
         }
@@ -181,9 +186,10 @@ fn world() -> World {
                     }
                     let done = Reply::new(201, "");
                     if *lock(&on.unnamed) {
-                        return Some(done);
+                        done
+                    } else {
+                        done.header("ETag", format!("\"{etag}\""))
                     }
-                    done.header("ETag", format!("\"{etag}\""))
                 }
             }
             "DELETE" => {
@@ -1864,6 +1870,41 @@ fn turned_behind_a_half_landed_push(world: &World, direction: Direction) {
         world.server.release();
         push.join().unwrap();
     });
+}
+
+/// The Calendar turns read-only before the first write of the Undo or Redo of
+/// a Split, or between its two.
+#[test]
+fn a_calendar_turned_read_only_keeps_a_half_done_undo_of_a_split() {
+    for (direction, nth) in [
+        (Direction::Undo, 1),
+        (Direction::Undo, 2),
+        (Direction::Redo, 1),
+        (Direction::Redo, 2),
+    ] {
+        let world = split_world();
+        world.push();
+        if direction == Direction::Redo {
+            world.undo();
+            world.push();
+        }
+        let before = world.days();
+        world.turn(direction);
+        let after = world.days();
+        *lock(&world.shelf.fault_at) = nth;
+        *lock(&world.shelf.fault) = Some(Fault::Forbidden);
+        world.push();
+        let shown = if nth == 1 { &before } else { &after };
+        assert_eq!(&world.days(), shown, "{direction:?} {nth}");
+        // Writing is allowed again.
+        world.push();
+        world.sync();
+        assert_eq!(&world.days(), shown, "{direction:?} {nth}");
+        assert_eq!(
+            world.on_server().len(),
+            if shown == &SERIES_DAYS { 1 } else { 2 }
+        );
+    }
 }
 
 #[test]
