@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.6.0](https://github.com/hrzlgnm/tca/compare/v0.5.1...v0.6.0) (2026-12-25)
+
+
+### Features
+
+* **palette:** add Quit to the command palette ([#711](https://github.com/hrzlgnm/tca/issues/711)) ([f6c900c](https://github.com/hrzlgnm/tca/commit/f6c900c06b450317ba668ae09cc5e5ec5e6d564e))
+* **undo:** redo the latest Undo ([#690](https://github.com/hrzlgnm/tca/issues/690)) ([e96e067](https://github.com/hrzlgnm/tca/commit/e96e067d489c84c177d7ad3ce7845a28aa13f49e))
+* **undo:** undo and redo changes to a Series ([#691](https://github.com/hrzlgnm/tca/issues/691)) ([ae95693](https://github.com/hrzlgnm/tca/commit/ae95693304785d1c8cf822c246ad026c94bcfc2d))
+* **undo:** undo Calendar moves and .ics imports ([#692](https://github.com/hrzlgnm/tca/issues/692)) ([d7c3524](https://github.com/hrzlgnm/tca/commit/d7c352407cb30b31c6689354cbd57a53704bd5b2))
+* **undo:** undo changes to Meetings the user organizes ([#693](https://github.com/hrzlgnm/tca/issues/693)) ([3bd70f1](https://github.com/hrzlgnm/tca/commit/3bd70f1d0999686c43165d5d9974af9b63664624))
+* **undo:** undo Clockodo Time entry changes ([#694](https://github.com/hrzlgnm/tca/issues/694)) ([e97f93e](https://github.com/hrzlgnm/tca/commit/e97f93ede05bb9fa050c413c1d4ba679a6443526))
+* **undo:** undo creating, editing and deleting one-off Events ([#689](https://github.com/hrzlgnm/tca/issues/689)) ([2da6dda](https://github.com/hrzlgnm/tca/commit/2da6ddaaf20f17d7e7bc5cf1f4cb71e119441ac5))
+
+
+### Dependencies
+
+* lock file maintenance ([#713](https://github.com/hrzlgnm/tca/issues/713)) ([f724dd2](https://github.com/hrzlgnm/tca/commit/f724dd2dca9e9e0be7b38d6c4fdaf75a98d4cc6f))
+* update taiki-e/install-action action to v2.91.9 ([#708](https://github.com/hrzlgnm/tca/issues/708)) ([8f1c360](https://github.com/hrzlgnm/tca/commit/8f1c36012aa0f2ab2876a6587ef2d5176ddac217))
+
+
+### Documentation
+
+* load AGENTS.md in Claude Code sessions ([#707](https://github.com/hrzlgnm/tca/issues/707)) ([207e7ff](https://github.com/hrzlgnm/tca/commit/207e7ff7d5552ed32cea380bb38111a831552cd3))
+
+
+### Tests
+
+* **sync:** cover push_move conflict and retry paths ([#703](https://github.com/hrzlgnm/tca/issues/703)) ([ed02b60](https://github.com/hrzlgnm/tca/commit/ed02b60f9e9fc83b2cb82809642d30942b30797f))
+
+
+### Continuous Integration
+
+* give the CRAP gate coverage paths it can match ([#710](https://github.com/hrzlgnm/tca/issues/710)) ([62d5de4](https://github.com/hrzlgnm/tca/commit/62d5de4dad68d51c867b8242627d522155844156))
+* skip known complex functions in the CRAP gate ([#709](https://github.com/hrzlgnm/tca/issues/709)) ([e20d961](https://github.com/hrzlgnm/tca/commit/e20d96163cb8e7cf4cb73e3d8bbd2720604fd0de))
+* use shared Tauri builder images ([#706](https://github.com/hrzlgnm/tca/issues/706)) ([761c3c9](https://github.com/hrzlgnm/tca/commit/761c3c9310fbc4a7ddd48cdb7dbc8efb882d9fbe))
+
 ## [0.5.1](https://github.com/hrzlgnm/tca/compare/v0.5.0...v0.5.1) (2026-12-25)
 
 
