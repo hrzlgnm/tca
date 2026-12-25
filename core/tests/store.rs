@@ -1161,3 +1161,40 @@ fn a_sync_checkpoint_save_happens_only_when_the_checkpoint_stands_still() {
         Some("tok2")
     );
 }
+
+/// A retry or claim time that can't be read must not pass for "none": the
+/// change would be sent at once, or twice.
+#[test]
+fn a_pending_change_with_a_damaged_time_is_an_error_not_a_change_without_one() {
+    for column in ["next_attempt_at", "push_claimed_at_ms"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        let store = Store::open(&path).unwrap();
+        let target = Target {
+            calendar: calendar(&store),
+            href: "/dav/calendars/me/work/standup.ics".into(),
+            recurrence_id: String::new(),
+        };
+        store
+            .record_server_copy(
+                target.calendar,
+                &target.href,
+                Some("\"1\""),
+                STANDUP.as_bytes(),
+            )
+            .unwrap();
+        store
+            .queue_change(&target, "retitle", &json!({"v": 1}))
+            .unwrap();
+        assert_eq!(store.pending_changes().unwrap().len(), 1);
+
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                &format!("UPDATE pending_changes SET {column} = {}", i64::MAX),
+                [],
+            )
+            .unwrap();
+        assert!(store.pending_changes().is_err(), "{column}");
+    }
+}

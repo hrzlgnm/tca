@@ -6,7 +6,10 @@
 //! fetch-replay-PUT paths, scripted fakes for the answers no rig gives
 //! (a read-only 403, a 401 mid-push, a server that only fails).
 
-use std::sync::Mutex;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use jiff::{Timestamp, tz::TimeZone};
 use tca_core::{
@@ -5006,6 +5009,88 @@ fn a_delete_queued_on_a_moves_destination_settles_after_the_move_creates_it() {
     assert_eq!(report.conflicts, 0, "{report:?}");
     assert!(rig_get(&format!("{}{href}", rig_url())).is_none());
     assert!(rig_get(&format!("{}{target_href}", rig_url())).is_none());
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+/// Until the Move lands, the server has nothing at the new place: asking for
+/// it would read as the Event being gone.
+#[test]
+fn an_edit_of_a_moved_event_asks_the_server_nothing_until_the_move_landed() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let server = Http::serve_with({
+        let requests = Arc::clone(&requests);
+        move |exchange| {
+            requests
+                .lock()
+                .unwrap()
+                .push(exchange.request().line().to_owned());
+            Some(Reply::new(503, ""))
+        }
+    });
+    let (_dir, store, creds, _source, destination, _change) = move_store(&server.url());
+    let push = || {
+        let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+        assert_eq!((report.pushed, report.conflicts), (0, 0), "{report:?}");
+        std::mem::take(&mut *requests.lock().unwrap())
+    };
+    assert!(!push().is_empty(), "the Move was tried");
+
+    // The Move is backing off when the user edits the Event at its new place.
+    pending::queue_retitle(&lock(&store), &target(destination, "/cal2/a.ics"), "Daily").unwrap();
+    assert_eq!(push(), Vec::<String>::new());
+    let waiting = lock(&store).pending_changes().unwrap();
+    assert_eq!(waiting.len(), 2);
+    assert!(
+        waiting
+            .iter()
+            .all(|change| change.state == ChangeState::Pending)
+    );
+}
+
+/// A server takes a UID only once per Calendar: an Event put back while its
+/// delete still waits must not be created next to the old copy.
+#[test]
+fn a_restored_event_waits_until_its_old_copy_is_deleted() {
+    let failing = Arc::new(AtomicBool::new(true));
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let server = Http::serve_with({
+        let (failing, writes) = (Arc::clone(&failing), Arc::clone(&writes));
+        move |exchange| {
+            let line = exchange.request().line().to_owned();
+            if line.starts_with("GET ") {
+                return Some(Reply::new(200, FAKE_EVENT).header("ETag", "\"1\""));
+            }
+            let down = failing.load(Ordering::SeqCst);
+            writes
+                .lock()
+                .unwrap()
+                .push(line.trim_end_matches(" HTTP/1.1").to_owned());
+            Some(Reply::new(
+                match (down, line.starts_with("PUT ")) {
+                    (true, _) => 503,
+                    (false, true) => 201,
+                    (false, false) => 204,
+                },
+                "",
+            ))
+        }
+    });
+    let (_dir, store, creds, cal) = fake_store(&server.url());
+    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"), false).unwrap();
+    pending::queue_create(&mut lock(&store), cal, "/cal/b.ics", &event("a@tca")).unwrap();
+
+    Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(*writes.lock().unwrap(), ["DELETE /cal/a.ics"]);
+
+    failing.store(false, Ordering::SeqCst);
+    writes.lock().unwrap().clear();
+    let later = now() + jiff::SignedDuration::from_hours(1);
+    let report = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!(report.conflicts, 0, "{report:?}");
+    assert_eq!(
+        *writes.lock().unwrap(),
+        ["DELETE /cal/a.ics", "PUT /cal/b.ics"]
+    );
     assert!(lock(&store).pending_changes().unwrap().is_empty());
 }
 
