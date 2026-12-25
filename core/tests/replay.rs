@@ -1210,6 +1210,73 @@ fn fake_store(base: &str) -> (tempfile::TempDir, Mutex<Store>, Credentials, Cale
     (dir, Mutex::new(store), creds, cal)
 }
 
+/// A Store with the fake event at `/cal/a.ics` and a Move of it into
+/// `/cal2/a.ics` queued.
+fn move_store(
+    base: &str,
+) -> (
+    tempfile::TempDir,
+    Mutex<Store>,
+    Credentials,
+    CalendarId,
+    CalendarId,
+    tca_core::store::ChangeId,
+) {
+    let (dir, store, creds, source) = fake_store(base);
+    let target_calendar = lock(&store)
+        .add_calendar(creds.account, "/cal2/", "Target")
+        .unwrap();
+    let change = pending::queue_move(
+        &mut lock(&store),
+        &target(source, "/cal/a.ics"),
+        target_calendar,
+        "/cal2/a.ics",
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+    (dir, store, creds, source, target_calendar, change)
+}
+
+fn set_move_phase(
+    store: &Mutex<Store>,
+    change: tca_core::store::ChangeId,
+    target_calendar: CalendarId,
+    phase: tca_core::intent::SplitPhase,
+    base_etag: Option<&str>,
+) {
+    let intent = tca_core::intent::Intent::Move {
+        calendar_id: target_calendar.raw(),
+        href: "/cal2/a.ics".into(),
+        uid: "a@tca".into(),
+        phase,
+        base_etag: base_etag.map(str::to_owned),
+        await_create: false,
+        changes: None,
+    };
+    assert!(
+        lock(store)
+            .set_intent_checked(change, &intent.to_stored().1)
+            .unwrap()
+    );
+}
+
+fn stored_move_phase(
+    store: &Mutex<Store>,
+    change: tca_core::store::ChangeId,
+) -> tca_core::intent::SplitPhase {
+    let changes = lock(store).pending_changes().unwrap();
+    let stored = changes
+        .iter()
+        .find(|candidate| candidate.id == change)
+        .unwrap();
+    match tca_core::intent::Intent::from_stored(&stored.kind, &stored.intent) {
+        Some(tca_core::intent::Intent::Move { phase, .. }) => phase,
+        other => panic!("not a stored Move intent: {other:?}"),
+    }
+}
+
 const FAKE_EVENT: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:a@tca\r\nDTSTAMP:20261201T000000Z\r\n\
 DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\n\
@@ -5354,6 +5421,767 @@ fn a_move_whose_recreate_landed_but_source_vanished_completes_not_releases() {
         "landed destination must be kept, not orphaned by a discardable release"
     );
     assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_move_never_overwrites_a_foreign_event_at_its_destination() {
+    let foreign = String::from_utf8(event("other@tca")).unwrap();
+    let (base, _requests, extra, _guard) = scripted(vec![]);
+    let (_dir, store, creds, _source, target_calendar, change) = move_store(&base);
+    lock(&store)
+        .record_server_copy_keeping_delete(
+            target_calendar,
+            "/cal2/a.ics",
+            Some("\"9\""),
+            foreign.as_bytes(),
+            None,
+        )
+        .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1), "{report:?}");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes.iter().find(|c| c.id == change).unwrap().state,
+        ChangeState::Conflict(pending::MOVE_TARGET_TAKEN.into())
+    );
+    let row = lock(&store)
+        .server_copy(target_calendar, "/cal2/a.ics")
+        .unwrap()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&row.raw).contains("UID:other@tca"));
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_without_its_cached_destination_conflicts_instead_of_guessing_bytes() {
+    let (base, _requests, extra, _guard) = scripted(vec![]);
+    let (_dir, store, creds, _source, target_calendar, change) = move_store(&base);
+    lock(&store)
+        .remove_resource(target_calendar, "/cal2/a.ics")
+        .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1), "{report:?}");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes.iter().find(|c| c.id == change).unwrap().state,
+        ChangeState::Conflict(pending::EVENT_GONE.into())
+    );
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn an_attempted_move_whose_source_now_holds_another_event_conflicts_and_releases() {
+    let foreign = String::from_utf8(event("other@tca")).unwrap();
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal2/a.ics", "404 Not Found", "", None),
+        answer("GET", "/cal/a.ics", "200 OK", &foreign, Some("\"2\"")),
+    ]);
+    let (_dir, store, creds, _source, target_calendar, change) = move_store(&base);
+    set_move_phase(
+        &store,
+        change,
+        target_calendar,
+        tca_core::intent::SplitPhase::Attempted,
+        Some("\"1\""),
+    );
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1), "{report:?}");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes.iter().find(|c| c.id == change).unwrap().state,
+        ChangeState::Conflict(pending::EDIT_NO_LONGER_APPLIES.into())
+    );
+    drop(changes);
+    assert_eq!(
+        stored_move_phase(&store, change),
+        tca_core::intent::SplitPhase::None
+    );
+    let seen = requests.recv().unwrap();
+    assert!(
+        seen.iter().all(|line| !line.starts_with("PUT ")),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter().all(|line| !line.starts_with("DELETE ")),
+        "{seen:?}"
+    );
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_whose_source_became_unreadable_conflicts_without_copying() {
+    let (base, requests, extra, _guard) = scripted(vec![answer(
+        "GET",
+        "/cal/a.ics",
+        "200 OK",
+        "not a calendar",
+        Some("\"2\""),
+    )]);
+    let (_dir, store, creds, _source, _target_calendar, change) = move_store(&base);
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1), "{report:?}");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes.iter().find(|c| c.id == change).unwrap().state,
+        ChangeState::Conflict(pending::UNREADABLE_COPY.into())
+    );
+    let seen = requests.recv().unwrap();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].starts_with("GET /cal/a.ics"), "{seen:?}");
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_whose_destination_rejects_the_create_is_a_conflict_not_a_revert() {
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+        answer("PUT", "/cal2/a.ics", "403 Forbidden", "", None),
+    ]);
+    let (_dir, store, creds, _source, _target_calendar, change) = move_store(&base);
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1), "{report:?}");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes.iter().find(|c| c.id == change).unwrap().state,
+        ChangeState::Conflict(pending::READ_ONLY.into())
+    );
+    drop(changes);
+    assert_eq!(
+        stored_move_phase(&store, change),
+        tca_core::intent::SplitPhase::None
+    );
+    let seen = requests.recv().unwrap();
+    assert!(
+        seen.iter().all(|line| !line.starts_with("DELETE ")),
+        "{seen:?}"
+    );
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_never_adopts_a_different_event_the_destination_put_landed_on() {
+    let foreign = String::from_utf8(event("other@tca")).unwrap();
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+        answer("PUT", "/cal2/a.ics", "201 Created", "", Some("\"2\"")),
+        answer("GET", "/cal2/a.ics", "200 OK", &foreign, Some("\"2\"")),
+    ]);
+    let (_dir, store, creds, _source, _target_calendar, change) = move_store(&base);
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1), "{report:?}");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes.iter().find(|c| c.id == change).unwrap().state,
+        ChangeState::Conflict(pending::MOVE_TARGET_TAKEN.into())
+    );
+    drop(changes);
+    assert_eq!(
+        stored_move_phase(&store, change),
+        tca_core::intent::SplitPhase::None
+    );
+    let seen = requests.recv().unwrap();
+    assert!(
+        seen.iter().all(|line| !line.starts_with("DELETE ")),
+        "{seen:?}"
+    );
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_that_collides_with_a_different_destination_copy_conflicts_and_releases() {
+    let foreign = String::from_utf8(event("other@tca")).unwrap();
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+        answer("PUT", "/cal2/a.ics", "412 Precondition Failed", "", None),
+        answer("GET", "/cal2/a.ics", "200 OK", &foreign, Some("\"9\"")),
+    ]);
+    let (_dir, store, creds, _source, _target_calendar, change) = move_store(&base);
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1), "{report:?}");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes.iter().find(|c| c.id == change).unwrap().state,
+        ChangeState::Conflict(pending::EDIT_NO_LONGER_APPLIES.into())
+    );
+    drop(changes);
+    assert_eq!(
+        stored_move_phase(&store, change),
+        tca_core::intent::SplitPhase::None
+    );
+    let seen = requests.recv().unwrap();
+    assert!(
+        seen.iter().all(|line| !line.starts_with("DELETE ")),
+        "{seen:?}"
+    );
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_does_not_delete_a_source_edited_on_the_server() {
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+        answer("PUT", "/cal2/a.ics", "201 Created", "", Some("\"2\"")),
+        answer("GET", "/cal2/a.ics", "200 OK", FAKE_EVENT, Some("\"2\"")),
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"9\"")),
+    ]);
+    let (_dir, store, creds, _source, _target_calendar, change) = move_store(&base);
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1), "{report:?}");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes.iter().find(|c| c.id == change).unwrap().state,
+        ChangeState::Conflict(pending::DELETE_RACES_EDIT.into())
+    );
+    let seen = requests.recv().unwrap();
+    assert!(
+        seen.iter().all(|line| !line.starts_with("DELETE ")),
+        "{seen:?}"
+    );
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_whose_source_is_already_gone_on_the_delete_leg_settles_as_pushed() {
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+        answer("PUT", "/cal2/a.ics", "201 Created", "", Some("\"2\"")),
+        answer("GET", "/cal2/a.ics", "200 OK", FAKE_EVENT, Some("\"2\"")),
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+        answer("DELETE", "/cal/a.ics", "404 Not Found", "", None),
+    ]);
+    let (_dir, store, creds, _source, _target_calendar, _change) = move_store(&base);
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    let seen = requests.recv().unwrap();
+    assert!(seen[4].starts_with("DELETE /cal/a.ics"), "{seen:?}");
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_retries_when_the_destination_recheck_is_unavailable() {
+    let (base, requests, extra, _guard) = scripted(vec![answer(
+        "GET",
+        "/cal2/a.ics",
+        "500 Internal Server Error",
+        "",
+        None,
+    )]);
+    let (_dir, store, creds, _source, target_calendar, change) = move_store(&base);
+    set_move_phase(
+        &store,
+        change,
+        target_calendar,
+        tca_core::intent::SplitPhase::Confirmed,
+        Some("\"1\""),
+    );
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 0), "{report:?}");
+    assert_eq!(report.deferred, 1, "{report:?}");
+    assert_eq!(
+        stored_move_phase(&store, change),
+        tca_core::intent::SplitPhase::Confirmed
+    );
+    let seen = requests.recv().unwrap();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].starts_with("GET /cal2/a.ics"), "{seen:?}");
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_retries_when_the_source_read_is_unavailable_without_claiming_attempted() {
+    let (base, requests, extra, _guard) = scripted(vec![answer(
+        "GET",
+        "/cal/a.ics",
+        "500 Internal Server Error",
+        "",
+        None,
+    )]);
+    let (_dir, store, creds, _source, _target_calendar, change) = move_store(&base);
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 0), "{report:?}");
+    assert_eq!(report.deferred, 1, "{report:?}");
+    assert_eq!(
+        stored_move_phase(&store, change),
+        tca_core::intent::SplitPhase::None
+    );
+    let seen = requests.recv().unwrap();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].starts_with("GET /cal/a.ics"), "{seen:?}");
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_retries_when_the_delete_leg_source_read_is_unavailable() {
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+        answer("PUT", "/cal2/a.ics", "201 Created", "", Some("\"2\"")),
+        answer("GET", "/cal2/a.ics", "200 OK", FAKE_EVENT, Some("\"2\"")),
+        answer("GET", "/cal/a.ics", "500 Internal Server Error", "", None),
+    ]);
+    let (_dir, store, creds, _source, _target_calendar, change) = move_store(&base);
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 0), "{report:?}");
+    assert_eq!(report.deferred, 1, "{report:?}");
+    assert_eq!(
+        stored_move_phase(&store, change),
+        tca_core::intent::SplitPhase::Confirmed
+    );
+    let seen = requests.recv().unwrap();
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    assert!(
+        seen.iter().all(|line| !line.starts_with("DELETE ")),
+        "{seen:?}"
+    );
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_confirmed_move_whose_destination_still_exists_only_deletes_the_source() {
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal2/a.ics", "200 OK", FAKE_EVENT, Some("\"2\"")),
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+        answer("DELETE", "/cal/a.ics", "204 No Content", "", None),
+    ]);
+    let (_dir, store, creds, _source, target_calendar, change) = move_store(&base);
+    set_move_phase(
+        &store,
+        change,
+        target_calendar,
+        tca_core::intent::SplitPhase::Confirmed,
+        Some("\"1\""),
+    );
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    let seen = requests.recv().unwrap();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(
+        seen.iter().all(|line| !line.starts_with("PUT ")),
+        "{seen:?}"
+    );
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn an_attempted_move_without_a_cached_destination_adopts_a_landed_target_when_source_is_gone() {
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal2/a.ics", "200 OK", FAKE_EVENT, Some("\"2\"")),
+        answer("GET", "/cal/a.ics", "404 Not Found", "", None),
+        answer("GET", "/cal2/a.ics", "200 OK", FAKE_EVENT, Some("\"2\"")),
+        answer("GET", "/cal/a.ics", "404 Not Found", "", None),
+    ]);
+    let (_dir, store, creds, _source, target_calendar, change) = move_store(&base);
+    lock(&store)
+        .remove_resource(target_calendar, "/cal2/a.ics")
+        .unwrap();
+    set_move_phase(
+        &store,
+        change,
+        target_calendar,
+        tca_core::intent::SplitPhase::Attempted,
+        Some("\"1\""),
+    );
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    let seen = requests.recv().unwrap();
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    assert!(
+        seen.iter().all(|line| !line.starts_with("PUT ")),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter().all(|line| !line.starts_with("DELETE ")),
+        "{seen:?}"
+    );
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn an_attempted_move_without_destination_or_source_conflicts_and_releases() {
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal2/a.ics", "404 Not Found", "", None),
+        answer("GET", "/cal/a.ics", "404 Not Found", "", None),
+        answer("GET", "/cal2/a.ics", "404 Not Found", "", None),
+    ]);
+    let (_dir, store, creds, _source, target_calendar, change) = move_store(&base);
+    lock(&store)
+        .remove_resource(target_calendar, "/cal2/a.ics")
+        .unwrap();
+    set_move_phase(
+        &store,
+        change,
+        target_calendar,
+        tca_core::intent::SplitPhase::Attempted,
+        Some("\"1\""),
+    );
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1), "{report:?}");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes.iter().find(|c| c.id == change).unwrap().state,
+        ChangeState::Conflict(pending::EVENT_GONE.into())
+    );
+    drop(changes);
+    assert_eq!(
+        stored_move_phase(&store, change),
+        tca_core::intent::SplitPhase::None
+    );
+    let seen = requests.recv().unwrap();
+    assert!(
+        seen.iter().all(|line| !line.starts_with("PUT ")),
+        "{seen:?}"
+    );
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_from_a_local_only_source_only_creates_in_the_target() {
+    let fresh = String::from_utf8(event("fresh@tca")).unwrap();
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal/new.ics", "404 Not Found", "", None),
+        answer("PUT", "/cal2/new.ics", "201 Created", "", Some("\"2\"")),
+        answer("GET", "/cal2/new.ics", "200 OK", &fresh, Some("\"2\"")),
+    ]);
+    let (_dir, store, creds, source) = fake_store(&base);
+    pending::queue_create(
+        &mut lock(&store),
+        source,
+        "/cal/new.ics",
+        &event("fresh@tca"),
+    )
+    .unwrap();
+    let target_calendar = lock(&store)
+        .add_calendar(creds.account, "/cal2/", "Target")
+        .unwrap();
+    pending::queue_move(
+        &mut lock(&store),
+        &target(source, "/cal/new.ics"),
+        target_calendar,
+        "/cal2/new.ics",
+        &event("fresh@tca"),
+        &event("fresh@tca"),
+        None,
+    )
+    .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    let seen = requests.recv().unwrap();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(
+        seen.iter().all(|line| !line.starts_with("DELETE ")),
+        "{seen:?}"
+    );
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_chained_move_waits_for_the_move_that_creates_its_source() {
+    let (base, requests, extra, _guard) = scripted(vec![answer(
+        "GET",
+        "/cal/a.ics",
+        "500 Internal Server Error",
+        "",
+        None,
+    )]);
+    let (_dir, store, creds, source) = fake_store(&base);
+    let target_calendar = lock(&store)
+        .add_calendar(creds.account, "/cal2/", "Target")
+        .unwrap();
+    pending::queue_move(
+        &mut lock(&store),
+        &target(source, "/cal/a.ics"),
+        source,
+        "/cal/b.ics",
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+    pending::queue_move(
+        &mut lock(&store),
+        &target(source, "/cal/b.ics"),
+        target_calendar,
+        "/cal2/b.ics",
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 0), "{report:?}");
+    assert_eq!(report.deferred, 2, "{report:?}");
+    assert_eq!(lock(&store).pending_changes().unwrap().len(), 2);
+    let seen = requests.recv().unwrap();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].starts_with("GET /cal/a.ics"), "{seen:?}");
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_whose_receipt_delete_landed_settles_after_verifying_the_source_is_gone() {
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+        answer("PUT", "/cal2/a.ics", "201 Created", "", Some("\"2\"")),
+        answer("GET", "/cal2/a.ics", "200 OK", FAKE_EVENT, Some("\"2\"")),
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+        Exchange {
+            method: "DELETE",
+            path: "/cal/a.ics",
+            status: "303 See Other",
+            body: "",
+            headers: vec![("Location", "/cal/receipt")],
+        },
+        answer("GET", "/cal/receipt", "200 OK", "receipt", None),
+        answer("GET", "/cal/a.ics", "404 Not Found", "", None),
+    ]);
+    let (_dir, store, creds, _source, _target_calendar, _change) = move_store(&base);
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    let seen = requests.recv().unwrap();
+    assert_eq!(seen.len(), 7, "{seen:?}");
+    assert!(seen[4].starts_with("DELETE /cal/a.ics"), "{seen:?}");
+    assert!(seen[5].starts_with("GET /cal/receipt"), "{seen:?}");
+    assert!(seen[6].starts_with("GET /cal/a.ics"), "{seen:?}");
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_to_a_destination_calendar_that_vanished_conflicts_without_a_request() {
+    let (base, _requests, extra, _guard) = scripted(vec![]);
+    let (_dir, store, creds, _source, target_calendar, change) = move_store(&base);
+    lock(&store).mark_calendar_gone(target_calendar).unwrap();
+    assert!(lock(&store).remove_gone_calendar(target_calendar).unwrap());
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1), "{report:?}");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes.iter().find(|c| c.id == change).unwrap().state,
+        ChangeState::Conflict(pending::EVENT_GONE.into())
+    );
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_adopts_an_identical_destination_already_in_the_cache_and_deletes_the_source() {
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+        answer("DELETE", "/cal/a.ics", "204 No Content", "", None),
+    ]);
+    let (_dir, store, creds, _source, target_calendar, _change) = move_store(&base);
+    lock(&store)
+        .record_server_copy_keeping_delete(
+            target_calendar,
+            "/cal2/a.ics",
+            Some("\"2\""),
+            &event("a@tca"),
+            None,
+        )
+        .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    let seen = requests.recv().unwrap();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(
+        seen.iter().all(|line| !line.starts_with("PUT ")),
+        "{seen:?}"
+    );
+    assert!(seen[1].starts_with("DELETE /cal/a.ics"), "{seen:?}");
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_retries_when_the_destination_recheck_source_is_gone_and_target_fails() {
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal2/a.ics", "404 Not Found", "", None),
+        answer("GET", "/cal/a.ics", "404 Not Found", "", None),
+        answer("GET", "/cal2/a.ics", "500 Internal Server Error", "", None),
+    ]);
+    let (_dir, store, creds, _source, target_calendar, change) = move_store(&base);
+    lock(&store)
+        .remove_resource(target_calendar, "/cal2/a.ics")
+        .unwrap();
+    set_move_phase(
+        &store,
+        change,
+        target_calendar,
+        tca_core::intent::SplitPhase::Attempted,
+        Some("\"1\""),
+    );
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 0), "{report:?}");
+    assert_eq!(report.deferred, 1, "{report:?}");
+    assert_eq!(
+        stored_move_phase(&store, change),
+        tca_core::intent::SplitPhase::Attempted
+    );
+    let seen = requests.recv().unwrap();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(
+        seen.iter().all(|line| !line.starts_with("PUT ")),
+        "{seen:?}"
+    );
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_whose_source_meeting_becomes_organized_by_me_conflicts() {
+    let meeting = hosted().replace("UID:invite@tca", "UID:a@tca");
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal2/a.ics", "404 Not Found", "", None),
+        answer("GET", "/cal/a.ics", "200 OK", &meeting, Some("\"2\"")),
+    ]);
+    let (_dir, store, creds, _source, target_calendar, change) = move_store(&base);
+    lock(&store)
+        .set_account_user_addresses(creds.account, &["me@example.com".into()])
+        .unwrap();
+    set_move_phase(
+        &store,
+        change,
+        target_calendar,
+        tca_core::intent::SplitPhase::Attempted,
+        Some("\"1\""),
+    );
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1), "{report:?}");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes.iter().find(|c| c.id == change).unwrap().state,
+        ChangeState::Conflict(pending::MEETING_CANNOT_MOVE.into())
+    );
+    drop(changes);
+    assert_eq!(
+        stored_move_phase(&store, change),
+        tca_core::intent::SplitPhase::None
+    );
+    assert_eq!(requests.recv().unwrap().len(), 2);
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_whose_unreadable_source_was_attempted_releases_its_claim() {
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal2/a.ics", "404 Not Found", "", None),
+        answer(
+            "GET",
+            "/cal/a.ics",
+            "200 OK",
+            "not a calendar",
+            Some("\"2\""),
+        ),
+    ]);
+    let (_dir, store, creds, _source, target_calendar, change) = move_store(&base);
+    set_move_phase(
+        &store,
+        change,
+        target_calendar,
+        tca_core::intent::SplitPhase::Attempted,
+        Some("\"1\""),
+    );
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1), "{report:?}");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes.iter().find(|c| c.id == change).unwrap().state,
+        ChangeState::Conflict(pending::UNREADABLE_COPY.into())
+    );
+    drop(changes);
+    assert_eq!(
+        stored_move_phase(&store, change),
+        tca_core::intent::SplitPhase::None
+    );
+    assert_eq!(requests.recv().unwrap().len(), 2);
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_whose_delete_request_fails_keeps_the_confirmed_phase_for_retry() {
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+        answer("PUT", "/cal2/a.ics", "201 Created", "", Some("\"2\"")),
+        answer("GET", "/cal2/a.ics", "200 OK", FAKE_EVENT, Some("\"2\"")),
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+        answer(
+            "DELETE",
+            "/cal/a.ics",
+            "500 Internal Server Error",
+            "",
+            None,
+        ),
+    ]);
+    let (_dir, store, creds, _source, _target_calendar, change) = move_store(&base);
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 0), "{report:?}");
+    assert_eq!(report.deferred, 1, "{report:?}");
+    assert_eq!(
+        stored_move_phase(&store, change),
+        tca_core::intent::SplitPhase::Confirmed
+    );
+    let seen = requests.recv().unwrap();
+    assert_eq!(seen.len(), 5, "{seen:?}");
+    assert!(seen[4].starts_with("DELETE /cal/a.ics"), "{seen:?}");
+    assert!(extra.try_recv().is_err(), "unscripted request");
+}
+
+#[test]
+fn a_move_whose_receipt_delete_left_the_source_keeps_retrying() {
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+        answer("PUT", "/cal2/a.ics", "201 Created", "", Some("\"2\"")),
+        answer("GET", "/cal2/a.ics", "200 OK", FAKE_EVENT, Some("\"2\"")),
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+        Exchange {
+            method: "DELETE",
+            path: "/cal/a.ics",
+            status: "303 See Other",
+            body: "",
+            headers: vec![("Location", "/cal/receipt")],
+        },
+        answer("GET", "/cal/receipt", "200 OK", "receipt", None),
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+    ]);
+    let (_dir, store, creds, _source, _target_calendar, change) = move_store(&base);
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 0), "{report:?}");
+    assert_eq!(report.deferred, 1, "{report:?}");
+    assert_eq!(lock(&store).pending_changes().unwrap().len(), 1);
+    assert_eq!(
+        stored_move_phase(&store, change),
+        tca_core::intent::SplitPhase::Confirmed
+    );
+    let seen = requests.recv().unwrap();
+    assert_eq!(seen.len(), 7, "{seen:?}");
+    assert!(seen[6].starts_with("GET /cal/a.ics"), "{seen:?}");
+    assert!(extra.try_recv().is_err(), "unscripted request");
 }
 
 #[test]
