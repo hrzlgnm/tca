@@ -2267,13 +2267,15 @@ fn delete(
         }
         Scope::ThisOne => {
             let recurrence_id = id.recurrence_id.clone().unwrap_or_default();
-            pending::queue_exclude(store, &target, &recurrence_id).map_err(pending_error)?;
-            undo::irreversible(store, ActionKind::Delete, &local);
+            let change =
+                pending::queue_exclude(store, &target, &recurrence_id).map_err(pending_error)?;
+            undo::changed(store, ActionKind::Delete, &local, change);
         }
         Scope::ThisAndFollowing => {
             let recurrence_id = id.recurrence_id.clone().unwrap_or_default();
-            pending::queue_truncate(store, &target, &recurrence_id).map_err(pending_error)?;
-            undo::irreversible(store, ActionKind::Delete, &local);
+            let change =
+                pending::queue_truncate(store, &target, &recurrence_id).map_err(pending_error)?;
+            undo::changed(store, ActionKind::Delete, &local, change);
         }
     };
     // A suffix delete's surviving head comes back as replacements, so
@@ -2643,6 +2645,7 @@ pub fn discard_pending_change(store: &mut Store, change_id: i64) -> Result<i64, 
         // Delete no longer owns the Event's tombstone).
         store.remove_change(change.id)?;
     } else {
+        pending::refuse_half_rejoined(store, &change).map_err(pending_error)?;
         pending::discard_change(store, change.id).map_err(pending_error)?;
     }
     undo::forget(store, change.id);

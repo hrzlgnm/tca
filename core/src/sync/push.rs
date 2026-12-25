@@ -340,6 +340,9 @@ impl Sync {
             Intent::Create { uid, .. } => {
                 self.push_create(store, creds, calendar, change, &uid, wrote)
             }
+            Intent::Rejoin { .. } => {
+                self.push_rejoin(store, creds, calendar, change, &intent, wrote)
+            }
             Intent::Edit(_)
             | Intent::Exclude { .. }
             | Intent::Truncate { .. }
@@ -638,6 +641,7 @@ impl Sync {
                     // SCHEDULE-FORCE-SEND is a delivery instruction, never part
                     // of the canonical copy: a server that echoes it back does
                     // not get it stored (RFC 6638 §7.2).
+                    let wrote_it = stored.is_what_the_put_wrote();
                     let mut raw = stored.raw;
                     if let Ok(mut copy) = parse_fresh(&raw)
                         && copy.strip_schedule_force_send()
@@ -760,10 +764,7 @@ impl Sync {
                     // The server may spell what it was sent its own way, and
                     // an Undo compares with that - but only a read-back no
                     // later edit can have touched says so.
-                    if stored.put_etag.is_some()
-                        && stored.put_etag == stored.etag
-                        && let Ok(landed) = parse_fresh(&raw)
-                    {
+                    if wrote_it && let Ok(landed) = parse_fresh(&raw) {
                         lock(store).note_replaced(
                             change.id,
                             change.revision,
@@ -1676,6 +1677,244 @@ impl Sync {
         Ok(Outcome::at(OutcomeKind::RetryLater, change.revision))
     }
 
+    /// The Undo of a Split, or its Redo. Both Series are checked before
+    /// either is written, and whichever write adds Occurrences goes first.
+    /// Each step asks whether it already stands, so a push that lost its
+    /// answer picks up where the server is.
+    fn push_rejoin(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        calendar: &StoredCalendar,
+        change: &PendingChange,
+        intent: &Intent,
+        wrote: &Cell<bool>,
+    ) -> Result<Outcome, SyncError> {
+        let Intent::Rejoin {
+            uid,
+            expected,
+            patch,
+            href: tail_href,
+            tail,
+            split,
+        } = intent
+        else {
+            unreachable!("push_rejoin is only called for a Rejoin intent")
+        };
+        let at = |kind| Ok(Outcome::at(kind, change.revision));
+        let clash = || at(OutcomeKind::Conflict(pending::UNDO_CLASH.into()));
+        let url = resource_url_for(creds, calendar, &change.target.href)?;
+        let tail_url = resource_url_for(creds, calendar, tail_href)?;
+        let Ok(wanted) = parse_fresh(tail.as_bytes()) else {
+            return at(OutcomeKind::Conflict(pending::UNREADABLE_INTENT.into()));
+        };
+        let me = lock(store).user_addresses(calendar.id)?;
+        let mut noted = change.replaced.clone();
+        // The old Series as the server keeps what this push wrote.
+        let mut landed: Option<String> = None;
+        for _ in 0..REPLAYS {
+            let (head_raw, mut head) = match self.fetch_fresh(creds, &url)? {
+                Fresh::Present(found) => (found.fresh, found.event),
+                Fresh::Gone => return at(OutcomeKind::Conflict(pending::EVENT_GONE.into())),
+                Fresh::Unreadable => {
+                    return at(OutcomeKind::Conflict(pending::UNREADABLE_COPY.into()));
+                }
+                Fresh::Unavailable => return at(OutcomeKind::RetryLater),
+            };
+            let new_series = match self.fetch_fresh(creds, &tail_url)? {
+                Fresh::Present(found) => Some((found.fresh, found.event)),
+                Fresh::Gone => None,
+                Fresh::Unreadable => {
+                    return at(OutcomeKind::Conflict(pending::UNREADABLE_COPY.into()));
+                }
+                Fresh::Unavailable => return at(OutcomeKind::RetryLater),
+            };
+            lock(store).record_server_copy_keeping_delete(
+                calendar.id,
+                &change.target.href,
+                head_raw.etag.as_deref(),
+                &head_raw.raw,
+                None,
+            )?;
+            // By now another organizer's: not what the user undoes.
+            let theirs = |event: &EventResource| event.organized_by_another(&me);
+            if theirs(&head) || new_series.as_ref().is_some_and(|(_, event)| theirs(event)) {
+                return at(OutcomeKind::Conflict(pending::READ_ONLY.into()));
+            }
+            let was = head.clone();
+            // Written by an earlier attempt, as the patch says or as the
+            // server made of it.
+            let as_noted =
+                |raw: &str| parse_fresh(raw.as_bytes()).is_ok_and(|noted| noted.same_content(&was));
+            // Once a write was tried, all of its Occurrences will do: without
+            // the ETag of that write nothing tells what the server made of it.
+            let head_stands = patch.stands_in(&was)
+                || landed.as_ref().is_some_and(|raw| as_noted(raw))
+                || noted.is_some() && patch.is_back_in(&was);
+            let unchanged =
+                || parse_fresh(expected.as_bytes()).is_ok_and(|left| left.same_content(&was));
+            if head.uid() != uid
+                || !head_stands && (!unchanged() || intent.replay_over(&mut head).is_err())
+            {
+                return clash();
+            }
+            match &new_series {
+                Some((raw, event))
+                    if event.same_content(&wanted)
+                        || matches!(&noted, Some(Replaced::Split { tail, .. })
+                            if parse_fresh(tail.as_bytes())
+                                .is_ok_and(|made| made.same_content(event))) =>
+                {
+                    // Sent by an attempt whose answer was lost: from now on
+                    // it is the server's.
+                    if *split {
+                        lock(store).record_server_copy_keeping_delete(
+                            calendar.id,
+                            tail_href,
+                            raw.etag.as_deref(),
+                            &raw.raw,
+                            None,
+                        )?;
+                    }
+                }
+                // Changed since, or something else took its place.
+                Some((raw, _)) => {
+                    lock(store).record_server_copy(
+                        calendar.id,
+                        tail_href,
+                        raw.etag.as_deref(),
+                        &raw.raw,
+                    )?;
+                    return clash();
+                }
+                None if *split || head_stands => {}
+                None => return clash(),
+            }
+            // Without an ETag nothing would guard either write.
+            let unguarded = |raw: &Resource| raw.etag.is_none();
+            if !head_stands && unguarded(&head_raw)
+                || !*split && new_series.as_ref().is_some_and(|(raw, _)| unguarded(raw))
+            {
+                return at(OutcomeKind::NoValidator);
+            }
+            let mut taken = match &noted {
+                Some(Replaced::Split { head, .. }) if head_stands => head.clone(),
+                _ => Patch::between(&was, &head),
+            };
+            // Both Series as the server keeps them: it may rewrite what it
+            // is sent, which is no change to refuse a Redo for.
+            let (mut old, mut new) = (head.to_bytes(), tail.as_bytes().to_vec());
+            if let (true, Some(raw)) = (head_stands, &landed) {
+                old = raw.as_bytes().to_vec();
+            }
+            if let (true, Some((raw, _))) = (*split, &new_series) {
+                new.clone_from(&raw.raw);
+            }
+            let tried = noted.is_some();
+            let mut note = |head: &Patch, old: &[u8], new: &[u8]| {
+                let replaced = noted.insert(Replaced::Split {
+                    head: head.clone(),
+                    old: String::from_utf8_lossy(old).into_owned(),
+                    tail: String::from_utf8_lossy(new).into_owned(),
+                });
+                lock(store).note_replaced(change.id, change.revision, replaced)
+            };
+            if !note(&taken, &old, &new)? {
+                return at(OutcomeKind::Discarded);
+            }
+            wrote.set(true);
+            // Nothing of it stands when the very first write is not allowed,
+            // so a Calendar turned read-only can revert it.
+            let first_refused = |err: &SyncError| {
+                if !tried && matches!(err, SyncError::Forbidden) {
+                    lock(store).forget_replaced(change.id, change.revision)?;
+                }
+                Ok::<_, SyncError>(())
+            };
+            if *split && new_series.is_none() {
+                match self.create_resource(creds, &tail_url, tail.as_bytes()) {
+                    Ok(stored) => {
+                        // Something else took its place.
+                        if !parse_fresh(&stored.raw).is_ok_and(|made| made.uid() == wanted.uid()) {
+                            return clash();
+                        }
+                        lock(store).record_server_copy_keeping_delete(
+                            calendar.id,
+                            tail_href,
+                            stored.etag.as_deref(),
+                            &stored.raw,
+                            // A Delete that waits for it goes by this one.
+                            stored
+                                .put_etag
+                                .as_deref()
+                                .filter(|_| stored.is_what_the_put_wrote()),
+                        )?;
+                        if stored.is_what_the_put_wrote() {
+                            new = stored.raw;
+                            note(&taken, &old, &new)?;
+                        }
+                    }
+                    // An earlier attempt of it arrived after all.
+                    Err(SyncError::AlreadyExists) => continue,
+                    Err(err) => {
+                        first_refused(&err)?;
+                        return settle_failure(err, change.revision);
+                    }
+                }
+            }
+            if !head_stands {
+                match self.write_resource(creds, &url, &head.to_bytes(), head_raw.etag.as_deref()) {
+                    Ok(stored) => {
+                        lock(store).record_server_copy_keeping_delete(
+                            calendar.id,
+                            &change.target.href,
+                            stored.etag.as_deref(),
+                            &stored.raw,
+                            None,
+                        )?;
+                        let confirmed = stored.confirmed;
+                        if stored.is_what_the_put_wrote() {
+                            old = stored.raw;
+                            if let Ok(made) = parse_fresh(&old) {
+                                taken = taken.landed_as(&made);
+                            }
+                            note(&taken, &old, &new)?;
+                            landed = Some(String::from_utf8_lossy(&old).into_owned());
+                        }
+                        // The new Series goes only after a look that shows
+                        // its Occurrences back in the old one, and nothing
+                        // new in it: a server may ignore the DELETE's
+                        // If-Match.
+                        if !*split || !confirmed {
+                            continue;
+                        }
+                    }
+                    Err(SyncError::PreconditionFailed | SyncError::NotFound) => continue,
+                    Err(err) => {
+                        if !*split {
+                            first_refused(&err)?;
+                        }
+                        return settle_failure(err, change.revision);
+                    }
+                }
+            }
+            if !*split && let Some((raw, _)) = &new_series {
+                match self.delete_resource(creds, &tail_url, raw.etag.as_deref()) {
+                    Ok(DeleteConfirmation::Confirmed) | Err(SyncError::NotFound) => {}
+                    // Read again: gone, or changed meanwhile.
+                    Ok(DeleteConfirmation::Uncertain(_)) | Err(SyncError::PreconditionFailed) => {
+                        continue;
+                    }
+                    Err(err) => return settle_failure(err, change.revision),
+                }
+            }
+            note(&taken, &old, &new)?;
+            lock(store).remove_change_at_revision(change.id, change.revision)?;
+            return at(OutcomeKind::Pushed);
+        }
+        at(OutcomeKind::RetryLater)
+    }
+
     /// A Split, in ADR 0005's order: truncate the old Series first
     /// (`If-Match`), then create the new one — that order never duplicates
     /// an Occurrence. A 412 on the truncate sends neither; the create is
@@ -1706,6 +1945,10 @@ impl Sync {
         let tail_url = resource_url_for(creds, calendar, tail_href)?;
         let mut tail_bytes: Option<Vec<u8>> = None;
         let mut truncate_done = false;
+        let mut replaced_head = match &change.replaced {
+            Some(Replaced::Split { head, old, .. }) => Some((head.clone(), old.clone())),
+            _ => None,
+        };
         let mut phase = *start_phase;
         // An Attempted phase carried into this push is an earlier
         // attempt whose outcome was never answered: a 412 on *this*
@@ -1947,6 +2190,7 @@ impl Sync {
                 )?;
                 break;
             }
+            let was = event.clone();
             if let Err(err) = event.truncate_at(at) {
                 return Ok(Outcome::at(
                     OutcomeKind::Conflict(match err {
@@ -1980,6 +2224,8 @@ impl Sync {
                 phase: SplitPhase::Attempted,
                 changes: split_changes.clone(),
             };
+            let head = Patch::between(&was, &event);
+            let old = String::from_utf8_lossy(&event.to_bytes()).into_owned();
             let saved = lock(store).save_split_tail_attempt(
                 change.id,
                 phase_text(phase),
@@ -1995,6 +2241,17 @@ impl Sync {
             attempt_rev = Some(rev);
             revision = rev;
             phase = SplitPhase::Attempted;
+            // What the truncate takes away, for an Undo to give back.
+            lock(store).note_replaced(
+                change.id,
+                rev,
+                &Replaced::Split {
+                    head: head.clone(),
+                    old: old.clone(),
+                    tail: String::from_utf8_lossy(tail).into_owned(),
+                },
+            )?;
+            replaced_head = Some((head, old));
             lock(store).record_server_copy_keeping_delete(
                 calendar.id,
                 &change.target.href,
@@ -2004,7 +2261,7 @@ impl Sync {
             )?;
             wrote.set(true);
             match self.put_resource(creds, &url, &event.to_bytes(), fresh.etag.as_deref()) {
-                Ok((effective, PutConfirmation::Confirmed)) => {
+                Ok((effective, PutConfirmation::Confirmed(put_etag))) => {
                     // The PUT answered 2xx directly: confirmed, whatever
                     // the read-back says. Only now does a missing cut
                     // prove this Split truncated the head. Read back
@@ -2042,7 +2299,7 @@ impl Sync {
                         revision = forced_rev;
                     }
                     match self.read_resource(creds, &effective) {
-                        Ok(Some(stored)) => {
+                        Ok(Some(mut stored)) => {
                             lock(store).record_server_copy_keeping_delete(
                                 calendar.id,
                                 &change.target.href,
@@ -2050,6 +2307,22 @@ impl Sync {
                                 &stored.raw,
                                 None,
                             )?;
+                            stored.put_etag = put_etag;
+                            if stored.is_what_the_put_wrote()
+                                && let Some((head, old)) = &mut replaced_head
+                            {
+                                *old = String::from_utf8_lossy(&stored.raw).into_owned();
+                                // Kept if the create has to wait.
+                                lock(store).note_replaced(
+                                    change.id,
+                                    revision,
+                                    &Replaced::Split {
+                                        head: head.clone(),
+                                        old: old.clone(),
+                                        tail: String::from_utf8_lossy(tail).into_owned(),
+                                    },
+                                )?;
+                            }
                         }
                         Ok(None) => return Ok(Outcome::at(OutcomeKind::RetryLater, revision)),
                         Err(err) => return settle_failure(err, revision),
@@ -2148,8 +2421,23 @@ impl Sync {
                     &stored.raw,
                     verified,
                 )?;
-                lock(store)
-                    .remove_change_at_revision(change.id, attempt_rev.unwrap_or(change.revision))?;
+                let sent = attempt_rev.unwrap_or(change.revision);
+                if let Some((head, old)) = replaced_head {
+                    lock(store).note_replaced(
+                        change.id,
+                        sent,
+                        &Replaced::Split {
+                            head,
+                            old,
+                            tail: if verified.is_some() {
+                                String::from_utf8_lossy(&stored.raw).into_owned()
+                            } else {
+                                String::from_utf8_lossy(&tail).into_owned()
+                            },
+                        },
+                    )?;
+                }
+                lock(store).remove_change_at_revision(change.id, sent)?;
                 Ok(Outcome::at(
                     OutcomeKind::Pushed,
                     attempt_rev.unwrap_or(change.revision),

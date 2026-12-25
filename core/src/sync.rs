@@ -117,9 +117,10 @@ pub struct PushReport {
 
 /// What a PUT-only write established: a direct 2xx proves the mutation
 /// landed; a receipt-chain answer leaves it uncertain until read back.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PutConfirmation {
-    Confirmed,
+    /// With the ETag the answer named, if any.
+    Confirmed(Option<String>),
     Uncertain,
 }
 
@@ -1257,7 +1258,7 @@ impl Sync {
         Ok((
             outcome.url,
             if outcome.confirmed {
-                PutConfirmation::Confirmed
+                PutConfirmation::Confirmed(outcome.etag)
             } else {
                 PutConfirmation::Uncertain
             },
@@ -1385,6 +1386,22 @@ fn revert_calendar(store: &Mutex<Store>, calendar: CalendarId) -> Result<u32, Sy
                 // silently dropped with the source still hidden.
                 let _ = crate::pending::discard_change(&mut lock(store), change.id);
                 continue;
+            }
+            Some(Intent::Rejoin { .. }) if change.replaced.is_some() => {
+                // One of its two writes may stand on the server: like an
+                // attempted Split, it stays pending for a later push.
+                continue;
+            }
+            Some(Intent::Rejoin { href, split, .. }) => {
+                let mut store = lock(store);
+                let local = store
+                    .server_copy(calendar, &href)?
+                    .is_some_and(|row| row.local);
+                if !split {
+                    let _ = store.untombstone(calendar, &href);
+                } else if local {
+                    let _ = store.tombstone(calendar, &href);
+                }
             }
             Some(Intent::Delete { .. }) => {
                 let _ = lock(store).untombstone(calendar, &change.target.href);

@@ -15,7 +15,12 @@ mod patch;
 pub use moved::Moved;
 pub(crate) use moved::reach;
 
-use std::{borrow::Cow, collections::HashMap, fmt, ops::Range};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
+    fmt,
+    ops::Range,
+};
 
 use ical::{
     alarm::{IcalAlarmFiring, IcalAlarms},
@@ -2755,23 +2760,36 @@ impl EventResource {
         Ok(())
     }
 
-    /// Adds a VTIMEZONE for each zone the Primary's times name and the
-    /// resource no longer defines: restored lines may bring one back.
+    /// Adds a VTIMEZONE for each zone the times name and the resource no
+    /// longer defines: restored lines may bring one back.
     fn define_zones(&mut self) {
-        let Some((start, end)) = self.times() else {
-            return;
-        };
-        let names: Vec<String> = self
-            .edited()
-            .into_iter()
-            .flat_map(|primary| ["DTSTART", "DTEND"].map(|name| prop_line(primary, name)))
-            .flatten()
-            .filter_map(|line| line.param::<TZID>().map(|tzid| tzid.into_owned()))
-            .collect();
-        for name in names {
+        const DAY: i64 = 86_400;
+        let own = self.times();
+        let mut zones: BTreeMap<String, (i64, i64)> = BTreeMap::new();
+        for component in self.vevents() {
+            for name in ["RECURRENCE-ID", "DTSTART", "DTEND"] {
+                let Some(line) = prop_line(component, name) else {
+                    continue;
+                };
+                let (Some(tzid), Some(at)) = (line.param::<TZID>(), civil_of(component, name))
+                else {
+                    continue;
+                };
+                // Read as on UTC, which is off by less than a day.
+                let (mut from, mut to) = (at.seconds() - DAY, at.seconds() + DAY);
+                if let (Some((start, end)), false) = (own, has_recurrence_id(component)) {
+                    (from, to) = (start.min(end), start.max(end));
+                }
+                zones
+                    .entry(tzid.into_owned())
+                    .and_modify(|range| *range = (range.0.min(from), range.1.max(to)))
+                    .or_insert((from, to));
+            }
+        }
+        for (name, (from, to)) in zones {
             // A zone the database does not know was never tca's to define.
             if let Ok(zone) = TimeZone::get(&name) {
-                let _ = self.define_zone(&name, &zone, start.min(end), start.max(end));
+                let _ = self.define_zone(&name, &zone, from, to);
             }
         }
     }

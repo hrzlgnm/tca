@@ -172,8 +172,15 @@ fn split_descendants(
                 // the read-only reversion already stood down.
                 && !matches!(change.state, crate::store::ChangeState::Reverted)
         }) {
-            let Some(Intent::Split { href: child, .. }) =
-                Intent::from_stored(&change.kind, &change.intent)
+            // A Redo of a Split makes one too.
+            let Some(
+                Intent::Split { href: child, .. }
+                | Intent::Rejoin {
+                    href: child,
+                    split: true,
+                    ..
+                },
+            ) = Intent::from_stored(&change.kind, &change.intent)
             else {
                 continue;
             };
@@ -467,6 +474,51 @@ pub fn queue_restore(
     queued(Operation::new("restore"), result, |id| Some(id.raw()))
 }
 
+/// Queues the Undo of a Split: the target Series gets back what `patch`
+/// says and the new Series `tail` at `href` goes, in one change, while the
+/// target still reads as `expected`. With
+/// `split` it is the Redo, which does the reverse.
+#[allow(clippy::too_many_arguments)]
+pub fn queue_rejoin(
+    store: &mut Store,
+    target: &Target,
+    uid: &str,
+    expected: &str,
+    patch: Patch,
+    href: &str,
+    tail: &str,
+    split: bool,
+    reverses: Option<ChangeId>,
+) -> Result<ChangeId, PendingError> {
+    let intent = Intent::Rejoin {
+        uid: uid.into(),
+        expected: expected.into(),
+        patch,
+        href: href.into(),
+        tail: tail.into(),
+        split,
+    };
+    let (kind, payload) = intent.to_stored();
+    let result = store
+        .atomically(|store| {
+            let id = if split {
+                store.queue_local_row(
+                    target.calendar,
+                    href,
+                    tail.as_bytes(),
+                    target,
+                    kind,
+                    &payload,
+                )?
+            } else {
+                store.queue_hiding(target, kind, &payload, href)?
+            };
+            store.set_reverses(id, reverses).map(|()| id)
+        })
+        .map_err(PendingError::from);
+    queued(Operation::new("rejoin"), result, |id| Some(id.raw()))
+}
+
 /// Queues the Undo of a create: a delete of the Event that still reads as
 /// `written`.
 pub fn queue_guarded_delete(
@@ -516,17 +568,15 @@ pub(crate) fn never_sent(store: &Store, change: &PendingChange, all: &[PendingCh
         && !change.may_have_landed()
         && change.attempts == 0
         && !store.is_in_flight(change.id)
-        && !all.iter().any(|other| {
-            other.reverses == Some(change.id)
-                || (other.id > change.id
-                    && other.target.calendar == change.target.calendar
-                    && other.target.href == change.target.href)
-        })
+        && !all
+            .iter()
+            .any(|other| other.reverses == Some(change.id) || other.builds_on(change))
 }
 
 /// Drops `change`, which ended in Conflict with nothing of it on the
 /// server, together with the queued Undo that takes it back: the user
-/// already asked for it to be gone. Whether there was one to drop.
+/// already asked for it to be gone. Whether there was one to drop: a change
+/// of two writes that got halfway stays, and so does the Undo behind it.
 pub(crate) fn drop_with_reversal(
     store: &mut Store,
     change: ChangeId,
@@ -535,17 +585,16 @@ pub(crate) fn drop_with_reversal(
     let Some(reversal) = crate::undo::reversal_of(change, &all) else {
         return Ok(false);
     };
+    let original = find_change(store, change)?;
+    if half_landed(store, &original)? {
+        return Ok(false);
+    }
     // Another change waits on what the Undo restored: it needs the row.
-    let built_on = all.iter().any(|other| {
-        other.id > reversal.id
-            && other.target.calendar == reversal.target.calendar
-            && other.target.href == reversal.target.href
-    });
+    let built_on = all.iter().any(|other| other.builds_on(reversal));
     if built_on || reversal.may_have_landed() || reversal.state != ChangeState::Pending {
         return Ok(false);
     }
     // A refusal proves that a Create's claim holds nothing.
-    let original = find_change(store, change)?;
     let reversal = reversal.id;
     store.atomically(|store| {
         if let Some(Intent::Create { uid, .. }) =
@@ -561,6 +610,48 @@ pub(crate) fn drop_with_reversal(
         discard_change(store, change)
     })?;
     Ok(true)
+}
+
+/// Refuses a discard by the user while tca still tries to finish the two
+/// writes of a Rejoin: with only one of them done, Occurrences show twice.
+/// A Conflict can be discarded, or it could never be cleared.
+pub(crate) fn refuse_half_rejoined(
+    store: &Store,
+    change: &PendingChange,
+) -> Result<(), PendingError> {
+    let rejoins = matches!(
+        Intent::from_stored(&change.kind, &change.intent),
+        Some(Intent::Rejoin { .. })
+    );
+    if rejoins
+        && change.state == ChangeState::Pending
+        && change.may_have_landed()
+        && !store.is_calendar_gone(change.target.calendar)?
+    {
+        return Err(PendingError::WrongState(
+            "this change to a Series is half done on the server; the next sync finishes it".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether one of the two writes of `change` stands on the server, or may.
+fn half_landed(store: &Store, change: &PendingChange) -> Result<bool, PendingError> {
+    use crate::intent::SplitPhase;
+    Ok(match Intent::from_stored(&change.kind, &change.intent) {
+        Some(Intent::Split { phase, .. } | Intent::Move { phase, .. }) => phase != SplitPhase::None,
+        // The first write of a Redo is the new Series, of an Undo the old one.
+        Some(Intent::Rejoin {
+            href, split: true, ..
+        }) => store
+            .server_copy(change.target.calendar, &href)?
+            .is_some_and(|row| !row.local),
+        Some(Intent::Rejoin { patch, .. }) => store
+            .server_copy(change.target.calendar, &change.target.href)?
+            .and_then(|row| EventResource::parse(&row.raw).ok())
+            .is_some_and(|old| patch.stands_in(&old)),
+        _ => false,
+    })
 }
 
 /// Queues a Split of the target Series at `at`, and applies it locally at
@@ -746,6 +837,25 @@ fn discard_change_inner(store: &mut Store, change: ChangeId) -> Result<(), Pendi
             let mut delete_rows = drops;
             delete_rows.push(found.target.href.clone());
             store.apply_cancellation(found.target.calendar, &delete_rows, &creates, None)?;
+        }
+        Some(Intent::Rejoin {
+            href, split: false, ..
+        }) => store.cancel_delete(change, found.target.calendar, &href)?,
+        // The new Series already stands on the server: the next pull says
+        // what became of it.
+        Some(Intent::Rejoin { href, .. })
+            if store
+                .server_copy(found.target.calendar, &href)?
+                .is_none_or(|row| !row.local) =>
+        {
+            store.remove_change(change)?;
+        }
+        Some(Intent::Rejoin { href, .. }) => {
+            let all = store.pending_changes()?;
+            let (creates, mut drops) =
+                split_descendants(store, found.target.calendar, &href, &all)?;
+            drops.push(href);
+            store.apply_cancellation(found.target.calendar, &drops, &creates, Some(change))?;
         }
         Some(Intent::Split { href, phase, .. }) => {
             if phase != crate::intent::SplitPhase::None && !calendar_gone {

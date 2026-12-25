@@ -350,6 +350,20 @@ pub struct PendingChange {
 }
 
 impl PendingChange {
+    /// Whether this came after `earlier`, on an Event `earlier` changed.
+    pub(crate) fn builds_on(&self, earlier: &Self) -> bool {
+        let named = |change: &Self| {
+            let tail = Intent::split_tail_href(&change.kind, &change.intent).map(str::to_owned);
+            [Some(change.target.href.clone()), tail]
+        };
+        self.id > earlier.id
+            && self.target.calendar == earlier.target.calendar
+            && named(self)
+                .iter()
+                .flatten()
+                .any(|href| named(earlier).iter().flatten().any(|other| other == href))
+    }
+
     /// Whether a write of this change was ever sent, or may have been.
     pub(crate) fn may_have_landed(&self) -> bool {
         self.push_claimed_at.is_some()
@@ -2655,6 +2669,24 @@ impl Store {
         Ok(id)
     }
 
+    /// Queues a change that also takes the Event at `hidden` out of view.
+    pub fn queue_hiding(
+        &mut self,
+        target: &Target,
+        kind: &str,
+        intent: &serde_json::Value,
+        hidden: &str,
+    ) -> Result<ChangeId, StoreError> {
+        let tx = self.conn.savepoint()?;
+        let id = insert_change_tx(&tx, target, kind, intent)?;
+        tx.execute(
+            "UPDATE resources SET deleted_at = ?3 WHERE calendar_id = ?1 AND href = ?2",
+            params![target.calendar.0, hidden, Timestamp::now().as_second()],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
     /// Queues a cross-Calendar Move in one transaction: the moved bytes
     /// become a local row in the target Calendar, the source row is
     /// tombstoned, and the Move intent (targeted at the source) is the
@@ -3780,8 +3812,9 @@ impl Store {
         // recompose must not resurrect it in the occurrence view.
         let tail_delete_pending: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pending_changes
-              WHERE calendar_id = ?1 AND href = ?2 AND kind IN ('delete', 'move')
-                AND state = 'pending')",
+              WHERE calendar_id = ?1 AND state = 'pending'
+                AND (href = ?2 AND kind IN ('delete', 'move')
+                  OR kind = 'rejoin' AND json_extract(intent, '$.href') = ?2))",
             params![calendar.0, tail_href],
             |row| row.get(0),
         )?;
@@ -4499,8 +4532,9 @@ fn keep_deleted_tx(
         "UPDATE resources SET deleted_at = ?3
           WHERE calendar_id = ?1 AND href = ?2
             AND EXISTS(SELECT 1 FROM pending_changes
-              WHERE calendar_id = ?1 AND href = ?2 AND state = 'pending'
-                AND kind IN ('delete', 'move'))",
+              WHERE calendar_id = ?1 AND state = 'pending'
+                AND (href = ?2 AND kind IN ('delete', 'move')
+                  OR kind = 'rejoin' AND json_extract(intent, '$.href') = ?2))",
         params![calendar.0, href, Timestamp::now().as_second()],
     )?;
     Ok(())
@@ -4657,7 +4691,9 @@ fn purge_unreferenced_tombstones(tx: &Connection) -> rusqlite::Result<()> {
     tx.execute(
         "DELETE FROM resources AS r WHERE deleted_at IS NOT NULL AND NOT EXISTS (
              SELECT 1 FROM pending_changes AS p
-             WHERE p.calendar_id = r.calendar_id AND p.href = r.href
+             WHERE p.calendar_id = r.calendar_id
+               AND (p.href = r.href
+                 OR p.kind = 'rejoin' AND json_extract(p.intent, '$.href') = r.href)
          )",
         [],
     )?;

@@ -18,6 +18,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use tca_core::{
     contract::{self, EventFields, NewEvent, OccurrenceId, Scope},
     history::{ActionKind, Direction, Obstacle, Refusal, UndoOutcome},
+    ical::{RecurrenceChange, When},
     mutex::lock,
     store::{AccountId, CalendarId, ChangeState, NewAccount, Store},
     sync::{Credentials, PushReport, Sync},
@@ -38,22 +39,41 @@ enum Fault {
     LostAfter,
     /// Never done, and no answer.
     LostBefore,
+    /// The server refuses it.
+    Refused,
+    /// The server doesn't allow it.
+    Forbidden,
+    /// The server says the Event changed.
+    Stale,
+    /// Answered with a receipt, and not done.
+    Queued,
 }
 
 #[derive(Default)]
 struct Shelf {
     events: Mutex<BTreeMap<String, (u32, String)>>,
     fault: Mutex<Option<Fault>>,
+    /// Which write from now on the fault hits.
+    fault_at: Mutex<u32>,
     down: Mutex<bool>,
     hold_writes: Mutex<bool>,
-    /// Another client's edit, from and to, right behind the next PUT.
+    /// Another client's edit, from and to, right behind the next PUT, of the
+    /// Event that holds the first.
     behind_put: Mutex<Option<(String, String)>>,
+    /// How many PUTs pass before that one.
+    behind_nth: Mutex<u32>,
     /// Whether a GET names no ETag.
     no_etags: Mutex<bool>,
     /// Whether a PUT finds its UID taken, by nothing a search shows.
     uid_taken: Mutex<bool>,
     /// Whether every PUT is answered with 412.
     always_stale: Mutex<bool>,
+    /// Adds a line to what it stores: servers do that.
+    rewrites: Mutex<bool>,
+    /// A PUT is answered without the ETag of what it stored.
+    unnamed: Mutex<bool>,
+    /// Writes the first as the second in what it stores.
+    moves_zone: Mutex<Option<(&'static str, &'static str)>>,
     version: AtomicU32,
 }
 
@@ -97,7 +117,29 @@ fn world() -> World {
         if writes && *lock(&on.hold_writes) {
             exchange.hold();
         }
-        let fault = if writes { lock(&on.fault).take() } else { None };
+        let fault = if writes && lock(&on.fault).is_some() {
+            let mut at = lock(&on.fault_at);
+            *at = at.saturating_sub(1);
+            if *at == 0 {
+                lock(&on.fault).take()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if fault == Some(Fault::Refused) {
+            return Some(Reply::new(400, ""));
+        }
+        if fault == Some(Fault::Forbidden) {
+            return Some(Reply::new(403, ""));
+        }
+        if fault == Some(Fault::Stale) {
+            return Some(Reply::new(412, ""));
+        }
+        if fault == Some(Fault::Queued) {
+            return Some(Reply::new(303, "").header("Location", "/receipt"));
+        }
         if fault.is_some() {
             *lock(&on.down) = true;
         }
@@ -127,11 +169,32 @@ fn world() -> World {
                 {
                     Reply::new(409, "")
                 } else {
-                    let etag = on.put(&path, request.body());
-                    if let Some((from, to)) = lock(&on.behind_put).take() {
-                        on.put(&path, &request.body().replace(&from, &to));
+                    let mut body = request.body().to_owned();
+                    if *lock(&on.rewrites) && !body.contains("X-SERVER:") {
+                        body = body.replace("SUMMARY:", "X-SERVER:1\r\nSUMMARY:");
                     }
-                    Reply::new(201, "").header("ETag", format!("\"{etag}\""))
+                    if let Some((from, to)) = *lock(&on.moves_zone) {
+                        body = body.replace(from, to);
+                    }
+                    let etag = on.put(&path, &body);
+                    let mut passing = lock(&on.behind_nth);
+                    if *passing > 0 {
+                        *passing -= 1;
+                    } else if let Some((from, to)) = lock(&on.behind_put).take() {
+                        let hit = lock(&on.events)
+                            .iter()
+                            .find(|(_, (_, raw))| raw.contains(&from))
+                            .map(|(path, (_, raw))| (path.clone(), raw.replace(&from, &to)));
+                        if let Some((path, raw)) = hit {
+                            on.put(&path, &raw);
+                        }
+                    }
+                    let done = Reply::new(201, "");
+                    if *lock(&on.unnamed) {
+                        done
+                    } else {
+                        done.header("ETag", format!("\"{etag}\""))
+                    }
                 }
             }
             "DELETE" => {
@@ -1411,4 +1474,882 @@ fn only_the_latest_undo_is_redone_and_a_new_action_ends_it() {
     assert_eq!(world.shown(), ["One"]);
     world.create("New");
     assert_eq!(lock(&world.store).history().state().redo, None);
+}
+
+/// Six days from the 14th at 09:00: the 16th is an Override at 11:00, the
+/// 17th is excluded.
+const SERIES: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+    BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+    DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\n\
+    RRULE:FREQ=DAILY;COUNT=6\r\nEXDATE:20261217T090000Z\r\n\
+    SUMMARY:Standup\r\nX-KEEP:yes\r\nEND:VEVENT\r\n\
+    BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+    RECURRENCE-ID:20261216T090000Z\r\n\
+    DTSTART:20261216T110000Z\r\nDTEND:20261216T120000Z\r\n\
+    SUMMARY:Special\r\nLOCATION:Hall\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+const SERIES_DAYS: [&str; 5] = [
+    "14 09 Standup",
+    "15 09 Standup",
+    "16 11 Special",
+    "18 09 Standup",
+    "19 09 Standup",
+];
+
+impl World {
+    fn seed_series(&self) {
+        let etag = self.shelf.put("/cal/s.ics", SERIES);
+        lock(&self.store)
+            .record_server_copy(
+                self.cal,
+                "/cal/s.ics",
+                Some(&format!("\"{etag}\"")),
+                SERIES.as_bytes(),
+            )
+            .unwrap();
+    }
+
+    /// The Occurrence that was planned for `day` at 09:00.
+    fn on(&self, day: u32) -> OccurrenceId {
+        OccurrenceId {
+            recurrence_id: Some(format!("202612{day}T090000Z")),
+            ..self.id("s@tca")
+        }
+    }
+
+    /// Every Occurrence shown, as day, hour and title.
+    fn days(&self) -> Vec<String> {
+        let window = "2026-12-01T00:00:00Z".parse::<Timestamp>().unwrap()
+            .."2027-03-01T00:00:00Z".parse::<Timestamp>().unwrap();
+        let mut days: Vec<String> = lock(&self.store)
+            .occurrences(window, &TimeZone::UTC)
+            .unwrap()
+            .into_iter()
+            .map(|stored| {
+                let When::Timed { start, .. } = stored.occurrence.when else {
+                    panic!("a timed Event")
+                };
+                format!(
+                    "{} {}",
+                    TimeZone::UTC.to_datetime(start).strftime("%d %H"),
+                    stored.occurrence.summary
+                )
+            })
+            .collect();
+        days.sort();
+        days
+    }
+
+    /// What the server holds, whatever the addresses and new UIDs are.
+    fn contents(&self) -> Vec<Vec<String>> {
+        let mut contents: Vec<Vec<String>> = self
+            .on_server()
+            .iter()
+            .map(|raw| {
+                content(raw)
+                    .into_iter()
+                    .filter(|line| !line.starts_with("UID:") || line == "UID:s@tca")
+                    .collect()
+            })
+            .collect();
+        contents.sort();
+        contents
+    }
+
+    fn change(&self, id: &OccurrenceId, scope: Scope, fields: &EventFields) {
+        contract::update_event(&mut lock(&self.store), id, fields, scope, "UTC").unwrap();
+    }
+
+    fn drop_from(&self, id: &OccurrenceId, scope: Scope) {
+        contract::delete_event(&mut lock(&self.store), id, scope, "UTC").unwrap();
+    }
+}
+
+fn titled(title: &str) -> EventFields {
+    EventFields {
+        title: Some(title.into()),
+        ..EventFields::default()
+    }
+}
+
+/// Undoes and redoes `act` on the Series with pushes at every point, and
+/// checks what is shown and what the server ends up with, both ways.
+fn series_both_ways(act: impl Fn(&World)) {
+    for bits in 0..16_u8 {
+        let world = world();
+        world.seed_series();
+        act(&world);
+        let after = world.days();
+        assert_ne!(after, SERIES_DAYS);
+        let pushes = |bit: u8| bits & bit > 0;
+        if pushes(1) {
+            world.push();
+        }
+        world.undo();
+        assert_eq!(world.days(), SERIES_DAYS, "undone, pushes {bits:04b}");
+        if pushes(2) {
+            world.push();
+            world.settled();
+            assert_eq!(world.contents(), [content(SERIES)], "pushes {bits:04b}");
+        }
+        world.redo();
+        assert_eq!(world.days(), after, "redone, pushes {bits:04b}");
+        if pushes(4) {
+            world.push();
+            world.settled();
+            assert_eq!(world.days(), after);
+        }
+        world.undo();
+        if pushes(8) {
+            world.push();
+        }
+        assert_eq!(world.days(), SERIES_DAYS);
+        world.push();
+        world.settled();
+        world.sync();
+        assert_eq!(world.days(), SERIES_DAYS);
+        assert_eq!(world.contents(), [content(SERIES)], "pushes {bits:04b}");
+    }
+}
+
+#[test]
+fn an_edit_of_the_whole_series_is_undone_and_redone() {
+    series_both_ways(|world| world.change(&world.on(14), Scope::All, &titled("Daily")));
+}
+
+#[test]
+fn a_shift_of_the_whole_series_is_undone_and_redone() {
+    series_both_ways(|world| {
+        let fields = EventFields {
+            start: Some("2026-12-14T13:00".into()),
+            end: Some("2026-12-14T14:00".into()),
+            ..EventFields::default()
+        };
+        world.change(&world.on(14), Scope::All, &fields);
+    });
+}
+
+#[test]
+fn ending_the_repeat_is_undone_and_redone() {
+    series_both_ways(|world| {
+        let fields = EventFields {
+            recurrence: Some(RecurrenceChange::Remove),
+            ..EventFields::default()
+        };
+        world.change(&world.on(14), Scope::All, &fields);
+    });
+}
+
+#[test]
+fn deleting_the_whole_series_is_undone_and_redone() {
+    series_both_ways(|world| world.drop_from(&world.on(14), Scope::All));
+}
+
+#[test]
+fn an_edit_of_one_occurrence_is_undone_and_redone() {
+    series_both_ways(|world| world.change(&world.on(15), Scope::ThisOne, &titled("Once")));
+}
+
+#[test]
+fn an_edit_of_an_override_is_undone_and_redone() {
+    series_both_ways(|world| world.change(&world.on(16), Scope::ThisOne, &titled("Once")));
+}
+
+/// In the Series itself and in an Override alike, a refused retry neither
+/// claims another client's matching edit nor hides that the attempt before it
+/// landed.
+#[test]
+fn a_refused_retry_in_a_series_only_undoes_what_tca_wrote() {
+    for (day, scope, was) in [
+        (14, Scope::All, "SUMMARY:Standup"),
+        (16, Scope::ThisOne, "SUMMARY:Special"),
+    ] {
+        let unanswered = |fault| {
+            let world = world();
+            world.seed_series();
+            world.change(&world.on(day), scope, &titled("Mine"));
+            world.lose_next(fault);
+            world.push();
+            world.back_up();
+            world
+        };
+        let refused = |world: &World| {
+            *lock(&world.shelf.always_stale) = true;
+            world.push();
+            *lock(&world.shelf.always_stale) = false;
+        };
+
+        let world = unanswered(Fault::LostBefore);
+        world.elsewhere(was, "SUMMARY:Theirs");
+        refused(&world);
+        world.elsewhere("SUMMARY:Theirs", "SUMMARY:Mine");
+        world.push();
+        world.settled();
+        world.try_undo();
+        world.push();
+        world.settled();
+        let theirs = SERIES.replace(was, "SUMMARY:Mine");
+        assert_eq!(world.contents(), [content(&theirs)], "{was}");
+
+        let world = unanswered(Fault::LostAfter);
+        refused(&world);
+        world.push();
+        world.settled();
+        world.undo();
+        world.push();
+        world.settled();
+        assert_eq!(world.contents(), [content(SERIES)], "{was}");
+    }
+}
+
+#[test]
+fn deleting_one_occurrence_is_undone_and_redone() {
+    series_both_ways(|world| world.drop_from(&world.on(15), Scope::ThisOne));
+}
+
+#[test]
+fn deleting_an_override_is_undone_and_redone() {
+    series_both_ways(|world| world.drop_from(&world.on(16), Scope::ThisOne));
+}
+
+#[test]
+fn deleting_this_and_following_is_undone_and_redone() {
+    series_both_ways(|world| world.drop_from(&world.on(16), Scope::ThisAndFollowing));
+}
+
+#[test]
+fn a_split_is_undone_and_redone() {
+    series_both_ways(|world| {
+        world.change(&world.on(15), Scope::ThisAndFollowing, &titled("Later"));
+    });
+}
+
+fn split_world() -> World {
+    let world = world();
+    world.seed_series();
+    world.change(&world.on(15), Scope::ThisAndFollowing, &titled("Later"));
+    world
+}
+
+#[test]
+fn a_split_is_not_undone_once_either_series_changed() {
+    for (path_of, from, to) in [
+        ("SUMMARY:Later", "SUMMARY:Later", "SUMMARY:Theirs"),
+        ("UID:s@tca", "RRULE:", "RRULE:INTERVAL=1;"),
+        // Not a field the Split touched.
+        ("UID:s@tca", "SUMMARY:Standup", "SUMMARY:Theirs"),
+    ] {
+        for known_here in [true, false] {
+            let world = split_world();
+            world.push();
+            world.settled();
+            let (path, raw) = lock(&world.shelf.events)
+                .iter()
+                .find(|(_, (_, raw))| raw.contains(path_of))
+                .map(|(path, (_, raw))| (path.clone(), raw.clone()))
+                .unwrap();
+            world.shelf.put(&path, &raw.replace(from, to));
+            if known_here {
+                world.sync();
+                assert_eq!(world.refused(), Refusal::Changed);
+                world.settled();
+            } else {
+                world.undo();
+                world.push();
+                assert_eq!(world.conflicts(), ["undo-clash"]);
+            }
+            assert_eq!(world.on_server().len(), 2);
+        }
+    }
+}
+
+#[test]
+fn a_rejoin_interrupted_at_either_write_loses_no_occurrence() {
+    for fault in [Fault::LostAfter, Fault::LostBefore] {
+        for write in 1..=2 {
+            for redo in [false, true] {
+                let world = split_world();
+                world.push();
+                world.undo();
+                if redo {
+                    world.push();
+                    world.redo();
+                }
+                let wanted = world.days();
+                assert_eq!(lock(&world.store).pending_changes().unwrap().len(), 1);
+                *lock(&world.shelf.fault_at) = write;
+                world.lose_next(fault);
+                world.push();
+                // Whatever landed, every day is still somewhere.
+                let there = world.on_server().join("");
+                assert!(there.contains("Hall"), "{there}");
+                assert_eq!(world.days(), wanted);
+                world.back_up();
+                let world = world.restarted();
+                assert_eq!(world.days(), wanted);
+                world.push();
+                world.push();
+                world.settled();
+                world.sync();
+                assert_eq!(world.days(), wanted);
+                assert_eq!(world.on_server().len(), if redo { 2 } else { 1 });
+            }
+        }
+    }
+}
+
+#[test]
+fn undo_behind_a_split_being_sent_joins_it_again() {
+    let world = split_world();
+    *lock(&world.shelf.hold_writes) = true;
+    std::thread::scope(|scope| {
+        let push = scope.spawn(|| world.push());
+        world.server.arrival();
+        world.undo();
+        assert_eq!(world.days(), SERIES_DAYS);
+        *lock(&world.shelf.hold_writes) = false;
+        world.server.release();
+        push.join().unwrap();
+    });
+    world.push();
+    world.settled();
+    assert_eq!(world.contents(), [content(SERIES)]);
+}
+
+#[test]
+fn a_half_finished_split_in_conflict_makes_undo_wait() {
+    let world = split_world();
+    world.lose_next(Fault::LostAfter);
+    world.push();
+    world.back_up();
+    world.push();
+    assert_eq!(world.conflicts().len(), 1);
+    let outcome = world.try_undo().outcome;
+    assert!(
+        matches!(
+            outcome,
+            UndoOutcome::Failed {
+                obstacle: Obstacle::Unsettled,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(world.undoable(), Some(ActionKind::Edit));
+    assert!(world.days().contains(&"19 09 Later".to_owned()));
+}
+
+#[test]
+fn another_excluded_occurrence_survives_the_undo_of_one() {
+    let world = world();
+    world.seed_series();
+    world.drop_from(&world.on(15), Scope::ThisOne);
+    world.push();
+    world.elsewhere(
+        "EXDATE:20261217T090000Z",
+        "EXDATE:20261217T090000Z,20261218T090000Z",
+    );
+    world.sync();
+    world.undo();
+    world.push();
+    world.settled();
+    assert_eq!(
+        world.days(),
+        [
+            "14 09 Standup",
+            "15 09 Standup",
+            "16 11 Special",
+            "19 09 Standup"
+        ]
+    );
+}
+
+#[test]
+fn an_override_or_end_changed_since_refuses_the_undo() {
+    let world = world();
+    world.seed_series();
+    world.change(&world.on(15), Scope::ThisOne, &titled("Once"));
+    world.push();
+    world.elsewhere("SUMMARY:Once", "SUMMARY:Theirs");
+    world.sync();
+    assert_eq!(world.refused(), Refusal::Changed);
+
+    let other = self::world();
+    other.seed_series();
+    other.drop_from(&other.on(18), Scope::ThisAndFollowing);
+    other.push();
+    let raw = other.on_server().remove(0);
+    let rule = raw.lines().find(|line| line.starts_with("RRULE")).unwrap();
+    other.elsewhere(rule, "RRULE:FREQ=DAILY;COUNT=2");
+    other.sync();
+    assert_eq!(other.refused(), Refusal::Changed);
+}
+
+#[test]
+fn moving_a_series_back_never_strands_an_override_made_since() {
+    let world = world();
+    world.seed_series();
+    let fields = EventFields {
+        start: Some("2026-12-14T13:00".into()),
+        end: Some("2026-12-14T14:00".into()),
+        ..EventFields::default()
+    };
+    world.change(&world.on(14), Scope::All, &fields);
+    world.push();
+    world.elsewhere(
+        "END:VCALENDAR",
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         RECURRENCE-ID:20261218T130000Z\r\nDTSTART:20261218T150000Z\r\n\
+         DTEND:20261218T160000Z\r\nSUMMARY:Theirs\r\nEND:VEVENT\r\nEND:VCALENDAR",
+    );
+    world.sync();
+    assert_eq!(world.refused(), Refusal::Changed);
+}
+
+/// Undoes or redoes the Split while its write is on the way, with the
+/// second write refused: half of it stands on the server.
+fn turned_behind_a_half_landed_push(world: &World, direction: Direction) {
+    *lock(&world.shelf.hold_writes) = true;
+    std::thread::scope(|scope| {
+        let push = scope.spawn(|| world.push());
+        world.server.arrival();
+        // The held write goes through, and the one after it is refused.
+        *lock(&world.shelf.fault_at) = 2;
+        *lock(&world.shelf.fault) = Some(Fault::Refused);
+        let outcome = world.turn(direction).outcome;
+        assert!(matches!(outcome, UndoOutcome::Done { .. }), "{outcome:?}");
+        *lock(&world.shelf.hold_writes) = false;
+        world.server.release();
+        push.join().unwrap();
+    });
+}
+
+/// The Calendar turns read-only before the first write of the Undo or Redo of
+/// a Split, or between its two.
+#[test]
+fn a_calendar_turned_read_only_keeps_a_half_done_undo_of_a_split() {
+    for (direction, nth) in [
+        (Direction::Undo, 1),
+        (Direction::Undo, 2),
+        (Direction::Redo, 1),
+        (Direction::Redo, 2),
+    ] {
+        let world = split_world();
+        world.push();
+        if direction == Direction::Redo {
+            world.undo();
+            world.push();
+        }
+        let before = world.days();
+        world.turn(direction);
+        let after = world.days();
+        *lock(&world.shelf.fault_at) = nth;
+        *lock(&world.shelf.fault) = Some(Fault::Forbidden);
+        world.push();
+        let shown = if nth == 1 { &before } else { &after };
+        assert_eq!(&world.days(), shown, "{direction:?} {nth}");
+        // Writing is allowed again.
+        world.push();
+        world.sync();
+        assert_eq!(&world.days(), shown, "{direction:?} {nth}");
+        assert_eq!(
+            world.on_server().len(),
+            if shown == &SERIES_DAYS { 1 } else { 2 }
+        );
+    }
+}
+
+#[test]
+fn an_undo_waits_behind_a_split_that_conflicts_half_done() {
+    let world = split_world();
+    turned_behind_a_half_landed_push(&world, Direction::Undo);
+    assert_eq!(world.conflicts().len(), 1);
+    let waiting = lock(&world.store).pending_changes().unwrap();
+    assert_eq!(waiting.len(), 2, "the Undo is still queued: {waiting:?}");
+    // Retrying the Split finishes it, and then the Undo takes it back.
+    contract::retry_pending_change(&lock(&world.store), waiting[0].id.raw()).unwrap();
+    world.push();
+    world.push();
+    world.settled();
+    assert_eq!(world.contents(), [content(SERIES)]);
+}
+
+#[test]
+fn a_redo_waits_behind_a_rejoin_that_conflicts_half_done() {
+    let world = split_world();
+    let after = world.days();
+    world.push();
+    world.undo();
+    turned_behind_a_half_landed_push(&world, Direction::Redo);
+    let waiting = lock(&world.store).pending_changes().unwrap();
+    assert_eq!(waiting.len(), 2, "both are still queued: {waiting:?}");
+    contract::retry_pending_change(&lock(&world.store), waiting[0].id.raw()).unwrap();
+    world.push();
+    world.push();
+    world.settled();
+    world.sync();
+    assert_eq!(world.days(), after);
+    assert_eq!(world.on_server().len(), 2);
+}
+
+#[test]
+fn a_rejoin_leaves_a_series_that_is_by_now_somebody_elses() {
+    let world = split_world();
+    world.push();
+    world.settled();
+    world.undo();
+    let theirs = "ORGANIZER:mailto:ann@example.org\r\n\
+        ATTENDEE:mailto:me@example.com\r\nX-KEEP:yes";
+    let path = "/cal/s.ics";
+    let raw = lock(&world.shelf.events)[path].1.clone();
+    world.shelf.put(path, &raw.replace("X-KEEP:yes", theirs));
+    world.push();
+    assert_eq!(world.conflicts(), ["read-only"]);
+    assert_eq!(world.on_server().len(), 2);
+}
+
+#[test]
+fn a_split_is_undone_and_redone_on_a_server_that_rewrites_events() {
+    let world = split_world();
+    *lock(&world.shelf.rewrites) = true;
+    for _ in 0..2 {
+        world.push();
+        world.sync();
+        world.undo();
+        world.push();
+        world.sync();
+        assert_eq!(world.days(), SERIES_DAYS);
+        world.redo();
+    }
+    world.push();
+    world.settled();
+    assert_eq!(world.on_server().len(), 2);
+}
+
+#[test]
+fn an_edit_right_behind_a_split_is_not_undone_with_it() {
+    for (first, from, to) in [
+        (true, "SUMMARY:Standup", "SUMMARY:Theirs"),
+        (false, "SUMMARY:Later", "SUMMARY:Theirs"),
+    ] {
+        let world = split_world();
+        *lock(&world.shelf.behind_put) = Some((from.into(), to.into()));
+        *lock(&world.shelf.behind_nth) = u32::from(!first);
+        world.push();
+        world.settled();
+        assert_eq!(world.refused(), Refusal::Changed, "{from}");
+        world.push();
+        assert!(world.on_server().iter().any(|raw| raw.contains(to)));
+    }
+}
+
+#[test]
+fn a_split_is_not_undone_without_an_etag_to_guard_the_delete() {
+    let world = split_world();
+    world.push();
+    world.undo();
+    *lock(&world.shelf.no_etags) = true;
+    world.push();
+    assert_eq!(world.on_server().len(), 2);
+    *lock(&world.shelf.no_etags) = false;
+    world.push();
+    world.settled();
+    assert_eq!(world.on_server().len(), 1);
+}
+
+#[test]
+fn an_interrupted_rejoin_is_not_discarded_half_done() {
+    let world = split_world();
+    world.push();
+    world.undo();
+    let change = lock(&world.store).pending_changes().unwrap()[0].id.raw();
+    *lock(&world.shelf.fault_at) = 2;
+    world.lose_next(Fault::LostBefore);
+    world.push();
+    contract::discard_pending_change(&mut lock(&world.store), change).unwrap_err();
+    world.back_up();
+    world.push();
+    world.settled();
+    assert_eq!(world.contents(), [content(SERIES)]);
+}
+
+#[test]
+fn a_rejoin_never_sent_or_in_conflict_can_be_discarded() {
+    for sent in [false, true] {
+        let world = split_world();
+        world.push();
+        world.undo();
+        if sent {
+            *lock(&world.shelf.fault_at) = 2;
+            *lock(&world.shelf.fault) = Some(Fault::Refused);
+            world.push();
+            assert_eq!(world.conflicts().len(), 1);
+        }
+        let change = lock(&world.store).pending_changes().unwrap()[0].id.raw();
+        contract::discard_pending_change(&mut lock(&world.store), change).unwrap();
+        world.settled();
+    }
+}
+
+/// The Undo of a Split takes two writes: whatever becomes of either, no
+/// Occurrence is lost or shown twice, and Redo splits the Series again.
+#[test]
+fn a_disturbed_undo_of_a_split_loses_and_doubles_nothing() {
+    for (fault, nth) in [
+        (Fault::Queued, 1),
+        (Fault::Stale, 1),
+        (Fault::Stale, 2),
+        (Fault::Queued, 2),
+        (Fault::LostAfter, 2),
+    ] {
+        let world = split_world();
+        world.push();
+        let split = world.days();
+        world.undo();
+        *lock(&world.shelf.fault_at) = nth;
+        world.lose_next(fault);
+        for _ in 0..2 {
+            world.push();
+            world.back_up();
+        }
+        world.settled();
+        world.sync();
+        assert_eq!(world.days(), SERIES_DAYS);
+        world.redo();
+        world.push();
+        world.settled();
+        world.sync();
+        assert_eq!(world.days(), split);
+    }
+}
+
+#[test]
+fn an_edit_of_the_new_series_while_its_undo_is_sent_is_not_deleted() {
+    let world = split_world();
+    world.push();
+    world.undo();
+    *lock(&world.shelf.behind_put) = Some(("SUMMARY:Later".into(), "SUMMARY:Theirs".into()));
+    world.push();
+    assert_eq!(world.conflicts(), ["undo-clash"]);
+    assert!(
+        world
+            .on_server()
+            .iter()
+            .any(|raw| raw.contains("SUMMARY:Theirs"))
+    );
+}
+
+/// RFC 4791 has a server that rewrites an Event leave the ETag out.
+#[test]
+fn a_split_is_undone_where_rewritten_events_come_without_an_etag() {
+    let world = split_world();
+    world.push();
+    *lock(&world.shelf.rewrites) = true;
+    *lock(&world.shelf.unnamed) = true;
+    world.undo();
+    world.push();
+    world.settled();
+    let server = world.on_server();
+    assert_eq!(server.len(), 1, "{server:?}");
+    assert!(server[0].contains("SUMMARY:Special"), "{server:?}");
+}
+
+/// A server may write the time an Override stands for in another zone.
+#[test]
+fn an_edit_of_an_occurrence_is_undone_and_redone_where_its_override_is_respelled() {
+    for special in [false, true] {
+        let world = world();
+        let mut series = SERIES
+            .replace(
+                "DTSTART:20261214T090000Z",
+                "DTSTART;TZID=Europe/Berlin:20261214T100000",
+            )
+            .replace(
+                "DTEND:20261214T100000Z",
+                "DTEND;TZID=Europe/Berlin:20261214T110000",
+            );
+        let id = if special {
+            const HERE: &str = "RECURRENCE-ID;TZID=Europe/Berlin:20261216T100000";
+            series = series.replace("RECURRENCE-ID:20261216T090000Z", HERE);
+            *lock(&world.shelf.moves_zone) = Some((HERE, "RECURRENCE-ID:20261216T090000Z"));
+            "20261216T100000"
+        } else {
+            *lock(&world.shelf.moves_zone) = Some((
+                "RECURRENCE-ID;TZID=Europe/Berlin:20261215T100000",
+                "RECURRENCE-ID:20261215T090000Z",
+            ));
+            "20261215T100000"
+        };
+        let etag = world.shelf.put("/cal/s.ics", &series);
+        lock(&world.store)
+            .record_server_copy(
+                world.cal,
+                "/cal/s.ics",
+                Some(&format!("\"{etag}\"")),
+                series.as_bytes(),
+            )
+            .unwrap();
+        let id = OccurrenceId {
+            recurrence_id: Some(id.into()),
+            ..world.id("s@tca")
+        };
+        assert_eq!(world.days(), SERIES_DAYS);
+        world.change(&id, Scope::ThisOne, &titled("Mine"));
+        world.push();
+        let edited = world.days();
+        assert_ne!(edited, SERIES_DAYS);
+        for _ in 0..2 {
+            world.undo();
+            assert_eq!(world.days(), SERIES_DAYS);
+            world.push();
+            world.settled();
+            world.sync();
+            assert_eq!(world.days(), SERIES_DAYS);
+            world.redo();
+            world.push();
+            world.settled();
+            world.sync();
+            assert_eq!(world.days(), edited);
+        }
+    }
+}
+
+/// A Split undone on the server and done again here.
+fn split_again() -> World {
+    let world = split_world();
+    world.push();
+    world.undo();
+    world.push();
+    world.redo();
+    world
+}
+
+#[test]
+fn a_new_series_whose_answer_was_lost_on_redo_follows_the_server() {
+    let world = split_again();
+    world.lose_next(Fault::LostAfter);
+    world.push();
+    world.back_up();
+    world.push();
+    world.settled();
+    world.elsewhere("SUMMARY:Later", "SUMMARY:Theirs");
+    world.sync();
+    assert!(world.days().contains(&"15 09 Theirs".into()));
+}
+
+#[test]
+fn a_new_series_deleted_before_its_redo_is_sent_is_deleted_there() {
+    let world = split_again();
+    let changes = lock(&world.store).pending_changes().unwrap();
+    let tail = changes[0].intent["tail"].as_str().unwrap();
+    let uid = tail.lines().find_map(|line| line.strip_prefix("UID:"));
+    world.drop_from(&world.id(uid.unwrap()), Scope::All);
+    world.push();
+    world.push();
+    world.settled();
+    assert_eq!(world.on_server().len(), 1);
+    assert_eq!(world.days(), ["14 09 Standup"]);
+}
+
+/// Another Event took the place of the new Series right behind its upload.
+#[test]
+fn a_redo_of_a_split_keeps_the_old_series_if_the_new_one_is_not_there() {
+    let world = split_again();
+    let changes = lock(&world.store).pending_changes().unwrap();
+    let tail = changes[0].intent["tail"].as_str().unwrap();
+    let uid = tail.lines().find(|line| line.starts_with("UID:")).unwrap();
+    *lock(&world.shelf.behind_put) = Some((uid.into(), "UID:other@tca".into()));
+    world.push();
+    assert_eq!(world.conflicts(), [tca_core::pending::UNDO_CLASH]);
+    let whole = |raw: &String| raw.contains("UID:s@tca") && raw.contains("COUNT=6");
+    assert!(world.on_server().iter().any(whole));
+}
+
+#[test]
+fn a_split_is_done_again_where_the_restored_override_was_rewritten() {
+    let world = split_world();
+    world.push();
+    let split = world.days();
+    *lock(&world.shelf.rewrites) = true;
+    world.undo();
+    world.push();
+    world.settled();
+    world.redo();
+    world.push();
+    world.settled();
+    world.sync();
+    assert_eq!(world.days(), split);
+}
+
+/// What the server made of the first write is kept if the second one fails.
+#[test]
+fn a_split_sent_in_two_goes_on_a_server_that_rewrites_events() {
+    let world = split_world();
+    *lock(&world.shelf.rewrites) = true;
+    let interrupted = |world: &World| {
+        *lock(&world.shelf.fault_at) = 2;
+        world.lose_next(Fault::LostBefore);
+        world.push();
+        world.back_up();
+        world.push();
+        world.settled();
+        world.sync();
+    };
+    interrupted(&world);
+    let split = world.days();
+    for _ in 0..2 {
+        world.undo();
+        world.push();
+        world.sync();
+        assert_eq!(world.days(), SERIES_DAYS);
+        world.redo();
+        interrupted(&world);
+        assert_eq!(world.days(), split);
+    }
+}
+
+#[test]
+fn a_redo_of_a_split_sent_in_two_goes_knows_what_the_server_made_of_the_first() {
+    let world = split_world();
+    world.push();
+    let split = world.days();
+    world.undo();
+    world.push();
+    world.redo();
+    *lock(&world.shelf.rewrites) = true;
+    *lock(&world.shelf.fault_at) = 2;
+    world.lose_next(Fault::LostBefore);
+    world.push();
+    world.back_up();
+    world.push();
+    world.settled();
+    world.sync();
+    assert_eq!(world.days(), split);
+    world.undo();
+    world.push();
+    world.settled();
+    assert_eq!(world.days(), SERIES_DAYS);
+}
+
+/// The new Series has nothing but the change that is cancelled to bring it
+/// to the server.
+#[test]
+fn deleting_the_old_half_of_an_unsent_split_done_again_keeps_the_new_one() {
+    let world = world();
+    contract::import_ics(
+        &mut lock(&world.store),
+        world.cal.raw(),
+        SERIES.as_bytes(),
+        "UTC",
+    )
+    .unwrap();
+    world.change(&world.on(15), Scope::ThisAndFollowing, &titled("Later"));
+    world.undo();
+    world.redo();
+    world.drop_from(&world.on(14), Scope::All);
+    let left = world.days();
+    world.push();
+    world.settled();
+    assert_eq!(world.on_server().len(), 1);
+    assert_eq!(world.days(), left);
 }
