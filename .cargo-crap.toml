@@ -1,0 +1,30 @@
+# Copyright 2026 hrzlgnm
+# SPDX-License-Identifier: MIT
+
+# Functions the CRAP gate in CI skips. The gate fails a pull request that
+# touches any function above the threshold, however small the change, and most
+# of these can't pass until they are split. Take a function off the list once
+# it scores within the threshold; don't add new ones.
+#
+# An entry matches the function's name in every file.
+allow = [
+    # Sync
+    "Sync::push_delete",
+    "Sync::push_edit",
+    "Sync::push_move",
+    "Sync::push_rejoin",
+    "Sync::push_split",
+    "Sync::replay",
+    # Pending changes and their storage
+    "Intent::from_stored",
+    "Store::build_reminder_rows",
+    "Store::pending_changes",
+    "discard_change_inner",
+    # Contract and Undo
+    "create",
+    "retry_reply",
+    "reverse",
+    # Time tracking
+    "book_locked",
+    "update_time_entry_locked",
+]
