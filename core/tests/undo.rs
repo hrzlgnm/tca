@@ -3006,6 +3006,191 @@ fn only_what_attendees_see_of_an_occurrence_makes_its_undo_a_revision() {
 }
 
 /// Nobody was asked yet, so nobody is asked again.
+/// The Series with one Occurrence marked by the user, which made an Override.
+fn marked_occurrence() -> World {
+    let world = meeting_world(&SERIES.replace("SUMMARY:", &format!("{ME}SUMMARY:")));
+    let mark = EventFields {
+        categories: Some(vec!["Deep work".into()]),
+        ..EventFields::default()
+    };
+    world.change(&world.on(15), Scope::ThisOne, &mark);
+    world.push();
+    world.settled();
+    world
+}
+
+/// What the Override of the 15th says, or the Series if there is none.
+fn on_the_15th(world: &World) -> String {
+    let raw = world.on_server().remove(0).replace("\r\n ", "");
+    let mut all = raw.split("BEGIN:VEVENT").skip(1);
+    let series = all.next().unwrap().to_owned();
+    all.find(|one| one.contains("RECURRENCE-ID:20261215"))
+        .map_or(series, str::to_owned)
+}
+
+#[test]
+fn a_mark_done_again_takes_the_answers_and_the_revision_of_the_series() {
+    let world = marked_occurrence();
+    let revision = sequence(&on_the_15th(&world));
+    assert!(revision > 0);
+    world.undo();
+    world.push();
+    world.elsewhere("PARTSTAT=DECLINED", "PARTSTAT=TENTATIVE");
+    world.sync();
+    world.redo();
+    world.push();
+    world.settled();
+    let marked = on_the_15th(&world);
+    assert!(marked.contains("Deep work"));
+    assert!(
+        marked.contains("TENTATIVE") && !marked.contains("DECLINED"),
+        "{marked}"
+    );
+    assert_eq!(sequence(&marked), revision);
+}
+
+#[test]
+fn an_answer_for_one_occurrence_outlives_the_undo_of_its_mark() {
+    for lost in [None, Some(Fault::LostAfter), Some(Fault::LostBefore)] {
+        for sent in [false, true] {
+            let world = marked_occurrence();
+            let marked = on_the_15th(&world);
+            world.elsewhere(
+                &marked_answer(&world, "DECLINED"),
+                &marked_answer(&world, "TENTATIVE"),
+            );
+            world.sync();
+            assert!(marked.contains("DECLINED"));
+            assert!(!notifies(&world.try_undo().outcome));
+            if let Some(fault) = lost {
+                world.lose_next(fault);
+                world.push();
+                world.back_up();
+            }
+            if sent {
+                world.push();
+                world.settled();
+                world.sync();
+                let left = on_the_15th(&world);
+                assert!(
+                    left.contains("RECURRENCE-ID") && left.contains("TENTATIVE"),
+                    "{left}"
+                );
+                assert!(!left.contains("Deep work"));
+            }
+            assert!(!notifies(&world.turn(Direction::Redo).outcome));
+            world.push();
+            world.push();
+            world.settled();
+            let again = on_the_15th(&world);
+            assert!(
+                again.contains("Deep work") && again.contains("TENTATIVE"),
+                "{again}"
+            );
+            assert_eq!(
+                world.on_server()[0]
+                    .matches("RECURRENCE-ID:20261215")
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+/// The Override of the 15th as the server has it, with Bob's answer there.
+fn marked_answer(world: &World, answer: &str) -> String {
+    let raw = world.on_server().remove(0);
+    let at = raw.find("RECURRENCE-ID:20261215").unwrap();
+    let from = raw[..at].rfind("BEGIN:VEVENT").unwrap();
+    let to = at + raw[at..].find("END:VEVENT").unwrap();
+    raw[from..to].replace("PARTSTAT=DECLINED", &format!("PARTSTAT={answer}"))
+}
+
+#[test]
+fn a_mark_on_an_occurrence_is_no_news_where_its_override_is_respelled() {
+    let world = meeting_world(
+        &SERIES
+            .replace("SUMMARY:", &format!("{ME}SUMMARY:"))
+            .replace(
+                "DTSTART:20261214T090000Z",
+                "DTSTART;TZID=Europe/Berlin:20261214T100000",
+            )
+            .replace(
+                "DTEND:20261214T100000Z",
+                "DTEND;TZID=Europe/Berlin:20261214T110000",
+            ),
+    );
+    *lock(&world.shelf.moves_zone) = Some((
+        "RECURRENCE-ID;TZID=Europe/Berlin:20261215T100000",
+        "RECURRENCE-ID:20261215T090000Z",
+    ));
+    let id = OccurrenceId {
+        recurrence_id: Some("20261215T100000".into()),
+        ..world.id("s@tca")
+    };
+    let mark = EventFields {
+        categories: Some(vec!["Deep work".into()]),
+        ..EventFields::default()
+    };
+    world.change(&id, Scope::ThisOne, &mark);
+    world.push();
+    let before = sequence(&world.on_server()[0]);
+    for direction in [Direction::Undo, Direction::Redo] {
+        assert!(!notifies(&world.turn(direction).outcome), "{direction:?}");
+        world.push();
+        world.settled();
+        assert_eq!(sequence(&world.on_server()[0]), before);
+    }
+}
+
+/// The same Meeting in another Calendar was never sent from there.
+#[test]
+fn a_meeting_restored_in_one_calendar_was_not_cancelled_in_another() {
+    let world = meeting_world(&meeting());
+    let other = lock(&world.store)
+        .add_calendar(world.account, "/other/", "Other")
+        .unwrap();
+    world.delete(&world.id("m@tca"));
+    world.push();
+    world.undo();
+    world.push();
+    contract::import_ics(
+        &mut lock(&world.store),
+        other.raw(),
+        meeting().as_bytes(),
+        "UTC",
+    )
+    .unwrap();
+    world.delete(&OccurrenceId {
+        calendar_id: other.raw(),
+        ..world.id("m@tca")
+    });
+    assert!(!notifies(&world.try_undo().outcome));
+    let back = lock(&world.store)
+        .local_event(other, "m@tca")
+        .unwrap()
+        .unwrap();
+    let raw = String::from_utf8(back.event.to_bytes()).unwrap();
+    assert!(!raw.contains("NEEDS-ACTION"), "{raw}");
+}
+
+#[test]
+fn an_import_of_nothing_but_the_meetings_of_others_is_not_reversible() {
+    let world = world();
+    let theirs = vevent("i@tca", &format!("SUMMARY:Theirs\r\n{THEIRS}"));
+    contract::import_ics(
+        &mut lock(&world.store),
+        world.cal.raw(),
+        theirs.as_bytes(),
+        "UTC",
+    )
+    .unwrap();
+    world.push();
+    let undo = lock(&world.store).history().state().undo.unwrap();
+    assert!(!undo.reversible);
+    assert_eq!(world.refused(), Refusal::Unsupported);
+}
+
 #[test]
 fn a_meeting_that_was_never_sent_comes_back_as_it_was() {
     let acts: [fn(&World); 2] = [

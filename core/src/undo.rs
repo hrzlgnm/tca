@@ -230,7 +230,7 @@ pub(crate) fn split(store: &Store, before: &LocalEvent, tail_uid: &str, change: 
 pub(crate) fn deleted(store: &Store, event: &LocalEvent, change: Option<ChangeId>) {
     let step = own(store, event.calendar, &event.event).then(|| {
         let raw = text(&event.event);
-        if change.is_some() || store.was_revived(event.event.uid()) {
+        if change.is_some() || store.was_revived(event.calendar, event.event.uid()) {
             Step::Removed(raw)
         } else {
             Step::Dropped(raw)
@@ -291,9 +291,13 @@ pub(crate) fn imported(
             change: Some(change),
         })
         .collect::<Vec<Part>>();
-    store
-        .history()
-        .record(Domain::Calendar, ActionKind::Import, title, Some(parts));
+    let ours = parts.iter().any(|part| !matches!(part.step, Step::Theirs));
+    store.history().record(
+        Domain::Calendar,
+        ActionKind::Import,
+        title,
+        ours.then_some(parts),
+    );
 }
 
 /// Forgets the action a discarded change carried: it never took effect.
@@ -708,7 +712,7 @@ fn reverse(store: &mut Store, part: &Part) -> Result<(Part, bool), Stop> {
                     if let Step::Created(raw) = &part.step
                         && !conflict
                         && change.reverses.is_none()
-                        && !store.was_revived(&part.uid)
+                        && !store.was_revived(part.calendar, &part.uid)
                     {
                         turned.step = Step::Dropped(raw.clone());
                     }
@@ -739,7 +743,7 @@ fn reverse(store: &mut Store, part: &Part) -> Result<(Part, bool), Stop> {
             let raw = match part.step {
                 Step::Dropped(_) => raw.clone(),
                 _ => {
-                    store.note_revived(&part.uid);
+                    store.note_revived(part.calendar, &part.uid);
                     brought_back(raw)
                 }
             };

@@ -123,7 +123,7 @@ impl Patch {
         let mut fields: Vec<Field> = earlier
             .fields
             .iter()
-            .filter(|field| value_in(now, field).is_some_and(|now| same(&now, &field.after)))
+            .filter(|field| earlier.holds(now, field, &field.after) == Some(true))
             .cloned()
             .collect();
         for field in &self.fields {
@@ -156,7 +156,7 @@ impl Patch {
             patch
                 .fields
                 .iter()
-                .all(|field| value_in(event, field).is_some_and(|now| same(&now, &field.after)))
+                .all(|field| patch.holds(event, field, &field.after) == Some(true))
         })
     }
 
@@ -230,11 +230,10 @@ impl Patch {
         let patch = self.respelled(event)?;
         let mut missing = Vec::new();
         for field in &patch.fields {
-            let now = value_in(event, field).ok_or(Clash)?;
-            if same(&now, &field.after) {
+            if patch.holds(event, field, &field.after).ok_or(Clash)? {
                 continue;
             }
-            if !same(&now, &field.before) {
+            if patch.holds(event, field, &field.before) != Some(true) {
                 return Err(Clash);
             }
             missing.push(field);
@@ -250,13 +249,22 @@ impl Patch {
             .map(|field| parsed(&field.after).ok_or(Clash))
             .collect::<Result<Vec<_>, _>>()?;
         // An Override that was cancelled asks its attendees anew.
-        let returns = missing
-            .iter()
-            .any(|field| field.name == WHEN || field.name.starts_with(EXCLUDED));
+        let returns = missing.iter().any(|field| field.replans());
         let was = event.clone();
         for (field, mut items) in missing.iter().zip(items) {
+            if let Some(key) = &field.at
+                && field.name == OVERRIDE
+                && items.is_empty()
+                && !returns
+            {
+                items = event.answered_since(key, &field.before);
+            }
             let there = match &field.at {
-                Some(key) => event.override_at(key),
+                // Without an Override the Occurrence is the Series'.
+                Some(key) => event.override_at(key).or_else(|| {
+                    let series = event.edited().filter(|one| !has_recurrence_id(one));
+                    series.filter(|_| !returns)
+                }),
                 None => event.edited(),
             };
             settle_answers(&mut items, there, returns);
@@ -274,6 +282,19 @@ impl Patch {
         }
         event.revised_since(&was);
         Ok(())
+    }
+
+    /// Whether `event` holds `value` for `field`, or `None` when the Override
+    /// it is in is not there. An Override that only keeps an answer counts as
+    /// none, unless this patch cancels or moves Occurrences.
+    fn holds(&self, event: &EventResource, field: &Field, value: &[String]) -> Option<bool> {
+        let none = |key| {
+            field.name == OVERRIDE
+                && value.is_empty()
+                && !self.fields.iter().any(Field::replans)
+                && event.only_answers(key)
+        };
+        Some(same(&value_in(event, field)?, value) || field.at.as_deref().is_some_and(none))
     }
 
     /// Whether every Override and excluded Occurrence of `event` is one this
@@ -300,6 +321,11 @@ impl Patch {
 }
 
 impl Field {
+    /// Whether it changes which Occurrences there are, or when.
+    fn replans(&self) -> bool {
+        self.name == WHEN || self.name.starts_with(EXCLUDED)
+    }
+
     /// Whether it changes the start that Overrides are counted from.
     fn moves_the_start(&self) -> bool {
         let start = |lines: &[String]| {
@@ -346,19 +372,24 @@ impl EventResource {
         })
     }
 
-    /// Puts an Override's lines in, or takes it out when there are none.
+    /// Puts an Override's lines in place of those it has, or takes it out
+    /// when there are none.
     fn write_override(&mut self, key: &str, mut items: Vec<IcalItem<'static>>) {
+        let there = self.override_at(key).cloned();
+        self.cst.items.retain(|item| {
+            !matches!(item, IcalItem::Component(child)
+                if is_vevent(child) && key_of(child).as_deref() == Some(key))
+        });
         if items.is_empty() {
-            self.cst.items.retain(|item| {
-                !matches!(item, IcalItem::Component(child)
-                    if is_vevent(child) && key_of(child).as_deref() == Some(key))
-            });
             return;
         }
-        // Every VEVENT needs a DTSTAMP, and no patch carries one.
-        let mut component = self.primary_mut().clone();
-        let stamp = prop_line(&component, "DTSTAMP").cloned();
-        items.splice(0..0, stamp.map(IcalItem::Prop));
+        // Every VEVENT needs a DTSTAMP, and its revision unless that is the
+        // first. No patch carries either.
+        let mut component = there.unwrap_or_else(|| self.primary_mut().clone());
+        let kept = ["DTSTAMP", "SEQUENCE"]
+            .iter()
+            .filter_map(|name| prop_line(&component, name).cloned());
+        items.splice(0..0, kept.map(IcalItem::Prop).collect::<Vec<_>>());
         component.items = items;
         let last = self
             .cst
@@ -407,11 +438,65 @@ impl EventResource {
         if self.override_at(key).is_some() {
             return None;
         }
+        self.generated(key).as_ref().map(shared)
+    }
+
+    /// The Override that changes nothing of what the Series gives for the
+    /// Occurrence `key` names, whatever Override stands there.
+    fn generated(&self, key: &str) -> Option<IcalCst<'static>> {
         let mut event = self.clone();
+        event.write_override(key, Vec::new());
+        let others = event.vevents().count();
         event
             .apply_override(key.rsplit(':').next()?, &Changes::default())
             .ok()?;
-        event.override_at(key).map(shared)
+        let mut made = event.vevents().nth(others)?.clone();
+        // Named as `key` does it: a server may write the time in another zone.
+        let named = parsed(&[key.to_owned()])?.pop()?;
+        let line = made.items.iter_mut().find(|item| {
+            matches!(item, IcalItem::Prop(line)
+                if line.name.get().eq_ignore_ascii_case("RECURRENCE-ID"))
+        })?;
+        *line = named;
+        Some(made)
+    }
+
+    /// Whether the Override at `key` says nothing the Series does not, but
+    /// for what its attendees answered.
+    fn only_answers(&self, key: &str) -> bool {
+        self.override_at(key).is_some_and(|there| {
+            self.generated(key)
+                .is_some_and(|made| content(&made) == content(there))
+        })
+    }
+
+    /// What has to stay of the Override at `key` when it goes: attendees who
+    /// answered for this Occurrence alone since it read `before`.
+    fn answered_since(&self, key: &str, before: &[String]) -> Vec<IcalItem<'static>> {
+        let (Some(there), Some(mut made)) = (self.override_at(key), self.generated(key)) else {
+            return Vec::new();
+        };
+        let before = parsed(before).unwrap_or_default();
+        let mut answered = false;
+        for item in &mut made.items {
+            let IcalItem::Prop(line) = item else { continue };
+            if !is_attendee(line) {
+                continue;
+            }
+            let who = address(line);
+            if let (Some(now), Some(was)) = (attendee(&there.items, &who), attendee(&before, &who))
+                && answer(now) != answer(was)
+                && answer(now) != answer(line)
+            {
+                take_answer(line, now);
+                answered = true;
+            }
+        }
+        if answered {
+            parsed(&all_lines(&made)).unwrap_or_default()
+        } else {
+            Vec::new()
+        }
     }
 
     pub(crate) fn last_sequence(&self) -> u32 {
@@ -469,6 +554,30 @@ fn address(line: &IcalLine<'_>) -> String {
     bare_address(line.raw_value_str().trim()).to_ascii_lowercase()
 }
 
+fn attendee<'a>(items: &'a [IcalItem<'static>], who: &str) -> Option<&'a IcalLine<'static>> {
+    items.iter().find_map(|item| match item {
+        IcalItem::Prop(line) if is_attendee(line) && address(line) == who => Some(line),
+        _ => None,
+    })
+}
+
+/// What an attendee's line says they answered.
+fn answer(line: &IcalLine<'_>) -> Vec<String> {
+    let params = line.params.iter();
+    let mut answer: Vec<String> = params
+        .filter(|param| is_answer(param.name.get()))
+        .map(|param| param.to_string().to_ascii_uppercase())
+        .collect();
+    answer.sort();
+    answer
+}
+
+fn take_answer(line: &mut IcalLine<'static>, from: &IcalLine<'static>) {
+    line.params.retain(|param| !is_answer(param.name.get()));
+    let answer = from.params.iter().filter(|one| is_answer(one.name.get()));
+    line.params.extend(answer.cloned());
+}
+
 /// Gives the attendees in `items`, about to be written, the answers they
 /// have in `there`, the component they go to. One that is not in it was
 /// cancelled, and so was everybody if the whole component `returns`: those
@@ -490,18 +599,8 @@ fn settle_answers(
         if !is_attendee(line) || address(line) == organizer {
             continue;
         }
-        let now = there.and_then(|there| {
-            there.items.iter().find_map(|item| match item {
-                IcalItem::Prop(one) if is_attendee(one) && address(one) == address(line) => {
-                    Some(one)
-                }
-                _ => None,
-            })
-        });
-        if let Some(now) = now {
-            line.params.retain(|param| !is_answer(param.name.get()));
-            let answer = now.params.iter().filter(|one| is_answer(one.name.get()));
-            line.params.extend(answer.cloned());
+        if let Some(now) = there.and_then(|there| attendee(&there.items, &address(line))) {
+            take_answer(line, now);
         } else if there.is_some() || returns {
             set_param::<PARTSTAT>(line, "NEEDS-ACTION");
             set_param::<RSVP>(line, "TRUE");
