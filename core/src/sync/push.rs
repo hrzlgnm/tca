@@ -2697,7 +2697,7 @@ fn keep_refused_meeting(
     let hosted = {
         let store = lock(store);
         let mut copies = vec![store.server_copy(calendar.id, &change.target.href)?];
-        if let Some(Intent::Split { href, .. }) = &intent {
+        if let Some(Intent::Split { href, .. } | Intent::Rejoin { href, .. }) = &intent {
             copies.push(store.server_copy(calendar.id, href)?);
         }
         store

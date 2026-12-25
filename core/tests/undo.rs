@@ -16,9 +16,10 @@ use std::{
 
 use jiff::{Timestamp, tz::TimeZone};
 use tca_core::{
+    attendees::{AttendeeInput, AttendeesEdit},
     contract::{self, EventFields, NewEvent, OccurrenceId, Scope},
     history::{ActionKind, Direction, Obstacle, Refusal, UndoOutcome},
-    ical::{RecurrenceChange, When},
+    ical::{AttendeeRole, RecurrenceChange, When},
     mutex::lock,
     store::{AccountId, CalendarId, ChangeState, NewAccount, Store},
     sync::{Credentials, PushReport, Sync},
@@ -136,6 +137,9 @@ fn world() -> World {
         };
         if fault == Some(Fault::Refused) {
             return Some(Reply::new(400, ""));
+        }
+        if fault == Some(Fault::Forbidden) {
+            return Some(Reply::new(403, ""));
         }
         if fault == Some(Fault::Forbidden) {
             return Some(Reply::new(403, ""));
@@ -3093,6 +3097,53 @@ fn a_series_with_attendees_is_undone_in_every_scope() {
             assert!(notifies(&world.turn(Direction::Redo).outcome), "{at}");
             assert_eq!(world.days(), after, "{at}");
         }
+    }
+}
+
+/// Attendees of the new Series alone make it a Meeting, so its refusal is
+/// about them too.
+#[test]
+fn a_refused_new_series_with_attendees_reverts_no_other_change() {
+    for direction in [Direction::Undo, Direction::Redo] {
+        let world = meeting_world(SERIES);
+        let other = world.seed("a@tca");
+        let ann = AttendeeInput {
+            address: "ann@example.org".into(),
+            name: None,
+            role: AttendeeRole::Required,
+        };
+        world.change(
+            &world.on(15),
+            Scope::ThisAndFollowing,
+            &EventFields {
+                attendees: Some(AttendeesEdit {
+                    before: Vec::new(),
+                    after: vec![ann],
+                }),
+                ..EventFields::default()
+            },
+        );
+        world.push();
+        // The Undo deletes the new Series last, the Redo creates it first.
+        let mut write = 2;
+        if direction == Direction::Redo {
+            world.undo();
+            world.push();
+            write = 1;
+        }
+        world.settled();
+        world.turn(direction);
+        world.retitle(&other, "Retro");
+        *lock(&world.shelf.fault_at) = write;
+        *lock(&world.shelf.fault) = Some(Fault::Forbidden);
+        world.push();
+        assert_eq!(
+            world.conflicts(),
+            [tca_core::pending::SCHEDULING_REFUSED],
+            "{direction:?}"
+        );
+        world.push();
+        assert!(world.on_server().join("").contains("SUMMARY:Retro"));
     }
 }
 
