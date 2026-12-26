@@ -53,10 +53,19 @@ impl TrayStatus {
         let _ = self
             .status
             .set_text(if syncing { "Syncing…" } else { "Idle" });
-        let _ = self
-            .tray
-            .set_tooltip(Some(tooltip_text(self.display_name, syncing)));
+        set_tooltip(&self.tray, &tooltip_text(self.display_name, syncing));
     }
+}
+
+/// Applies the tooltip text through the platform's tray property. On Linux
+/// the `linux-ksni` backend maps the SNI title into both the item title and
+/// the tooltip title, which is what hosts such as Quickshell read; its
+/// `tooltip` property alone only fills the tooltip description.
+fn set_tooltip(tray: &TrayIcon<Wry>, text: &str) {
+    #[cfg(target_os = "linux")]
+    let _ = tray.set_title(Some(text));
+    #[cfg(not(target_os = "linux"))]
+    let _ = tray.set_tooltip(Some(text));
 }
 
 /// Builds the tray icon and its menu, manages the live pieces and wires the
@@ -74,7 +83,6 @@ pub fn start(app: &tauri::App, display_name: &'static str) -> tauri::Result<()> 
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip(display_name)
         .on_menu_event(|app, event| match event.id.as_ref() {
             SHOW_ID => show_main_window(app),
             SYNC_ID => {
@@ -98,6 +106,14 @@ pub fn start(app: &tauri::App, display_name: &'static str) -> tauri::Result<()> 
                 toggle_main_window(tray.app_handle());
             }
         });
+    #[cfg(target_os = "linux")]
+    {
+        tray = tray.title(display_name);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        tray = tray.tooltip(display_name);
+    }
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
