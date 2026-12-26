@@ -6125,6 +6125,89 @@ SUMMARY:Last Friday\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     assert!(summary.contains("3 times"), "{summary}");
 }
 
+/// Nothing a rule says is dropped from its sentence, however unusual.
+#[test]
+fn every_part_of_a_rule_is_told_in_words() {
+    let f = fixture();
+    for (rule, sentence) in [
+        (
+            "FREQ=SECONDLY;INTERVAL=90;COUNT=2",
+            "Every 90 seconds, 2 times",
+        ),
+        ("FREQ=MINUTELY;COUNT=2", "Every minute, 2 times"),
+        ("FREQ=HOURLY;COUNT=2", "Every hour, 2 times"),
+        (
+            "FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=-1;COUNT=2",
+            "Monthly on Mon, Tue, position -1, 2 times",
+        ),
+        (
+            "FREQ=DAILY;UNTIL=20261220T100000Z",
+            "Daily, until 20 Dec 2026",
+        ),
+        (
+            "FREQ=DAILY;UNTIL=20261220T095900Z",
+            "Daily, until 20 Dec 2026 at 09:59",
+        ),
+        ("FREQ=MONTHLY;BYDAY=-1TU", "Monthly on the last Tuesday"),
+        (
+            "FREQ=MONTHLY;BYDAY=3TU,1WE",
+            "Monthly on the 3rd Tuesday, the 1st Wednesday",
+        ),
+        (
+            "FREQ=MONTHLY;BYMONTHDAY=15,-1,-3",
+            "Monthly on day 15, the last day, 3 days from the end",
+        ),
+        ("FREQ=YEARLY;BYMONTH=3,12", "Yearly in March, December"),
+        (
+            "FREQ=DAILY;BYHOUR=10,11;BYMINUTE=0,30;BYSECOND=0,15",
+            "Daily, hours 10, 11, minutes 0, 30, seconds 0, 15",
+        ),
+        (
+            "FREQ=YEARLY;BYYEARDAY=1,349",
+            "Yearly, days of the year 1, 349",
+        ),
+        (
+            "FREQ=YEARLY;BYWEEKNO=20,51;BYDAY=TU",
+            "Yearly on Tue, weeks 20, 51",
+        ),
+        (
+            "FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,SU;WKST=SU",
+            "Every 2 weeks on Tue, Sun, weeks start Sunday",
+        ),
+        (
+            "RSCALE=GREGORIAN;FREQ=MONTHLY;BYMONTHDAY=31;SKIP=BACKWARD",
+            "Monthly on day 31, on the GREGORIAN calendar, moving an invalid date back",
+        ),
+        (
+            "RSCALE=GREGORIAN;FREQ=MONTHLY;BYMONTHDAY=31;SKIP=FORWARD",
+            "Monthly on day 31, on the GREGORIAN calendar, moving an invalid date forward",
+        ),
+        (
+            "RSCALE=HEBREW;FREQ=YEARLY;BYMONTH=5L",
+            "Yearly in May (leap), on the HEBREW calendar",
+        ),
+    ] {
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             BEGIN:VEVENT\r\nUID:told@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+             RRULE:{rule}\r\nSUMMARY:Told\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        f.store
+            .record_server_copy(
+                f.cal,
+                "/dav/calendars/me/work/told.ics",
+                Some("\"1\""),
+                raw.as_bytes(),
+            )
+            .unwrap();
+        let occurrence = id(f.cal, "told@tca", Some("20261215T100000Z"));
+        let detail = contract::get_occurrence(&f.store, &occurrence, "UTC");
+        let told = detail.map(|detail| detail.recurrence.summary);
+        assert_eq!(told.as_deref(), Ok(sentence), "{rule}");
+    }
+}
+
 #[test]
 fn a_repeat_change_at_an_extra_rdate_starts_the_tail_there() {
     let mut f = fixture();
