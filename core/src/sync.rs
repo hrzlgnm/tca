@@ -1011,8 +1011,7 @@ impl Sync {
         calendar: CalendarId,
         changes: &[dav::SyncChange],
     ) -> Result<(u32, u32), SyncError> {
-        let mut fetched = 0;
-        let mut removed = 0;
+        let mut tally = Tally::default();
         for change in changes {
             match change {
                 dav::SyncChange::Changed { href, etag } => {
@@ -1036,24 +1035,7 @@ impl Sync {
                         Some(known) if known.local => continue,
                         _ => {}
                     }
-                    match dav::get(&self.client, &resource_url(url, &path)?, login)? {
-                        Some(found) => match store_fetched(store, calendar, &path, &found)? {
-                            Stored::Fetched => fetched += 1,
-                            Stored::SkippedTask => {}
-                            // The task retired an Event that lived at this
-                            // href: the Occurrence views lose one.
-                            Stored::RetiredEvent => removed += 1,
-                        },
-                        None => {
-                            // Rechecked under the applying lock: a Create
-                            // queued during the GET owns the row now.
-                            if lock_unless_dormant(store, calendar)?
-                                .record_server_deletion_if_server(calendar, &path)?
-                            {
-                                removed += 1;
-                            }
-                        }
-                    }
+                    tally.add(self.pull_resource(store, url, login, calendar, &path)?);
                 }
                 dav::SyncChange::Deleted { href } => {
                     let path = resource_path(url, href)?;
@@ -1072,12 +1054,12 @@ impl Sync {
                         }
                     };
                     if was_live {
-                        removed += 1;
+                        tally.removed += 1;
                     }
                 }
             }
         }
-        Ok((fetched, removed))
+        Ok((tally.fetched, tally.removed))
     }
 
     /// The full reconcile: diff a Depth-1 ETag listing against the store,
@@ -1102,8 +1084,7 @@ impl Sync {
             .collect::<Result<_, _>>()?;
         let stored: HashMap<String, Option<String>> =
             lock(store).resource_etags(calendar)?.into_iter().collect();
-        let mut fetched = 0;
-        let mut removed = 0;
+        let mut tally = Tally::default();
         for (path, etag) in &listing {
             // Equal ETags mean current; a missing ETag on either side
             // proves nothing, so it is fetched, never skipped.
@@ -1111,63 +1092,34 @@ impl Sync {
                 (Some(Some(known)), Some(listed)) => known == listed,
                 _ => false,
             };
-            if current {
-                continue;
-            }
-            // A tombstoned resource stays dead: its Pending change owns it
-            // until replay, even when the server still lists it. A
-            // locally composed row is likewise the push's to settle:
-            // fetched or 404'd here it would lose the very bytes its
-            // intent still owes the server.
-            if lock(store)
-                .server_copy(calendar, path)?
-                .is_some_and(|known| known.deleted || known.local)
-            {
-                continue;
-            }
-            match dav::get(&self.client, &resource_url(url, path)?, login)? {
-                Some(found) => match store_fetched(store, calendar, path, &found)? {
-                    Stored::Fetched => fetched += 1,
-                    Stored::SkippedTask => {}
-                    Stored::RetiredEvent => removed += 1,
-                },
-                None => {
-                    if lock_unless_dormant(store, calendar)?
-                        .record_server_deletion_if_server(calendar, path)?
-                    {
-                        removed += 1;
-                    }
-                }
+            if !current && !is_owned_by_a_change(store, calendar, path)? {
+                tally.add(self.pull_resource(store, url, login, calendar, path)?);
             }
         }
-        for path in stored.keys() {
-            if listing.contains_key(path) {
-                continue;
-            }
-            if reported_deleted.contains(path) {
-                if lock_unless_dormant(store, calendar)?
-                    .record_server_deletion_if_server(calendar, path)?
-                {
-                    removed += 1;
-                }
+        for path in stored.keys().filter(|path| !listing.contains_key(*path)) {
+            tally.add(if reported_deleted.contains(path) {
+                forget(store, calendar, path)?
             } else {
-                match dav::get(&self.client, &resource_url(url, path)?, login)? {
-                    None => {
-                        if lock_unless_dormant(store, calendar)?
-                            .record_server_deletion_if_server(calendar, path)?
-                        {
-                            removed += 1;
-                        }
-                    }
-                    Some(found) => match store_fetched(store, calendar, path, &found)? {
-                        Stored::Fetched => fetched += 1,
-                        Stored::SkippedTask => {}
-                        Stored::RetiredEvent => removed += 1,
-                    },
-                }
-            }
+                self.pull_resource(store, url, login, calendar, path)?
+            });
         }
-        Ok((fetched, removed))
+        Ok((tally.fetched, tally.removed))
+    }
+
+    /// Asks the server for the resource at `path`: stores the copy it
+    /// answers, or forgets the resource when it is gone.
+    fn pull_resource(
+        &self,
+        store: &Mutex<Store>,
+        url: &Url,
+        login: Option<&Login<'_>>,
+        calendar: CalendarId,
+        path: &str,
+    ) -> Result<Pulled, SyncError> {
+        match dav::get(&self.client, &resource_url(url, path)?, login)? {
+            Some(found) => store_fetched(store, calendar, path, &found),
+            None => forget(store, calendar, path),
+        }
     }
 }
 
@@ -1493,11 +1445,56 @@ fn lock_unless_dormant(
     Ok(guard)
 }
 
-/// What became of a fetched copy.
-enum Stored {
+/// What became of a resource a pull took from the server's answer.
+enum Pulled {
     Fetched,
-    SkippedTask,
-    RetiredEvent,
+    LeftAlone,
+    /// Gone from the Occurrence views: deleted, or taken over by a task.
+    Removed,
+}
+
+/// How many resources a pull fetched and removed.
+#[derive(Default)]
+struct Tally {
+    fetched: u32,
+    removed: u32,
+}
+
+impl Tally {
+    fn add(&mut self, pulled: Pulled) {
+        match pulled {
+            Pulled::Fetched => self.fetched += 1,
+            Pulled::LeftAlone => {}
+            Pulled::Removed => self.removed += 1,
+        }
+    }
+}
+
+/// Whether a Pending change owns the row at `path`. A tombstoned resource
+/// stays dead until replay, even when the server still lists it. A locally
+/// composed row is likewise the push's to settle: fetched or 404'd by a
+/// pull it would lose the very bytes its intent still owes the server.
+fn is_owned_by_a_change(
+    store: &Mutex<Store>,
+    calendar: CalendarId,
+    path: &str,
+) -> Result<bool, SyncError> {
+    Ok(lock(store)
+        .server_copy(calendar, path)?
+        .is_some_and(|known| known.deleted || known.local))
+}
+
+/// Forgets a resource the server no longer has. Ownership is rechecked
+/// under the applying lock: a Create queued since the server answered owns
+/// the row now.
+fn forget(store: &Mutex<Store>, calendar: CalendarId, path: &str) -> Result<Pulled, SyncError> {
+    let recorded =
+        lock_unless_dormant(store, calendar)?.record_server_deletion_if_server(calendar, path)?;
+    Ok(if recorded {
+        Pulled::Removed
+    } else {
+        Pulled::LeftAlone
+    })
 }
 
 /// Stores a fetched copy. A recognized non-Event resource — a VTODO in a
@@ -1512,7 +1509,7 @@ fn store_fetched(
     calendar: CalendarId,
     path: &str,
     found: &Resource,
-) -> Result<Stored, SyncError> {
+) -> Result<Pulled, SyncError> {
     // Ownership is rechecked under the same lock that applies the
     // response: a Create queued at this href while the GET was in
     // flight owns the row now, and the fetched bytes must not replace
@@ -1523,7 +1520,7 @@ fn store_fetched(
             .server_copy(calendar, path)?
             .is_some_and(|known| known.local)
         {
-            return Ok(Stored::SkippedTask);
+            return Ok(Pulled::LeftAlone);
         }
         guard.record_server_copy_keeping_delete(
             calendar,
@@ -1534,7 +1531,7 @@ fn store_fetched(
         )
     };
     match stored {
-        Ok(()) => Ok(Stored::Fetched),
+        Ok(()) => Ok(Pulled::Fetched),
         Err(StoreError::Parse(_)) if is_task_only(&found.raw) => {
             let retired = {
                 let mut guard = lock_unless_dormant(store, calendar)?;
@@ -1549,9 +1546,9 @@ fn store_fetched(
                 }
             };
             if retired {
-                return Ok(Stored::RetiredEvent);
+                return Ok(Pulled::Removed);
             }
-            Ok(Stored::SkippedTask)
+            Ok(Pulled::LeftAlone)
         }
         Err(other) => Err(other.into()),
     }
