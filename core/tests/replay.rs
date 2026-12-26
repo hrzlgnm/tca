@@ -8037,3 +8037,129 @@ fn a_split_overtaken_by_another_process_finishes_once_its_truncate_landed() {
     assert_eq!((report.pushed, report.conflicts), (1, 0));
     assert!(lock(&store).pending_changes().unwrap().is_empty());
 }
+
+// A Move, and the answers a server may give it.
+
+/// Whatever the push had done by then, it goes no further: the source is not
+/// deleted, and nothing more is uploaded. A later edit of the source no longer
+/// waits behind the Move.
+#[test]
+fn a_move_taken_back_while_it_is_pushed_leaves_the_source_alone() {
+    use tca_core::intent::SplitPhase::{self, Attempted, Confirmed};
+    let foreign = FAKE_EVENT.replace("a@tca", "other@tca");
+    let source = |body: &str| held_step("GET /cal/a.ics", "200 OK", body, "\"1\"");
+    let no_source = || held_step("GET /cal/a.ics", "404 Not Found", "", "");
+    let there = |body: &str| held_step("GET /cal2/a.ics", "200 OK", body, "\"2\"");
+    let not_there = || held_step("GET /cal2/a.ics", "404 Not Found", "", "");
+    let put = |status| held_step("PUT /cal2/a.ics", status, "", "\"2\"");
+    // The phase an earlier push left, whether the store knows the copy it
+    // made, and the Move's requests: the last answer is held back.
+    let cases: Vec<(Option<SplitPhase>, bool, Vec<HeldStep>)> = vec![
+        (None, false, vec![source(FAKE_EVENT)]),
+        (
+            None,
+            false,
+            vec![source(FAKE_EVENT), put("201 Created"), there(FAKE_EVENT)],
+        ),
+        (
+            None,
+            false,
+            vec![source(FAKE_EVENT), put("201 Created"), there(&foreign)],
+        ),
+        (None, false, vec![source(FAKE_EVENT), put("403 Forbidden")]),
+        (
+            None,
+            false,
+            vec![
+                source(FAKE_EVENT),
+                put("412 Precondition Failed"),
+                there(FAKE_EVENT),
+            ],
+        ),
+        (
+            None,
+            false,
+            vec![
+                source(FAKE_EVENT),
+                put("412 Precondition Failed"),
+                there(&foreign),
+            ],
+        ),
+        (Some(Confirmed), true, vec![not_there()]),
+        (Some(Attempted), true, vec![there(FAKE_EVENT)]),
+        (
+            Some(Attempted),
+            false,
+            vec![not_there(), source(FAKE_EVENT)],
+        ),
+        (
+            Some(Attempted),
+            false,
+            vec![not_there(), no_source(), there(FAKE_EVENT)],
+        ),
+    ];
+    for (case, (phase, known, mut steps)) in cases.into_iter().enumerate() {
+        steps.last_mut().unwrap().hold = true;
+        steps.push(held_step(
+            "GET /cal/a.ics",
+            "500 Internal Server Error",
+            "",
+            "",
+        ));
+        let expected = steps.len();
+        let (base, server) = threaded_fake(steps);
+        let (dir, store, creds, source, target_calendar, change) = move_store(&base);
+        pending::queue_retitle(&lock(&store), &target(source, "/cal/a.ics"), "Daily").unwrap();
+        if let Some(phase) = phase {
+            set_move_phase(&store, change, target_calendar, phase, Some("\"1\""));
+            if known {
+                lock(&store)
+                    .record_server_copy(
+                        target_calendar,
+                        "/cal2/a.ics",
+                        Some("\"2\""),
+                        FAKE_EVENT.as_bytes(),
+                    )
+                    .unwrap();
+            } else {
+                lock(&store)
+                    .remove_resource(target_calendar, "/cal2/a.ics")
+                    .unwrap();
+            }
+        }
+        let report = pushed_while(&store, &creds, &server, now(), || {
+            lock(&other_process(&dir)).remove_change(change).unwrap();
+        });
+        assert_eq!(
+            (report.pushed, report.conflicts, report.deferred),
+            (0, 0, 1),
+            "case {case}"
+        );
+        let requests = std::iter::from_fn(|| server.try_recv().ok()).count();
+        assert_eq!(requests, expected, "case {case}");
+        assert!(server.unscripted().is_err(), "case {case}");
+    }
+}
+
+/// Something is at the destination already, but the server doesn't show what:
+/// the Move stays claimed, since it may be its own copy.
+#[test]
+fn a_move_whose_taken_destination_cannot_be_read_waits() {
+    let (base, requests, extra, _guard) = scripted(vec![
+        answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some("\"1\"")),
+        answer("PUT", "/cal2/a.ics", "412 Precondition Failed", "", None),
+        answer("GET", "/cal2/a.ics", "500 Internal Server Error", "", None),
+    ]);
+    let (_dir, store, creds, _source, _target_calendar, change) = move_store(&base);
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 1)
+    );
+    assert_eq!(
+        stored_move_phase(&store, change),
+        tca_core::intent::SplitPhase::Attempted
+    );
+    assert_eq!(requests.recv().unwrap().len(), 3);
+    assert!(extra.try_recv().is_err(), "the source was not deleted");
+}
