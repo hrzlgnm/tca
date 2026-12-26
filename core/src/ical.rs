@@ -4993,27 +4993,7 @@ fn describe_rule(
     clock: Option<&Clock>,
     until_utc: bool,
 ) -> String {
-    let interval = rule.interval.max(1);
-    let unit = match rule.freq {
-        IcalRecurFreq::Secondly => "second",
-        IcalRecurFreq::Minutely => "minute",
-        IcalRecurFreq::Hourly => "hour",
-        IcalRecurFreq::Daily => "day",
-        IcalRecurFreq::Weekly => "week",
-        IcalRecurFreq::Monthly => "month",
-        IcalRecurFreq::Yearly => "year",
-    };
-    let mut text = if interval > 1 {
-        format!("Every {interval} {unit}s")
-    } else {
-        match rule.freq {
-            IcalRecurFreq::Daily => "Daily".into(),
-            IcalRecurFreq::Weekly => "Weekly".into(),
-            IcalRecurFreq::Monthly => "Monthly".into(),
-            IcalRecurFreq::Yearly => "Yearly".into(),
-            _ => format!("Every {unit}"),
-        }
-    };
+    let mut text = describe_frequency(rule);
     if !rule.by_day.is_empty() {
         let days: Vec<String> = rule
             .by_day
@@ -5042,150 +5022,119 @@ fn describe_rule(
         text.push_str(&format!(" on {}", days.join(", ")));
     }
     if !rule.by_month.is_empty() {
-        const MONTHS: [&str; 12] = [
-            "January",
-            "February",
-            "March",
-            "April",
-            "May",
-            "June",
-            "July",
-            "August",
-            "September",
-            "October",
-            "November",
-            "December",
-        ];
-        let months: Vec<String> = rule
-            .by_month
-            .iter()
-            .map(|month| {
-                let name = MONTHS
-                    .get(usize::from(month.number).saturating_sub(1) % 12)
-                    .copied()
-                    .unwrap_or("a month");
-                if month.leap {
-                    format!("{name} (leap)")
-                } else {
-                    name.to_owned()
-                }
-            })
-            .collect();
-        text.push_str(&format!(" in {}", months.join(", ")));
+        text.push_str(&format!(" in {}", describe_months(rule)));
     }
-    // Everything else the rule says, so a rule the editor cannot represent
-    // is still fully readable: nothing is silently dropped.
-    let numbers = |values: &[i64]| {
-        values
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ")
+    text.push_str(&describe_rest(rule));
+    if let Some(count) = rule.count {
+        text.push_str(&format!(", {count} times"));
+    }
+    if let Some(until) = rule.until {
+        text.push_str(&describe_until(until, start, clock, until_utc));
+    }
+    text
+}
+
+/// How often a rule repeats: `Weekly`, `Every 2 weeks`.
+fn describe_frequency(rule: &IcalRecurRule) -> String {
+    let (unit, single) = match rule.freq {
+        IcalRecurFreq::Secondly => ("second", "Every second"),
+        IcalRecurFreq::Minutely => ("minute", "Every minute"),
+        IcalRecurFreq::Hourly => ("hour", "Every hour"),
+        IcalRecurFreq::Daily => ("day", "Daily"),
+        IcalRecurFreq::Weekly => ("week", "Weekly"),
+        IcalRecurFreq::Monthly => ("month", "Monthly"),
+        IcalRecurFreq::Yearly => ("year", "Yearly"),
     };
-    let mut extra: Vec<String> = Vec::new();
-    if !rule.by_hour.is_empty() {
-        extra.push(format!(
-            "hours {}",
-            numbers(
-                &rule
-                    .by_hour
-                    .iter()
-                    .map(|value| i64::from(*value))
-                    .collect::<Vec<_>>()
-            )
-        ));
+    match rule.interval {
+        0 | 1 => single.into(),
+        interval => format!("Every {interval} {unit}s"),
     }
-    if !rule.by_minute.is_empty() {
-        extra.push(format!(
-            "minutes {}",
-            numbers(
-                &rule
-                    .by_minute
-                    .iter()
-                    .map(|value| i64::from(*value))
-                    .collect::<Vec<_>>()
-            )
-        ));
+}
+
+/// The months a rule names.
+fn describe_months(rule: &IcalRecurRule) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    rule.by_month
+        .iter()
+        .map(|month| {
+            let name = MONTHS
+                .get(usize::from(month.number).saturating_sub(1) % 12)
+                .copied()
+                .unwrap_or("a month");
+            if month.leap {
+                format!("{name} (leap)")
+            } else {
+                name.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Everything else the rule says, so a rule the editor cannot represent
+/// is still fully readable: nothing is silently dropped.
+fn describe_rest(rule: &IcalRecurRule) -> String {
+    fn numbers<T: ToString>(what: &str, values: &[T]) -> Option<String> {
+        let values: Vec<String> = values.iter().map(ToString::to_string).collect();
+        (!values.is_empty()).then(|| format!(", {what} {}", values.join(", ")))
     }
-    if !rule.by_second.is_empty() {
-        extra.push(format!(
-            "seconds {}",
-            numbers(
-                &rule
-                    .by_second
-                    .iter()
-                    .map(|value| i64::from(*value))
-                    .collect::<Vec<_>>()
-            )
-        ));
-    }
-    if !rule.by_year_day.is_empty() {
-        extra.push(format!(
-            "days of the year {}",
-            numbers(
-                &rule
-                    .by_year_day
-                    .iter()
-                    .map(|value| i64::from(*value))
-                    .collect::<Vec<_>>()
-            )
-        ));
-    }
-    if !rule.by_week_no.is_empty() {
-        extra.push(format!(
-            "weeks {}",
-            numbers(
-                &rule
-                    .by_week_no
-                    .iter()
-                    .map(|value| i64::from(*value))
-                    .collect::<Vec<_>>()
-            )
-        ));
-    }
-    if !rule.by_set_pos.is_empty() {
-        extra.push(format!(
-            "position {}",
-            numbers(
-                &rule
-                    .by_set_pos
-                    .iter()
-                    .map(|value| i64::from(*value))
-                    .collect::<Vec<_>>()
-            )
-        ));
-    }
-    if !extra.is_empty() {
-        text.push_str(&format!(", {}", extra.join(", ")));
-    }
+    let mut text: String = [
+        numbers("hours", &rule.by_hour),
+        numbers("minutes", &rule.by_minute),
+        numbers("seconds", &rule.by_second),
+        numbers("days of the year", &rule.by_year_day),
+        numbers("weeks", &rule.by_week_no),
+        numbers("position", &rule.by_set_pos),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     if let Some(scale) = &rule.scale {
         text.push_str(&format!(", on the {scale} calendar"));
     }
     if rule.week_start != IcalRecurWeekday::Monday {
         text.push_str(&format!(", weeks start {}", weekday_name(rule.week_start)));
     }
-    match rule.skip {
-        IcalRecurSkip::Omit => {}
-        IcalRecurSkip::Backward => text.push_str(", moving an invalid date back"),
-        IcalRecurSkip::Forward => text.push_str(", moving an invalid date forward"),
-    }
-    if let Some(count) = rule.count {
-        text.push_str(&format!(", {count} times"));
-    }
-    if let Some(until) = rule.until {
-        let date = match clock {
-            Some(clock) => until_date(until, clock, until_utc),
-            None => format!("{:04}-{:02}-{:02}", until.year, until.month, until.day),
-        };
-        text.push_str(&format!(", until {}", pretty_date(&date)));
-        // The date alone hides the cutoff time: show it when moving the
-        // bound to DTSTART's wall time would change which Occurrences count.
-        if let (Some(clock), Some(start)) = (clock, start)
-            && !clock.date
-            && !until_round_trips(until, start, clock, until_utc)
-        {
-            text.push_str(&format!(" at {}", until_time(until, clock, until_utc)));
-        }
+    text.push_str(match rule.skip {
+        IcalRecurSkip::Omit => "",
+        IcalRecurSkip::Backward => ", moving an invalid date back",
+        IcalRecurSkip::Forward => ", moving an invalid date forward",
+    });
+    text
+}
+
+/// When a rule ends.
+fn describe_until(
+    until: IcalRecurDateTime,
+    start: Option<IcalRecurDateTime>,
+    clock: Option<&Clock>,
+    until_utc: bool,
+) -> String {
+    let date = match clock {
+        Some(clock) => until_date(until, clock, until_utc),
+        None => format!("{:04}-{:02}-{:02}", until.year, until.month, until.day),
+    };
+    let mut text = format!(", until {}", pretty_date(&date));
+    // The date alone hides the cutoff time: show it when moving the
+    // bound to DTSTART's wall time would change which Occurrences count.
+    if let (Some(clock), Some(start)) = (clock, start)
+        && !clock.date
+        && !until_round_trips(until, start, clock, until_utc)
+    {
+        text.push_str(&format!(" at {}", until_time(until, clock, until_utc)));
     }
     text
 }
