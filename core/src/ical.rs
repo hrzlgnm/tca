@@ -763,17 +763,11 @@ struct BeforeEdit {
 impl BeforeEdit {
     fn of(event: &EventResource) -> Self {
         let primary = event.primary();
-        let written = |name: &str| {
-            primary
-                .and_then(|primary| prop_line(primary, name))
-                .map(|line| line.raw_value_str().into_owned())
-        };
+        let written = |name: &str| primary.and_then(|primary| written_value(primary, name));
         Self {
             summary: written("SUMMARY"),
             location: written("LOCATION"),
-            description: primary
-                .and_then(|primary| primary.prop::<DESCRIPTION>())
-                .map(|description| description.0.into_owned()),
+            description: primary.and_then(own_description),
             categories: primary.map(categories_in).unwrap_or_default(),
             class: written("CLASS"),
             transparency: written("TRANSP"),
@@ -792,14 +786,12 @@ impl BeforeEdit {
 /// transition, where elapsed-seconds arithmetic would land an hour off.
 struct SeriesShift {
     clock: Clock,
-    start: i64,
+    start_delta: i64,
     was_duration: i64,
-    /// What the duration changes by.
-    duration: i64,
-    civil_start: i64,
+    duration_delta: i64,
+    civil_start_delta: i64,
     was_civil_duration: i64,
-    /// What the civil duration changes by.
-    civil_duration: i64,
+    civil_duration_delta: i64,
     /// Days the start moves by on the Series' clock.
     days: i64,
 }
@@ -3003,12 +2995,12 @@ impl EventResource {
         let (was_start, new_start) = (civil(old.0), civil(new.0));
         let was_civil_duration = civil(old.1) - was_start;
         Ok(SeriesShift {
-            start: new.0 - old.0,
+            start_delta: new.0 - old.0,
             was_duration: old.1 - old.0,
-            duration: (new.1 - new.0) - (old.1 - old.0),
-            civil_start: new_start - was_start,
+            duration_delta: (new.1 - new.0) - (old.1 - old.0),
+            civil_start_delta: new_start - was_start,
             was_civil_duration,
-            civil_duration: (civil(new.1) - new_start) - was_civil_duration,
+            civil_duration_delta: (civil(new.1) - new_start) - was_civil_duration,
             days: new_start.div_euclid(86_400) - was_start.div_euclid(86_400),
             clock,
         })
@@ -3022,10 +3014,10 @@ impl EventResource {
     ) -> Result<(), EditError> {
         let &SeriesShift {
             ref clock,
-            civil_start: civil_delta,
-            civil_duration: civil_dur_delta,
+            civil_start_delta: civil_delta,
+            civil_duration_delta: civil_dur_delta,
             was_civil_duration,
-            duration: elapsed_dur_delta,
+            duration_delta: elapsed_dur_delta,
             was_duration,
             ..
         } = shift;
@@ -5347,20 +5339,29 @@ fn set_times(component: &mut IcalCst<'_>, ((start, drop_start_zone), end): ((Str
     }
 }
 
+/// A property's value as the component writes it.
+fn written_value(component: &IcalCst<'_>, name: &str) -> Option<String> {
+    prop_line(component, name).map(|line| line.raw_value_str().into_owned())
+}
+
+/// The DESCRIPTION a component writes itself, as text.
+fn own_description(component: &IcalCst<'_>) -> Option<String> {
+    component
+        .prop::<DESCRIPTION>()
+        .map(|description| description.0.into_owned())
+}
+
 /// Brings a Series' changed fields to an Override that writes the Series'
 /// old value itself. One that writes none inherits the new value through
 /// the read rule, and one with another value keeps its own choice.
 fn follow_fields(component: &mut IcalCst<'_>, changes: &Changes, was: &BeforeEdit) {
-    let written = |component: &IcalCst<'_>, name: &str| {
-        prop_line(component, name).map(|line| line.raw_value_str().into_owned())
-    };
     let repeats = |component: &IcalCst<'_>, name: &str, old: &Option<String>| {
-        old.is_some() && written(component, name) == *old
+        old.is_some() && written_value(component, name) == *old
     };
     // CLASS and TRANSP are names: case and space around them say nothing.
     let repeats_name = |component: &IcalCst<'_>, name: &str, old: &Option<String>| {
         old.as_ref()
-            .zip(written(component, name))
+            .zip(written_value(component, name))
             .is_some_and(|(old, own)| own.trim().eq_ignore_ascii_case(old.trim()))
     };
     if let Some(summary) = &changes.summary
@@ -5396,9 +5397,7 @@ fn follow_fields(component: &mut IcalCst<'_>, changes: &Changes, was: &BeforeEdi
 
 /// [`follow_fields`] for the DESCRIPTION, compared as text.
 fn follow_description(component: &mut IcalCst<'_>, description: &str, was: &BeforeEdit) {
-    let own = component
-        .prop::<DESCRIPTION>()
-        .map(|line| line.0.into_owned());
+    let own = own_description(component);
     if own.is_none() || own != was.description {
         return;
     }
@@ -5476,7 +5475,7 @@ fn shift_datelist(
             tzid.as_deref(),
             line,
             &shift.clock,
-            shift.civil_start,
+            shift.civil_start_delta,
         )?;
         if drop {
             moved.push(text);
@@ -5539,14 +5538,14 @@ fn shift_rule_until(line: &mut IcalLine<'_>, shift: &SeriesShift) -> Result<(), 
         // DTSTART), whatever the Series' own clock writes.
         let until = IcalRecurDateTime::parse(token.trim_end_matches(['Z', 'z']))
             .map_err(|_| EditError::NotTimed)?;
-        let utc = IcalRecurDateTime::from_seconds(until.seconds() + shift.start);
+        let utc = IcalRecurDateTime::from_seconds(until.seconds() + shift.start_delta);
         format!(
             "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
             utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second
         )
     } else {
         let identity = identity_of(token, None, clock).ok_or(EditError::NotTimed)?;
-        let instant = series_instant(identity, clock) + shift.start;
+        let instant = series_instant(identity, clock) + shift.start_delta;
         let shifted = match &clock.zone {
             Some(zone) => zone.local(instant),
             None => IcalRecurDateTime::from_seconds(instant),

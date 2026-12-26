@@ -2664,6 +2664,19 @@ fn moving_a_series_moves_the_end_of_its_rule_in_the_form_it_was_written() {
         text.contains("RRULE:FREQ=WEEKLY;UNTIL=20270203;BYDAY=WE\r\n"),
         "{text}"
     );
+    // A date on a timed Series, as some clients write it.
+    let text = move_series(
+        "DTSTART:20270105T100000Z\r\nDTEND:20270105T110000Z\r\n\
+         RRULE:FREQ=WEEKLY;UNTIL=20270202\r\n",
+        "2027-01-06T10:00:00Z",
+        "2027-01-06T11:00:00Z",
+        false,
+    )
+    .unwrap();
+    assert!(
+        text.contains("RRULE:FREQ=WEEKLY;UNTIL=20270203\r\n"),
+        "{text}"
+    );
 }
 
 /// New York repeats 01:00 on 7 November 2027. The second pass can't be
