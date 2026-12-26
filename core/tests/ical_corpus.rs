@@ -2450,6 +2450,110 @@ fn a_this_one_edit_refuses_an_occurrence_the_rule_no_longer_generates() {
     assert_eq!(err, EditError::OccurrenceGone);
 }
 
+/// Retitles the Occurrence `recurrence_id` of the one VEVENT `body` holds.
+fn retitle_occurrence(
+    body: &str,
+    recurrence_id: &str,
+    changes: Changes,
+) -> Result<String, EditError> {
+    let mut event = resource(&format!(
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n{body}\
+         SUMMARY:Series\r\nEND:VEVENT\r\n"
+    ));
+    let before = event.to_bytes();
+    let edited = event.try_apply(&Edit::Occurrence {
+        recurrence_id: recurrence_id.into(),
+        changes: Changes {
+            summary: Some("Only this".into()),
+            ..changes
+        },
+    });
+    if edited.is_err() {
+        assert_eq!(event.to_bytes(), before, "a refused edit changes nothing");
+    }
+    edited.map(|()| String::from_utf8(event.to_bytes()).unwrap())
+}
+
+#[test]
+fn a_this_one_edit_refuses_an_occurrence_that_no_longer_stands() {
+    let timed = "DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n";
+    // Excluded meanwhile.
+    assert_eq!(
+        retitle_occurrence(
+            &format!("{timed}RRULE:FREQ=WEEKLY\r\nEXDATE:20261222T100000Z\r\n"),
+            "20261222T100000",
+            Changes::default(),
+        ),
+        Err(EditError::OccurrenceGone)
+    );
+    // The Event no longer repeats.
+    assert_eq!(
+        retitle_occurrence(timed, "20261215T100000", Changes::default()),
+        Err(EditError::OccurrenceGone)
+    );
+}
+
+#[test]
+fn a_this_one_edit_refuses_times_it_cannot_place() {
+    let weekly = "DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+                  RRULE:FREQ=WEEKLY\r\n";
+    // All-day times for one Occurrence of a timed Series.
+    let day = "2026-12-22T00:00:00Z"
+        .parse::<Timestamp>()
+        .unwrap()
+        .as_second();
+    assert_eq!(
+        retitle_occurrence(
+            weekly,
+            "20261222T100000",
+            Changes {
+                times: Some((day, day + 86_400)),
+                all_day: true,
+                ..Changes::default()
+            },
+        ),
+        Err(EditError::NotTimed)
+    );
+    // A Series on a zone tca doesn't know.
+    assert_eq!(
+        retitle_occurrence(
+            "DTSTART;TZID=Unknown/Zone:20261215T100000\r\n\
+             DTEND;TZID=Unknown/Zone:20261215T110000\r\nRRULE:FREQ=WEEKLY\r\n",
+            "20261222T100000",
+            Changes::default(),
+        ),
+        Err(EditError::NotTimed)
+    );
+    // An identity that names no time.
+    assert_eq!(
+        retitle_occurrence(weekly, "nonsense", Changes::default()),
+        Err(EditError::NotTimed)
+    );
+}
+
+/// The period says when its Occurrence ends, not the Series' DURATION.
+#[test]
+fn a_this_one_edit_of_a_period_replaces_the_duration_with_its_end() {
+    let text = retitle_occurrence(
+        "DTSTART;TZID=Europe/Berlin:20261215T100000\r\nDURATION:PT1H\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=2\r\n\
+         RDATE;VALUE=PERIOD;TZID=Europe/Berlin:20261228T100000/20261228T130000\r\n",
+        "20261228T100000",
+        Changes::default(),
+    )
+    .unwrap();
+    let (_, own) = text.split_once("END:VEVENT").unwrap();
+    assert!(
+        own.contains("RECURRENCE-ID;TZID=Europe/Berlin:20261228T100000\r\n"),
+        "{text}"
+    );
+    assert!(
+        own.contains("DTEND;TZID=Europe/Berlin:20261228T130000\r\n"),
+        "{text}"
+    );
+    assert!(!own.contains("DURATION"), "{text}");
+}
+
 #[test]
 fn a_this_one_edit_reaches_a_visible_override_beside_an_exdate() {
     let wrap = |body: &str| {
