@@ -77,6 +77,7 @@ test('dates, durations, numbers and the week rule follow the locale', () => {
   expect(formatNumber(1.5)).toBe('1,5')
   expect(localeWeekRule()).toEqual({ firstDay: 1, weekend: [6, 7] })
   showLanguage({ preference: 'system', locale: 'en-US' })
+  expect(formatDay('2026-12-16', day)).toBe('Wed, Dec 16')
   expect(localeWeekRule().firstDay).toBe(7)
 })
 

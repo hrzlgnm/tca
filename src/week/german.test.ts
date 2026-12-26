@@ -206,3 +206,10 @@ test('toasts read in German, with the Undo beside them', async () => {
   expect(await screen.findByText('„Zahnarzt“ erstellt')).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Rückgängig' })).toBeTruthy()
 })
+
+test('a US system shows days in US order', async () => {
+  showLanguage({ preference: 'system', locale: 'en-US' })
+  await open()
+  await fireEvent.click(screen.getByRole('button', { name: /W51/ }))
+  expect(screen.getByRole('button', { name: 'Wednesday, December 16, 2026' })).toBeTruthy()
+})
