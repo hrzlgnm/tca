@@ -1585,124 +1585,25 @@ impl Sync {
         else {
             unreachable!("push_delete is only called for a Delete intent")
         };
-        let force = *force;
-        let theirs = *theirs;
-        // Re-read the intent as it stands now: a Create that landed
-        // earlier in this same push persisted its verified ETag into
-        // this Delete (await_create resolved), which the snapshot
-        // taken at push start cannot see yet.
-        let (current_revision, base_etag) = {
-            let current = lock(store);
-            let found = current
-                .pending_changes()?
-                .into_iter()
-                .find(|pending| pending.id == change.id);
-            match found {
-                Some(found) => {
-                    let base = match Intent::from_stored(&found.kind, &found.intent) {
-                        Some(Intent::Delete { base_etag, .. }) => base_etag,
-                        _ => base_etag.clone(),
-                    };
-                    (found.revision, base)
-                }
-                None => return Ok(Outcome::at(OutcomeKind::Discarded, change.revision)),
-            }
+        let Some((current_revision, known_etag)) = delete_as_queued(store, change, base_etag)?
+        else {
+            return Ok(Outcome::at(OutcomeKind::Discarded, change.revision));
         };
-        // The baseline is whatever the intent carries and nothing else:
-        // for an awaited Create it was persisted at landing time from
-        // the Create's own verified validator. Without one (collision
-        // adoption, lost response) the delete simply cannot verify —
-        // it conflicts for the user to force, never borrowing an ETag
-        // the mutable row happens to hold now.
-        let known_etag = base_etag;
         let url = resource_url_for(creds, calendar, &change.target.href)?;
         for _ in 0..REPLAYS {
             let fresh = match self.read_resource(creds, &url) {
                 Ok(Some(fresh)) => fresh,
-                Ok(None) => {
-                    // Already gone on the server: the delete has landed,
-                    // whoever did it. Record the deletion first, so a
-                    // row an earlier replay made live does not linger.
-                    let _ = lock(store)
-                        .record_server_deletion_if_server(calendar.id, &change.target.href)?;
-                    lock(store).remove_change_at_revision(change.id, current_revision)?;
-                    return Ok(Outcome::at(OutcomeKind::Pushed, current_revision));
-                }
+                // Already gone on the server: the delete has landed,
+                // whoever did it.
+                Ok(None) => return delete_found_gone(store, calendar, change, current_revision),
                 Err(err) => return settle_failure(err, change.revision),
             };
-            // A delete queued on another organizer's meeting replays only
-            // onto one: a copy the user organizes by now, or that is no
-            // meeting any more, must not be deleted by the stale action. An
-            // unreadable copy can't be told, so it is not deleted either.
-            if theirs {
-                let me = lock(store).user_addresses(calendar.id)?;
-                // No address to tell the user by: never guess the Event is
-                // theirs to delete.
-                if me.is_empty() {
-                    return Ok(Outcome::at(
-                        OutcomeKind::Conflict(pending::READ_ONLY.into()),
-                        change.revision,
-                    ));
-                }
-                match EventResource::parse(&fresh.raw) {
-                    Ok(event) if event.organized_by_another(&me) => {}
-                    Ok(_) => {
-                        return Ok(Outcome::at(
-                            OutcomeKind::Conflict(pending::READ_ONLY.into()),
-                            change.revision,
-                        ));
-                    }
-                    Err(_) => {
-                        return Ok(Outcome::at(
-                            OutcomeKind::Conflict(pending::UNREADABLE_COPY.into()),
-                            change.revision,
-                        ));
-                    }
-                }
-            }
-            // Any other delete must not reach a meeting that is by now
-            // another organizer's: that is not what the user deleted.
-            if !theirs && let Ok(event) = EventResource::parse(&fresh.raw) {
-                let me = lock(store).user_addresses(calendar.id)?;
-                if event.organized_by_another(&me) {
-                    return Ok(Outcome::at(
-                        OutcomeKind::Conflict(pending::READ_ONLY.into()),
-                        change.revision,
-                    ));
-                }
-            }
-            // Deletes never win silently: the ETag is re-checked here
-            // because SOGo ignores If-Match on DELETE. An unchanged
-            // delete is verified only when both validators are present
-            // and equal — a missing ETag on either side proves nothing
-            // (Nextcloud drops it whenever it rewrites a body), so the
-            // user decides instead of the delete winning by default.
-            let verified = matches!((&known_etag, &fresh.etag), (Some(a), Some(b)) if a == b);
-            let raced = !verified;
-            // An Undo of a create asks whether the Event still reads as it
-            // was written, and nothing overrides that.
-            if let Some(expected) = expected {
-                let unchanged = parse_fresh(&fresh.raw).is_ok_and(|event| {
-                    parse_fresh(expected.as_bytes())
-                        .is_ok_and(|written| written.same_content(&event))
-                });
-                if !unchanged {
-                    return Ok(Outcome::at(
-                        OutcomeKind::Conflict(pending::UNDO_CLASH.into()),
-                        change.revision,
-                    ));
-                }
-                // An edit after that read would go unseen: only If-Match
-                // makes the server check it. As for an edit, a later sync
-                // tries again.
-                if fresh.etag.is_none() {
-                    return Ok(Outcome::at(OutcomeKind::NoValidator, change.revision));
-                }
-            } else if raced && !force {
-                return Ok(Outcome::at(
-                    OutcomeKind::Conflict(pending::DELETE_RACES_EDIT.into()),
-                    change.revision,
-                ));
+            let refused = match wrong_organizer(store, calendar, *theirs, &fresh.raw)? {
+                Some(kind) => Some(kind),
+                None => unverified_copy(&fresh, known_etag.as_deref(), expected.as_deref(), *force),
+            };
+            if let Some(kind) = refused {
+                return Ok(Outcome::at(kind, change.revision));
             }
             // The Event as it goes: an Undo brings this one back.
             if !lock(store).note_replaced(
@@ -1721,35 +1622,19 @@ impl Sync {
                     // The read-back asks the effective URL: redirects
                     // may have moved the resource, and a 404 at the
                     // original href proves nothing about it there.
-                    match self.read_resource(creds, &effective) {
-                        Ok(None) => {
-                            let _ = lock(store).record_server_deletion_if_server(
-                                calendar.id,
-                                &change.target.href,
-                            )?;
-                            lock(store).remove_change_at_revision(change.id, current_revision)?;
-                            return Ok(Outcome::at(OutcomeKind::Pushed, current_revision));
-                        }
-                        Ok(Some(_)) => {
-                            return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
-                        }
-                        Err(err) => return settle_failure(err, change.revision),
-                    }
+                    return match self.read_resource(creds, &effective) {
+                        Ok(None) => delete_found_gone(store, calendar, change, current_revision),
+                        Ok(Some(_)) => Ok(Outcome::at(OutcomeKind::RetryLater, change.revision)),
+                        Err(err) => settle_failure(err, change.revision),
+                    };
                 }
-                Ok(DeleteConfirmation::Confirmed) => {
+                Ok(DeleteConfirmation::Confirmed) | Err(SyncError::NotFound) => {
                     lock(store).record_server_deletion(calendar.id, &change.target.href)?;
                     lock(store).remove_change_at_revision(change.id, current_revision)?;
                     return Ok(Outcome::at(OutcomeKind::Pushed, current_revision));
                 }
-                Err(SyncError::NotFound) => {
-                    lock(store).record_server_deletion(calendar.id, &change.target.href)?;
-                    lock(store).remove_change_at_revision(change.id, current_revision)?;
-                    return Ok(Outcome::at(OutcomeKind::Pushed, current_revision));
-                }
+                Err(SyncError::PreconditionFailed) if *force => continue,
                 Err(SyncError::PreconditionFailed) => {
-                    if force {
-                        continue;
-                    }
                     return Ok(Outcome::at(
                         OutcomeKind::Conflict(pending::DELETE_RACES_EDIT.into()),
                         change.revision,
@@ -2663,6 +2548,110 @@ fn refuses(err: &SyncError) -> bool {
         err,
         SyncError::PreconditionFailed | SyncError::AlreadyExists | SyncError::Forbidden
     ) || matches!(err, SyncError::Rejected(status) if *status != 408)
+}
+
+/// The revision and base ETag of a queued delete as they stand now, `None`
+/// once it is gone: a Create that landed earlier in this same push persisted
+/// its verified ETag into this Delete (await_create resolved), which the
+/// snapshot taken at push start cannot see yet.
+///
+/// The ETag is whatever the intent carries and nothing else: for an awaited
+/// Create it was persisted at landing time from the Create's own verified
+/// validator. Without one (collision adoption, lost response) the delete
+/// simply cannot verify — it conflicts for the user to force, never
+/// borrowing an ETag the mutable row happens to hold now.
+fn delete_as_queued(
+    store: &Mutex<Store>,
+    change: &PendingChange,
+    base_etag: &Option<String>,
+) -> Result<Option<(u32, Option<String>)>, SyncError> {
+    let found = lock(store)
+        .pending_changes()?
+        .into_iter()
+        .find(|pending| pending.id == change.id);
+    Ok(found.map(|found| {
+        let base = match Intent::from_stored(&found.kind, &found.intent) {
+            Some(Intent::Delete { base_etag, .. }) => base_etag,
+            _ => base_etag.clone(),
+        };
+        (found.revision, base)
+    }))
+}
+
+/// Settles a delete whose Event the server no longer has. Records the
+/// deletion first, so a row an earlier replay made live does not linger.
+fn delete_found_gone(
+    store: &Mutex<Store>,
+    calendar: &StoredCalendar,
+    change: &PendingChange,
+    revision: u32,
+) -> Result<Outcome, SyncError> {
+    lock(store).record_server_deletion_if_server(calendar.id, &change.target.href)?;
+    lock(store).remove_change_at_revision(change.id, revision)?;
+    Ok(Outcome::at(OutcomeKind::Pushed, revision))
+}
+
+/// Why a delete must not reach `raw` for whose meeting it is by now.
+fn wrong_organizer(
+    store: &Mutex<Store>,
+    calendar: &StoredCalendar,
+    theirs: bool,
+    raw: &[u8],
+) -> Result<Option<OutcomeKind>, SyncError> {
+    let read_only = || OutcomeKind::Conflict(pending::READ_ONLY.into());
+    let event = EventResource::parse(raw);
+    if !theirs {
+        // A delete of the user's own Event must not reach a meeting that is
+        // by now another organizer's: that is not what the user deleted.
+        let Ok(event) = event else { return Ok(None) };
+        let me = lock(store).user_addresses(calendar.id)?;
+        return Ok(event.organized_by_another(&me).then(read_only));
+    }
+    // A delete queued on another organizer's meeting replays only onto one:
+    // a copy the user organizes by now, or that is no meeting any more, must
+    // not be deleted by the stale action. An unreadable copy can't be told,
+    // so it is not deleted either.
+    let me = lock(store).user_addresses(calendar.id)?;
+    // No address to tell the user by: never guess the Event is theirs to
+    // delete.
+    if me.is_empty() {
+        return Ok(Some(read_only()));
+    }
+    Ok(match event {
+        Ok(event) if event.organized_by_another(&me) => None,
+        Ok(_) => Some(read_only()),
+        Err(_) => Some(OutcomeKind::Conflict(pending::UNREADABLE_COPY.into())),
+    })
+}
+
+/// Why a delete must not remove `fresh`: it may hold an edit the user never
+/// saw. Deletes never win silently: the ETag is re-checked here because SOGo
+/// ignores If-Match on DELETE.
+fn unverified_copy(
+    fresh: &Resource,
+    known_etag: Option<&str>,
+    expected: Option<&str>,
+    force: bool,
+) -> Option<OutcomeKind> {
+    // An Undo of a create asks whether the Event still reads as it
+    // was written, and nothing overrides that.
+    if let Some(expected) = expected {
+        let unchanged = parse_fresh(&fresh.raw).is_ok_and(|event| {
+            parse_fresh(expected.as_bytes()).is_ok_and(|written| written.same_content(&event))
+        });
+        if !unchanged {
+            return Some(OutcomeKind::Conflict(pending::UNDO_CLASH.into()));
+        }
+        // An edit after that read would go unseen: only If-Match makes the
+        // server check it. As for an edit, a later sync tries again.
+        return fresh.etag.is_none().then_some(OutcomeKind::NoValidator);
+    }
+    // An unchanged delete is verified only when both validators are present
+    // and equal — a missing ETag on either side proves nothing (Nextcloud
+    // drops it whenever it rewrites a body), so the user decides instead of
+    // the delete winning by default.
+    let verified = matches!((known_etag, fresh.etag.as_deref()), (Some(a), Some(b)) if a == b);
+    (!verified && !force).then(|| OutcomeKind::Conflict(pending::DELETE_RACES_EDIT.into()))
 }
 
 /// [`classify`], settled at the revision the failed push was working at.
