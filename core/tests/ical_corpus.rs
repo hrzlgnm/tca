@@ -2450,7 +2450,8 @@ fn a_this_one_edit_refuses_an_occurrence_the_rule_no_longer_generates() {
     assert_eq!(err, EditError::OccurrenceGone);
 }
 
-/// Retitles the Occurrence `recurrence_id` of the one VEVENT `body` holds.
+/// Retitles the Occurrence `recurrence_id` of the one VEVENT `body` holds,
+/// with `changes` besides. Checks that a refused edit leaves it as it was.
 fn retitle_occurrence(
     body: &str,
     recurrence_id: &str,
@@ -2531,13 +2532,29 @@ fn a_this_one_edit_refuses_times_it_cannot_place() {
     );
 }
 
+/// Berlin repeats 02:00 on 25 October 2026. An end in the second pass can't
+/// be written on that clock, so it is written in UTC.
+#[test]
+fn a_this_one_edit_of_a_period_writes_an_end_its_zone_cannot_say_in_utc() {
+    let text = retitle_occurrence(
+        "DTSTART;TZID=Europe/Berlin:20261011T100000\r\nDURATION:PT1H\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=2\r\n\
+         RDATE;VALUE=PERIOD:20261024T220000Z/20261025T013000Z\r\n",
+        "20261025T000000",
+        Changes::default(),
+    )
+    .unwrap();
+    assert!(text.contains("\r\nDTEND:20261025T013000Z\r\n"), "{text}");
+}
+
 /// The period says when its Occurrence ends, not the Series' DURATION.
 #[test]
 fn a_this_one_edit_of_a_period_replaces_the_duration_with_its_end() {
     let text = retitle_occurrence(
         "DTSTART;TZID=Europe/Berlin:20261215T100000\r\nDURATION:PT1H\r\n\
          RRULE:FREQ=WEEKLY;COUNT=2\r\n\
-         RDATE;VALUE=PERIOD;TZID=Europe/Berlin:20261228T100000/20261228T130000\r\n",
+         RDATE;VALUE=PERIOD;TZID=Europe/Berlin:20261228T100000/20261228T130000\r\n\
+         EXDATE;TZID=Europe/Berlin:20261222T100000\r\n",
         "20261228T100000",
         Changes::default(),
     )
@@ -2551,7 +2568,11 @@ fn a_this_one_edit_of_a_period_replaces_the_duration_with_its_end() {
         own.contains("DTEND;TZID=Europe/Berlin:20261228T130000\r\n"),
         "{text}"
     );
-    assert!(!own.contains("DURATION"), "{text}");
+    // One Occurrence doesn't repeat: nothing of the Series' recurrence is
+    // copied to it.
+    for line in ["DURATION", "RRULE", "RDATE", "EXDATE"] {
+        assert!(!own.contains(line), "{line} in {text}");
+    }
 }
 
 #[test]
