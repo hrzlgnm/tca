@@ -6594,6 +6594,148 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
     assert!(around(&f, minutes(seen, -10), "UTC").is_empty());
 }
 
+/// A Reminder stays quiet for the same reasons whichever way it is found:
+/// from the projection (soon), by expansion (past its horizon) or Snoozed.
+#[test]
+fn a_reminder_nobody_needs_stays_quiet_however_it_is_found() {
+    for start in [from_now(120), from_now(400 * 24 * 60)] {
+        let mut f = fixture();
+        let trigger = minutes(start, -10);
+        let snoozed_to = minutes(start, 5);
+        let after_the_end = minutes(start, 90);
+        let answered = |address: &str| {
+            format!(
+                "ORGANIZER:mailto:chair@example.org\r\n\
+                 ATTENDEE;PARTSTAT=DECLINED:mailto:{address}\r\n"
+            )
+        };
+        let events = [
+            ("cancelled", "STATUS:CANCELLED\r\n".to_owned()),
+            ("declined", answered("me@example.org")),
+            ("dismissed", String::new()),
+            ("their-decline", answered("you@example.org")),
+            ("wanted", String::new()),
+        ];
+        let keep = |uid: &str, extra: &str| {
+            record(
+                &f,
+                &format!("/dav/calendars/me/work/{uid}.ics"),
+                &alarm_event(uid, start, 10, extra),
+            );
+        };
+        let snooze = |uid: &str, until: jiff::Timestamp| {
+            contract::snooze_reminder(
+                &f.store,
+                f.cal.raw(),
+                uid,
+                None,
+                &due_instant(trigger),
+                &due_instant(until),
+            )
+            .unwrap();
+        };
+        let found = |at: jiff::Timestamp| -> Vec<String> {
+            let found = around(&f, at, "UTC").into_iter();
+            found.map(|reminder| reminder.uid).collect()
+        };
+        for (uid, extra) in &events {
+            keep(uid, extra);
+        }
+        let dismiss = || {
+            contract::dismiss_reminder(
+                &f.store,
+                f.cal.raw(),
+                "dismissed",
+                None,
+                &due_instant(trigger),
+            )
+            .unwrap();
+        };
+        dismiss();
+        assert_eq!(found(trigger), ["their-decline", "wanted"], "{start}");
+
+        for (uid, _) in &events {
+            snooze(uid, snoozed_to);
+        }
+        // The Snooze took the place of the Dismiss.
+        dismiss();
+        assert!(found(trigger).is_empty(), "{start}: Snoozed past it");
+        assert_eq!(found(snoozed_to), ["their-decline", "wanted"], "{start}");
+
+        // A Snooze that outlasts its Event has nothing left to remind of.
+        snooze("wanted", after_the_end);
+        assert!(found(after_the_end).is_empty(), "{start}");
+
+        contract::set_calendar_disabled(&f.store, f.cal.raw(), true).unwrap();
+        assert!(found(snoozed_to).is_empty(), "{start}: disabled");
+        contract::set_calendar_disabled(&f.store, f.cal.raw(), false).unwrap();
+        assert_eq!(found(snoozed_to), ["their-decline"], "{start}: enabled");
+
+        f.store.mark_calendar_gone(f.cal).unwrap();
+        assert!(
+            around(&f, snoozed_to, "UTC").is_empty(),
+            "{start}: Gone from the server"
+        );
+    }
+}
+
+/// A pass finds the Reminders in its own window, and none beyond the window
+/// its source was read for.
+#[test]
+fn a_pass_keeps_to_its_window_and_to_what_was_read() {
+    for start in [from_now(120), from_now(400 * 24 * 60)] {
+        let f = fixture();
+        for (uid, before) in [("first", 30), ("second", 20), ("third", 10)] {
+            record(
+                &f,
+                &format!("/dav/calendars/me/work/{uid}.ics"),
+                &alarm_event(uid, start, before, ""),
+            );
+        }
+        let source = contract::ReminderSource::read(
+            &f.store,
+            &due_instant(minutes(start, -35)),
+            &due_instant(minutes(start, -15)),
+            "UTC",
+        )
+        .unwrap();
+        let found = |from: i64, to: i64| -> Vec<String> {
+            let found = source.due_in(minutes(start, from), minutes(start, to));
+            found.unwrap().into_iter().map(|one| one.uid).collect()
+        };
+        assert_eq!(found(-35, -25), ["first"], "{start}");
+        assert_eq!(found(-25, -15), ["second"], "{start}");
+        assert_eq!(found(-25, 0), ["second"], "{start}: read up to -15 only");
+    }
+}
+
+/// A Reminder at the end of its Event comes too late to be shown.
+#[test]
+fn a_reminder_at_the_end_of_its_event_stays_quiet() {
+    for start in [from_now(120), from_now(400 * 24 * 60)] {
+        let f = fixture();
+        let raw = alarm_event("late", start, 10, "").replace("TRIGGER:-PT10M", "TRIGGER:PT60M");
+        record(&f, "/dav/calendars/me/work/late.ics", &raw);
+        let end = minutes(start, 60);
+        assert!(around(&f, end, "UTC").is_empty(), "{start}");
+        let source = contract::ReminderSource::read(
+            &f.store,
+            &due_instant(minutes(end, -1)),
+            &due_instant(minutes(end, 1)),
+            "UTC",
+        )
+        .unwrap();
+        let before_the_end = source
+            .due_in_ending_by(minutes(end, -1), minutes(end, 1), minutes(end, -1))
+            .unwrap();
+        assert_eq!(
+            before_the_end.len(),
+            1,
+            "{start}: the Event is not over yet"
+        );
+    }
+}
+
 #[test]
 fn floating_and_all_day_firings_answer_the_same_in_two_display_zones() {
     let f = fixture();
