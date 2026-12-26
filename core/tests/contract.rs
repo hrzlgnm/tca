@@ -6134,7 +6134,20 @@ fn every_part_of_a_rule_is_told_in_words() {
             "FREQ=SECONDLY;INTERVAL=90;COUNT=2",
             "Every 90 seconds, 2 times",
         ),
+        ("FREQ=MINUTELY;COUNT=2", "Every minute, 2 times"),
         ("FREQ=HOURLY;COUNT=2", "Every hour, 2 times"),
+        (
+            "FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=-1;COUNT=2",
+            "Monthly on Mon, Tue, position -1, 2 times",
+        ),
+        (
+            "FREQ=DAILY;UNTIL=20261220T100000Z",
+            "Daily, until 20 Dec 2026",
+        ),
+        (
+            "FREQ=DAILY;UNTIL=20261220T095900Z",
+            "Daily, until 20 Dec 2026 at 09:59",
+        ),
         ("FREQ=MONTHLY;BYDAY=-1TU", "Monthly on the last Tuesday"),
         (
             "FREQ=MONTHLY;BYDAY=3TU,1WE",

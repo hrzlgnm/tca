@@ -5024,7 +5024,7 @@ fn describe_rule(
     if !rule.by_month.is_empty() {
         text.push_str(&format!(" in {}", describe_months(rule)));
     }
-    text.push_str(&describe_rest(rule));
+    text.push_str(&describe_qualifiers(rule));
     if let Some(count) = rule.count {
         text.push_str(&format!(", {count} times"));
     }
@@ -5084,9 +5084,9 @@ fn describe_months(rule: &IcalRecurRule) -> String {
         .join(", ")
 }
 
-/// Everything else the rule says, so a rule the editor cannot represent
-/// is still fully readable: nothing is silently dropped.
-fn describe_rest(rule: &IcalRecurRule) -> String {
+/// What a rule says besides its days, months and end, so a rule the editor
+/// cannot represent is still fully readable: nothing is silently dropped.
+fn describe_qualifiers(rule: &IcalRecurRule) -> String {
     fn numbers<T: ToString>(what: &str, values: &[T]) -> Option<String> {
         let values: Vec<String> = values.iter().map(ToString::to_string).collect();
         (!values.is_empty()).then(|| format!(", {what} {}", values.join(", ")))
@@ -5116,7 +5116,7 @@ fn describe_rest(rule: &IcalRecurRule) -> String {
     text
 }
 
-/// When a rule ends.
+/// The date a rule repeats until.
 fn describe_until(
     until: IcalRecurDateTime,
     start: Option<IcalRecurDateTime>,
