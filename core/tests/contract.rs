@@ -2575,6 +2575,35 @@ fn reminder_sound_is_a_local_preference_on_by_default() {
 }
 
 #[test]
+fn the_language_is_a_local_preference_following_the_system_by_default() {
+    use contract::LanguagePreference;
+    let f = fixture();
+    assert_eq!(
+        contract::get_language(&f.store).unwrap(),
+        LanguagePreference::System
+    );
+    for chosen in [
+        LanguagePreference::De,
+        LanguagePreference::En,
+        LanguagePreference::System,
+    ] {
+        contract::set_language(&f.store, chosen).unwrap();
+        assert_eq!(contract::get_language(&f.store).unwrap(), chosen);
+    }
+    assert!(contract::list_pending_changes(&f.store).unwrap().is_empty());
+}
+
+#[test]
+fn an_unknown_stored_language_follows_the_system() {
+    let f = fixture();
+    f.store.set_language("fr").unwrap();
+    assert_eq!(
+        contract::get_language(&f.store).unwrap(),
+        contract::LanguagePreference::System
+    );
+}
+
+#[test]
 fn a_disabled_calendar_refuses_edits_and_reports_its_events_read_only() {
     let mut f = fixture();
     let occ = id(f.cal, "standup@tca", None);

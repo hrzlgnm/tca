@@ -193,6 +193,13 @@ export const commands = {
 	 */
 	recentReminders: (zoneName: string, options?: InvokeOptions) => __TAURI_INVOKE<ReminderView[]>("recent_reminders", { zoneName }, options),
 	dismissReminder: (calendarId: number, uid: string, recurrenceId: string | null, triggerAt: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_reminder", { calendarId, uid, recurrenceId, triggerAt }, options),
+	/** The language preference and the locale it resolves to. */
+	getLanguage: (options?: InvokeOptions) => __TAURI_INVOKE<LanguageState>("get_language", undefined, options),
+	/**
+	 * Chooses the language of the window, tray and notifications: a local
+	 * preference of this installation, never written to a server.
+	 */
+	setLanguage: (preference: LanguagePreference, options?: InvokeOptions) => __TAURI_INVOKE<LanguageState>("set_language", { preference }, options),
 	/**
 	 * Checks free text with the optional local model. `null` means no model
 	 * answered (unconfigured, unreachable, slow or erroring), so the UI keeps
@@ -242,6 +249,7 @@ export const events = {
 	calendarChanged: makeEvent<CalendarChangedEvent, CalendarChangedEvent>("calendarChanged"),
 	clockodoChanged: makeEvent<ClockodoChangedEvent, ClockodoChangedEvent>("clockodoChanged"),
 	icsOpened: makeEvent<IcsOpenedEvent, IcsOpenedEvent>("icsOpened"),
+	languageChanged: makeEvent<LanguageChangedEvent, LanguageChangedEvent>("languageChanged"),
 	openOccurrence: makeEvent<OpenOccurrenceEvent, OpenOccurrenceEvent>("openOccurrence"),
 	openReminders: makeEvent<OpenRemindersEvent, OpenRemindersEvent>("openReminders"),
 	pendingChanged: makeEvent<PendingChangedEvent, PendingChangedEvent>("pendingChanged"),
@@ -823,6 +831,27 @@ export type InvitationChange = {
 	time?: TimeChange | null,
 	location?: PlaceChange | null,
 	repeat?: RepeatChange | null,
+};
+
+/**  The window, the tray and the notifications changed language. */
+export type LanguageChangedEvent = LanguageState;
+
+/**
+ *  The interface's language as the user chose it (#750). The core stores it
+ *  and stays English itself; the shell resolves it to a locale.
+ */
+export type LanguagePreference = 
+/**  Follow the operating system's preferred languages. */
+"system" | "en" | "de";
+
+/**
+ *  `languageChanged`'s payload and `get_language`'s answer: the preference
+ *  and the one locale the window and the tray both present in.
+ */
+export type LanguageState = {
+	preference: LanguagePreference,
+	/**  The effective BCP-47 locale, such as `en-GB` or `de-AT`. */
+	locale: string,
 };
 
 /**

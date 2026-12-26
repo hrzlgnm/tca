@@ -8,26 +8,30 @@ use tauri::AppHandle;
 use tauri_plugin_autostart::ManagerExt;
 use tca_core::contract::{ApiError, ErrorKind};
 
+use crate::language;
+
 /// Why the login entry couldn't be read, in the UI's words.
-fn unreadable(err: tauri_plugin_autostart::Error) -> ApiError {
+fn unreadable(app: &AppHandle, err: &tauri_plugin_autostart::Error) -> ApiError {
     ApiError::new(
         ErrorKind::Internal,
-        format!("tca can't read its login entry: {err}"),
+        language::current(app).unreadable_login_entry(&err.to_string()),
     )
 }
 
 /// Why the login entry couldn't be changed, in the UI's words.
-fn unchanged(err: tauri_plugin_autostart::Error) -> ApiError {
+fn unchanged(app: &AppHandle, err: &tauri_plugin_autostart::Error) -> ApiError {
     ApiError::new(
         ErrorKind::Internal,
-        format!("tca can't change its login entry: {err}"),
+        language::current(app).unchanged_login_entry(&err.to_string()),
     )
 }
 
 /// Whether tca is set to start at login.
 #[tauri::command]
 pub fn get_autostart(app: AppHandle) -> Result<bool, ApiError> {
-    app.autolaunch().is_enabled().map_err(unreadable)
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|err| unreadable(&app, &err))
 }
 
 /// Turns starting at login on or off, returning the state the system has
@@ -40,6 +44,6 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, ApiError> {
     } else {
         launch.disable()
     }
-    .map_err(unchanged)?;
-    launch.is_enabled().map_err(unreadable)
+    .map_err(|err| unchanged(&app, &err))?;
+    launch.is_enabled().map_err(|err| unreadable(&app, &err))
 }

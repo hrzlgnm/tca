@@ -40,6 +40,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/alias_addresses.sql"),
     include_str!("store/learned_contact_edits.sql"),
     include_str!("store/undo.sql"),
+    include_str!("store/language.sql"),
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -1425,6 +1426,31 @@ impl Store {
              ON CONFLICT (singleton) DO UPDATE SET enabled = excluded.enabled
              WHERE enabled <> excluded.enabled",
             [enabled],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// The interface's language preference (#750) as stored. A singleton
+    /// local preference: `None` when it was never chosen.
+    pub fn language(&self) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT preference FROM language WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Stores the interface's language preference, returning whether the
+    /// stored value changed. A local preference, never written to a server.
+    pub fn set_language(&self, preference: &str) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "INSERT INTO language (singleton, preference) VALUES (1, ?1)
+             ON CONFLICT (singleton) DO UPDATE SET preference = excluded.preference
+             WHERE preference <> excluded.preference",
+            [preference],
         )?;
         Ok(changed == 1)
     }

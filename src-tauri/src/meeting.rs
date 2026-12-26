@@ -14,7 +14,10 @@ use tca_core::{
     store::Store,
 };
 
-use crate::calendar::{Shared, with_store};
+use crate::{
+    calendar::{Shared, with_store},
+    language::{self, Language},
+};
 
 /// The notification about a failed action. The Reminders' ids count up from
 /// one and the changed Invitations' down from minus one.
@@ -58,15 +61,10 @@ impl MeetingAction {
             let Err(err) = self.run(&app, &url) else {
                 return;
             };
-            let title = match self {
-                Self::Join => "Could not open the meeting",
-                Self::Copy => "Could not copy the meeting link",
-            };
-            // As the UI words an internal failure (ADR 0025).
-            let body = err.diagnostic_id.map_or_else(
-                || "Something went wrong inside tca.".to_owned(),
-                |reference| format!("Something went wrong inside tca (ref {reference})."),
-            );
+            let language = language::current(&app);
+            let title = language.meeting_failed(self);
+            let reference = err.diagnostic_id.map(|reference| reference.to_string());
+            let body = language.internal_failure(reference.as_deref());
             let _ = app
                 .notification()
                 .builder()
@@ -78,10 +76,15 @@ impl MeetingAction {
     }
 }
 
-fn link_of(store: &Store, id: &OccurrenceId, display_zone: &str) -> Result<String, ApiError> {
+fn link_of(
+    store: &Store,
+    id: &OccurrenceId,
+    display_zone: &str,
+    language: Language,
+) -> Result<String, ApiError> {
     contract::get_occurrence(store, id, display_zone)?
         .meeting_url
-        .ok_or_else(|| ApiError::not_found("This Event no longer has a meeting link"))
+        .ok_or_else(|| ApiError::not_found(language.no_meeting_link()))
 }
 
 async fn run_action(
@@ -91,7 +94,11 @@ async fn run_action(
     display_zone: String,
     action: MeetingAction,
 ) -> Result<(), ApiError> {
-    let url = with_store(&accounts, move |store| link_of(store, &id, &display_zone)).await?;
+    let language = language::current(&app);
+    let url = with_store(&accounts, move |store| {
+        link_of(store, &id, &display_zone, language)
+    })
+    .await?;
     // Outside the Store's lock: a slow launcher must not hold up the app.
     spawn_blocking(move || action.run(&app, &url))
         .await
