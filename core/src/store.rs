@@ -1845,14 +1845,18 @@ impl Store {
             .optional()?;
         if built_at.is_none_or(|built| to.as_second() > built.saturating_add(REMINDER_HORIZON)) {
             built_at = Some(now);
-            self.conn.execute(
+            // Together: a window moved without the marks would claim rows
+            // that were never built. Deleted Events are marked too, as their
+            // delete may be undone.
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute(
                 "INSERT INTO reminder_projection_state (singleton, built_at) VALUES (1, ?1)
                  ON CONFLICT (singleton) DO UPDATE SET built_at = excluded.built_at",
                 [now],
             )?;
-            self.conn.execute(
+            tx.execute(
                 "UPDATE resources SET reminder_known = 0
-                  WHERE deleted_at IS NULL AND reminder_known = 1
+                  WHERE reminder_known = 1
                     AND (reminder_has_alarms = 1
                       OR calendar_id IN (
                           SELECT id FROM calendars
@@ -1861,6 +1865,7 @@ impl Store {
                                OR calendar_reminder_all_day IS NOT NULL)))",
                 [],
             )?;
+            tx.commit()?;
         }
         let built_at = built_at.unwrap_or(now);
         Ok(
@@ -6308,45 +6313,83 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         store
     }
 
-    #[test]
-    fn an_idle_store_moves_its_reminder_window_forward() {
-        let day = jiff::SignedDuration::from_secs(86_400);
+    /// A Store with a daily Event whose Reminders were built ten days ago,
+    /// with nothing changed since: they end ten days earlier.
+    fn store_with_an_aged_reminder_window(path: &Path) -> Store {
         let now = Timestamp::now();
         let start = now.strftime("%Y%m%dT%H%M%SZ");
-        let dir = tempfile::tempdir().unwrap();
         let store = store_with_reminders(
-            &dir.path().join("tca.db"),
+            path,
             &[(
                 "daily",
                 format!("DTSTART:{start}\r\nDURATION:PT5M\r\nRRULE:FREQ=DAILY\r\n"),
             )],
         );
-        let in_a_year = || {
-            store
-                .reminder_projection(now + day * 364, now + day * 365, &TimeZone::UTC)
-                .unwrap()
-                .expect("the projection answers")
-                .len()
-        };
-        assert_eq!(in_a_year(), 1);
-        // As if the rows had been built ten days ago and nothing changed
-        // since: they end ten days earlier.
+        assert_eq!(reminders_in_a_year(&store).unwrap(), 1);
         let built = now.as_second() - 10 * 86_400;
         store
             .conn
-            .execute(
-                "UPDATE reminder_projection_state SET built_at = ?1",
-                [built],
-            )
+            .execute_batch(&format!(
+                "UPDATE reminder_projection_state SET built_at = {built};
+                 DELETE FROM reminder_firings WHERE trigger_at >= {};",
+                built + REMINDER_HORIZON
+            ))
             .unwrap();
         store
+    }
+
+    /// How many Reminders are due on the last day of the year ahead.
+    fn reminders_in_a_year(store: &Store) -> Result<usize, StoreError> {
+        let day = jiff::SignedDuration::from_secs(86_400);
+        let now = Timestamp::now();
+        let firings =
+            store.reminder_projection(now + day * 364, now + day * 365, &TimeZone::UTC)?;
+        Ok(firings.expect("the projection answers").len())
+    }
+
+    #[test]
+    fn an_idle_store_moves_its_reminder_window_forward() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_an_aged_reminder_window(&dir.path().join("tca.db"));
+        assert_eq!(
+            reminders_in_a_year(&store).unwrap(),
+            1,
+            "rebuilt up to the new edge"
+        );
+    }
+
+    /// Moved without marking the Events, the window would claim Reminders
+    /// that were never built.
+    #[test]
+    fn a_reminder_window_that_could_not_mark_its_events_does_not_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_an_aged_reminder_window(&dir.path().join("tca.db"));
+        store
             .conn
-            .execute(
-                "DELETE FROM reminder_firings WHERE trigger_at >= ?1",
-                [built + REMINDER_HORIZON],
+            .execute_batch(
+                "CREATE TRIGGER fail BEFORE UPDATE OF reminder_known ON resources
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
             )
             .unwrap();
-        assert_eq!(in_a_year(), 1, "rebuilt up to the new edge");
+        reminders_in_a_year(&store).unwrap_err();
+        store.conn.execute_batch("DROP TRIGGER fail").unwrap();
+        assert_eq!(reminders_in_a_year(&store).unwrap(), 1);
+    }
+
+    #[test]
+    fn an_event_deleted_while_the_reminder_window_moved_comes_back_with_its_reminders() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_an_aged_reminder_window(&dir.path().join("tca.db"));
+        store
+            .conn
+            .execute("UPDATE resources SET deleted_at = unixepoch()", [])
+            .unwrap();
+        assert_eq!(reminders_in_a_year(&store).unwrap(), 0);
+        store
+            .conn
+            .execute("UPDATE resources SET deleted_at = NULL", [])
+            .unwrap();
+        assert_eq!(reminders_in_a_year(&store).unwrap(), 1);
     }
 
     #[test]
