@@ -165,8 +165,9 @@ fn main() {
             // every five minutes; commands queue runs as changes land.
             let background = sync::BackgroundSync::new(app.handle().clone(), accounts);
             app.manage(Arc::clone(&background));
+            let display_name = identity::display_name(identity::is_dev_build());
             // The tray comes before the first sync, whose activity it shows.
-            if tray::start(app).is_err() {
+            if tray::start(app, display_name).is_err() {
                 Record::new(Level::Warn, Category::Startup, Operation::STARTUP)
                     .field(Field::Kind("tray"))
                     .emit();
@@ -177,7 +178,7 @@ fn main() {
             // back; a second launch also raises it.
             navigation::open_main_window(
                 app,
-                identity::is_dev_build().then_some("tca (dev)"),
+                Some(display_name),
                 // A file to import is shown even when autostart asked for the
                 // tray: an import needs to be seen.
                 hidden && tray::present(app.handle()) && !opening,

@@ -22,6 +22,12 @@ pub fn resolve(is_dev_build: bool) -> &'static str {
     }
 }
 
+/// Maps build provenance to the app's display name, shared by the window
+/// title and the tray tooltip.
+pub fn display_name(is_dev_build: bool) -> &'static str {
+    if is_dev_build { "tca (dev)" } else { "tca" }
+}
+
 pub fn is_dev_build() -> bool {
     cfg!(dev)
 }
@@ -49,6 +55,23 @@ mod tests {
     #[test]
     fn release_pipeline_build_uses_release_identifier() {
         assert_eq!(resolve(false), RELEASE_IDENTIFIER);
+    }
+
+    #[test]
+    fn display_name_marks_only_dev_builds() {
+        assert_eq!(display_name(true), "tca (dev)");
+        assert_eq!(display_name(false), "tca");
+    }
+
+    #[test]
+    fn display_name_agrees_with_the_identifier() {
+        for is_dev in [true, false] {
+            assert_eq!(
+                display_name(is_dev) == "tca (dev)",
+                resolve(is_dev) == DEV_IDENTIFIER,
+                "display name and identifier disagree for is_dev_build={is_dev}"
+            );
+        }
     }
 
     #[test]
