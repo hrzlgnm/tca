@@ -2415,6 +2415,68 @@ fn a_utc_until_bound_in_the_repeated_dst_hour_shifts_as_an_instant() {
 }
 
 #[test]
+fn an_all_shift_across_a_clock_change_keeps_the_last_occurrence_at_a_utc_end() {
+    // Berlin springs forward Sun 2027-03-28. A daily 10:00 Series from
+    // Mar 27 ends on its 15th Occurrence, Apr 10 10:00 CEST (08:00Z).
+    // Moved a day later, the Occurrences move by civil time to Mar 28
+    // .. Apr 11, all at 10:00; the elapsed shift is an hour shorter, and
+    // an end moved by it (07:00Z) drops Apr 11.
+    let wrap = |body: &str| {
+        EventResource::parse(
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    let mut event = wrap(
+        "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20270301T000000Z\r\n\
+         DTSTART;TZID=Europe/Berlin:20270327T100000\r\nDTEND;TZID=Europe/Berlin:20270327T110000\r\n\
+         RRULE:FREQ=DAILY;UNTIL=20270410T080000Z\r\nSUMMARY:Daily\r\nEND:VEVENT\r\n",
+    );
+    let window = ts("2027-03-01T00:00Z")..ts("2027-05-01T00:00Z");
+    assert_eq!(event.occurrences(window.clone(), &zone("UTC")).len(), 15);
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    event
+        .try_apply(&Edit::Update(Changes {
+            times: Some((at("2027-03-28T08:00:00Z"), at("2027-03-28T09:00:00Z"))),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    assert!(text.contains("UNTIL=20270411T080000Z"), "{text}");
+    assert_eq!(event.occurrences(window, &zone("UTC")).len(), 15, "{text}");
+}
+
+#[test]
+fn an_all_shift_across_a_clock_change_keeps_the_last_occurrence_at_a_local_end() {
+    // The same Series with its end written in Berlin time: it moves by
+    // civil time too, to 10:00 on Apr 11, not to 09:00 as elapsed
+    // arithmetic gives.
+    let wrap = |body: &str| {
+        EventResource::parse(
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    let mut event = wrap(
+        "BEGIN:VEVENT\r\nUID:l@tca\r\nDTSTAMP:20270301T000000Z\r\n\
+         DTSTART;TZID=Europe/Berlin:20270327T100000\r\nDTEND;TZID=Europe/Berlin:20270327T110000\r\n\
+         RRULE:FREQ=DAILY;UNTIL=20270410T100000\r\nSUMMARY:Daily\r\nEND:VEVENT\r\n",
+    );
+    let window = ts("2027-03-01T00:00Z")..ts("2027-05-01T00:00Z");
+    assert_eq!(event.occurrences(window.clone(), &zone("UTC")).len(), 15);
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    event
+        .try_apply(&Edit::Update(Changes {
+            times: Some((at("2027-03-28T08:00:00Z"), at("2027-03-28T09:00:00Z"))),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    assert!(text.contains("UNTIL=20270411T100000"), "{text}");
+    assert_eq!(event.occurrences(window, &zone("UTC")).len(), 15, "{text}");
+}
+
+#[test]
 fn the_first_occurrence_of_a_zoned_series_is_its_dtstart_identity() {
     let berlin = fixture("weekly-timed-series.ics");
     assert!(berlin.is_first_occurrence(Some("20270105T100000")));
