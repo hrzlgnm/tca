@@ -20,11 +20,11 @@ use url::Url;
 use crate::{
     account::checked_url,
     ical::{EditError, EventResource, Patch, SplitError, is_task_only},
-    intent::{Intent, SplitPhase},
+    intent::{Intent, ReplayError, SplitPhase},
     logging::{Category, Field, Level, Operation, Record},
     mutex::lock,
     pending,
-    store::{CalendarId, ChangeId, PendingChange, PushClaim, Store, StoredCalendar},
+    store::{CalendarId, ChangeId, PendingChange, PushClaim, ServerCopy, Store, StoredCalendar},
     undo::Replaced,
 };
 
@@ -441,60 +441,17 @@ impl Sync {
         intent: &Intent,
         wrote: &Cell<bool>,
     ) -> Result<Outcome, SyncError> {
+        let at = |kind| Ok(Outcome::at(kind, change.revision));
         let url = resource_url_for(creds, calendar, &change.target.href)?;
         // What the attempts that may have landed replaced.
         let mut earlier = change.replaced.clone();
         for _ in 0..REPLAYS {
             let before = lock(store).server_copy(calendar.id, &change.target.href)?;
-            let before_etag = before.as_ref().and_then(|row| row.etag.clone());
-            let before_version = before.as_ref().map(|row| row.version);
-            let before_raw = before.map(|row| row.raw);
-            let (fresh, mut event) = match self.fetch_fresh(creds, &url)? {
-                Fresh::Present(fetched) => {
-                    let FetchedEvent { fresh, event } = *fetched;
-                    (fresh, event)
-                }
-                Fresh::Gone => {
-                    // Settled atomically: only when the row still carries
-                    // the ETag this fetch started from and the change
-                    // still stands at this revision — a delayed 404
-                    // landing after a concurrent push stored a newer
-                    // copy stands down instead of recording anything.
-                    let settled = lock(store).settle_gone(
-                        change.id,
-                        change.revision,
-                        calendar.id,
-                        &change.target.href,
-                        before_etag.as_deref(),
-                        before_raw.as_deref(),
-                        before_version,
-                        None,
-                        intent.is_reply(),
-                    )?;
-                    if !settled {
-                        return Ok(Outcome::at(OutcomeKind::Discarded, change.revision));
-                    }
-                    return Ok(if intent.is_reply() {
-                        // A cancelled or deleted Invitation needs no
-                        // answer: the Reply drops silently, its deletion
-                        // already recorded by the settlement above.
-                        Outcome::at(OutcomeKind::Pushed, change.revision)
-                    } else {
-                        Outcome::at(
-                            OutcomeKind::Conflict(pending::EVENT_GONE.into()),
-                            change.revision,
-                        )
-                    });
-                }
-                Fresh::Unreadable => {
-                    return Ok(Outcome::at(
-                        OutcomeKind::Conflict(pending::UNREADABLE_COPY.into()),
-                        change.revision,
-                    ));
-                }
-                Fresh::Unavailable => {
-                    return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
-                }
+            let FetchedEvent { fresh, event: was } = match readable(self.fetch_fresh(creds, &url)?)
+            {
+                Ok(Some(fetched)) => fetched,
+                Ok(None) => return edit_found_gone(store, calendar, change, intent, before),
+                Err(kind) => return at(kind),
             };
             // The fresh copy stands in the store whatever happens next:
             // the local view replays this intent over it until it lands.
@@ -505,88 +462,15 @@ impl Sync {
                 &fresh.raw,
                 None,
             )?;
-            let me = lock(store).user_addresses(calendar.id)?;
-            // Another Event at this href is the replay's to refuse: whose it is
-            // says nothing about the one the user changed.
-            if !intent.is_reply()
-                && !intent.only_reminders()
-                && !event.replaced_for(intent.changes())
-                && (event.organized_by_another(&me)
-                    || event.invites_for_another(intent.changes(), &me))
-            {
-                return Ok(Outcome::at(
-                    OutcomeKind::Conflict(pending::READ_ONLY.into()),
-                    change.revision,
-                ));
-            }
-            // A cancelled Invitation needs no answer: the Reply drops
-            // silently, as a deleted one's does.
-            if intent.is_reply() && event.occurrence_cancelled(&change.target.recurrence_id) {
-                // Amended meanwhile: the newer answer gets its own push.
-                let kind = if lock(store).remove_change_at_revision(change.id, change.revision)? {
-                    OutcomeKind::Pushed
-                } else {
-                    OutcomeKind::Discarded
-                };
-                return Ok(Outcome::at(kind, change.revision));
-            }
-            let was = event.clone();
-            // An edit that can't apply over the fresh copy must not PUT
-            // that copy unchanged: it is the user's Conflict to settle.
-            if let Err(err) = intent.replay_over(&mut event) {
-                // A Reply whose attendee left the Invitation has nothing to
-                // answer, and one whose href now holds another Invitation
-                // (a reused resource path) must not answer a stranger:
-                // both drop silently, as a deleted Invitation's Reply is
-                // dropped (decision #9).
-                if intent.is_reply()
-                    && matches!(
-                        &err,
-                        crate::intent::ReplayError::Replaced
-                            | crate::intent::ReplayError::Edit(EditError::AttendeeGone)
-                    )
-                {
-                    lock(store).remove_change_at_revision(change.id, change.revision)?;
-                    return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
-                }
-                use crate::ical::SplitError;
-                let reason: String = match &err {
-                    crate::intent::ReplayError::Replaced => pending::EVENT_GONE.into(),
-                    crate::intent::ReplayError::Clash => pending::UNDO_CLASH.into(),
-                    crate::intent::ReplayError::Split(split) => match split {
-                        SplitError::CutGone | SplitError::NotSeries => {
-                            pending::OCCURRENCE_GONE.into()
-                        }
-                        SplitError::BadCut => pending::UNREADABLE_INTENT.into(),
-                        SplitError::UnresolvedZone => pending::UNREADABLE_COPY.into(),
-                    },
-                    crate::intent::ReplayError::Edit(edit_err) => match edit_err {
-                        EditError::AttendeeGone | EditError::OccurrenceGone => {
-                            pending::OCCURRENCE_GONE.into()
-                        }
-                        EditError::NotTimed
-                        | EditError::NotSeries
-                        | EditError::UnrepresentableSeriesStart
-                        | EditError::SeriesKindChange
-                        | EditError::BadRecurrence
-                        | EditError::RecurrenceBeforeStart
-                        | EditError::RecurrenceOnOccurrence
-                        | EditError::UnsupportedRuleShift => pending::EDIT_NO_LONGER_APPLIES.into(),
-                    },
-                };
-                return Ok(Outcome::at(OutcomeKind::Conflict(reason), change.revision));
-            }
-            // Every restored field already reads as it should: an earlier
-            // attempt landed, or somebody else put it back.
-            if matches!(&intent, Intent::Restore { patch, .. } if patch.stands_in(&was)) {
-                lock(store).remove_change_at_revision(change.id, change.revision)?;
-                return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
-            }
+            let event = match replay_edit(store, calendar, change, intent, &was)? {
+                Ok(event) => event,
+                Err(kind) => return at(kind),
+            };
             if fresh.etag.is_none() {
                 // No validator, no safe PUT: without If-Match a server
                 // edit between this fetch and the write would be
                 // overwritten blind. Keep the intent for a later sync.
-                return Ok(Outcome::at(OutcomeKind::NoValidator, change.revision));
+                return at(OutcomeKind::NoValidator);
             }
             // What this write replaces, for an Undo of it: after a lost
             // answer the server no longer says. A field that already holds
@@ -603,191 +487,33 @@ impl Sync {
                     &Replaced::Fields(replaced.clone()),
                 )?
             {
-                return Ok(Outcome::at(OutcomeKind::Discarded, change.revision));
+                return at(OutcomeKind::Discarded);
             }
             wrote.set(true);
-            // A resend asks the server to send the REPLY again even though
-            // the answer is unchanged: the parameter rides on the wire copy
-            // only, never on the Event itself (RFC 6638 §3.2.7, §7.2).
-            let resend = intent.is_resend();
-            let body = if resend {
-                let mut wire = event.clone();
-                if !wire.force_send_reply(&change.target.recurrence_id) {
-                    return Ok(Outcome::at(
-                        OutcomeKind::Conflict(pending::REPLY_NOT_RESENT.into()),
-                        change.revision,
-                    ));
-                }
-                wire.to_bytes()
-            } else {
-                event.to_bytes()
+            let Some(body) = edit_on_the_wire(change, intent, &event) else {
+                return at(OutcomeKind::Conflict(pending::REPLY_NOT_RESENT.into()));
             };
             let written = self.write_resource(creds, &url, &body, fresh.etag.as_deref());
-            // Refused: what the server holds from now on is not this write's
-            // doing, only maybe that of an earlier attempt.
             if written.as_ref().is_err_and(refuses) {
-                match &mut earlier {
-                    None => lock(store).forget_replaced(change.id, change.revision)?,
-                    Some(replaced) => {
-                        if let Replaced::Fields(patch) = replaced {
-                            *patch = patch.unless_overtaken(&was);
-                        }
-                        lock(store).note_replaced(change.id, change.revision, replaced)?;
-                    }
-                }
+                note_refused_edit(store, change, &mut earlier, &was)?;
             }
             match written {
                 Ok(stored) => {
-                    // SCHEDULE-FORCE-SEND is a delivery instruction, never part
-                    // of the canonical copy: a server that echoes it back does
-                    // not get it stored (RFC 6638 §7.2).
-                    let wrote_it = stored.is_what_the_put_wrote();
-                    let mut raw = stored.raw;
-                    if let Ok(mut copy) = parse_fresh(&raw)
-                        && copy.strip_schedule_force_send()
-                    {
-                        raw = copy.to_bytes();
-                    }
-                    lock(store).record_server_copy_keeping_delete(
-                        calendar.id,
-                        &change.target.href,
-                        stored.etag.as_deref(),
-                        &raw,
-                        None,
-                    )?;
-                    // An unconfirmed (receipt-chain) write settles only
-                    // when the read-back actually carries the edit;
-                    // otherwise it may be the pre-write copy and the
-                    // intent stays queued for a later sync.
-                    if intent.is_reply() {
-                        let persisted = reply_persisted(&raw, intent, &change.target.recurrence_id);
-                        // The learned flag (decision #22) reads parsed
-                        // parameters, and only from a body that tells us
-                        // something: a verified answer, or one carrying a
-                        // status. Never from an unverified body that lacks it.
-                        let status_written =
-                            parse_fresh(&raw).is_ok_and(|copy| copy.has_schedule_status());
-                        if persisted || status_written {
-                            lock(store).set_account_schedule_status_written(
-                                creds.account,
-                                status_written,
-                            )?;
-                        }
-                        // A 2xx alone is not enough for a Reply: the answer
-                        // must show in the read-back, or it failed (Retry),
-                        // never a silent "sent". A receipt-chain answer may
-                        // just be the pre-write copy, so it stays queued.
-                        if !persisted {
-                            if !stored.confirmed {
-                                return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
-                            }
-                            return Ok(Outcome::at(
-                                OutcomeKind::Conflict(pending::REPLY_NOT_STORED.into()),
-                                change.revision,
-                            ));
-                        }
-                        // A stored answer settles a resend only when the
-                        // server left a new delivery attempt: the same
-                        // failure back means SCHEDULE-FORCE-SEND was not
-                        // honoured, and pretending it was sent would be the
-                        // silent settle this Retry exists to avoid.
-                        if resend {
-                            let status = parse_fresh(&raw).ok().and_then(|copy| {
-                                let written = copy.written_recurrence(&change.target.recurrence_id);
-                                copy.people(&written)
-                                    .organizer
-                                    .and_then(|organizer| organizer.schedule_status)
-                            });
-                            if !resend_delivered(status.as_deref()) {
-                                // An unconfirmed write's read-back may be the
-                                // pre-write copy: no verdict yet, try later.
-                                if !stored.confirmed {
-                                    return Ok(Outcome::at(
-                                        OutcomeKind::RetryLater,
-                                        change.revision,
-                                    ));
-                                }
-                                return Ok(Outcome::at(
-                                    OutcomeKind::Conflict(pending::REPLY_NOT_RESENT.into()),
-                                    change.revision,
-                                ));
-                            }
-                        }
-                        lock(store).remove_change_at_revision(change.id, change.revision)?;
-                        return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
-                    }
-                    // Settle only on what we actually wrote: the
-                    // read-back, canonicalized by a parse round-trip
-                    // on both sides, must equal the bytes sent. Field
-                    // inference cannot tell a rightly applied edit
-                    // from a coincidentally matching Primary with
-                    // stale components.
-                    let settled = stored.confirmed
-                        || parse_fresh(&raw).is_ok_and(|read_back| {
-                            parse_fresh(&event.to_bytes()).is_ok_and(|written| {
-                                // Its scheduling marks are the server's
-                                // to rewrite, and prove nothing here.
-                                written.bytes_without_delivery()
-                                    == read_back.bytes_without_delivery()
-                            })
-                        });
-                    if !settled {
-                        return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
-                    }
-                    // As for a Reply: without a new delivery attempt on the
-                    // stored copy, the Invitation was not sent again.
-                    if let Some((recurrence_id, resent)) = intent.resent_invitations()
-                        && !parse_fresh(&raw).is_ok_and(|copy| {
-                            // The server may spell the RECURRENCE-ID its own way.
-                            let people = copy.people(&copy.written_recurrence(recurrence_id));
-                            resent.iter().all(|address| {
-                                people
-                                    .attendees
-                                    .iter()
-                                    .find(|one| one.email().eq_ignore_ascii_case(address))
-                                    .is_some_and(|one| {
-                                        resend_delivered(one.schedule_status.as_deref())
-                                    })
-                            })
-                        })
-                    {
-                        // An unconfirmed write's read-back may be the
-                        // pre-write copy: no verdict yet, try later.
-                        if !stored.confirmed {
-                            return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
-                        }
-                        return Ok(Outcome::at(
-                            OutcomeKind::Conflict(pending::INVITATION_NOT_RESENT.into()),
-                            change.revision,
-                        ));
-                    }
-                    // The server may spell what it was sent its own way, and
-                    // an Undo compares with that - but only a read-back no
-                    // later edit can have touched says so.
-                    if wrote_it && let Ok(landed) = parse_fresh(&raw) {
-                        lock(store).note_replaced(
-                            change.id,
-                            change.revision,
-                            &Replaced::Fields(replaced.landed_as(&landed)),
-                        )?;
-                    }
-                    lock(store).remove_change_at_revision(change.id, change.revision)?;
-                    return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
+                    return settle_edit(
+                        store, creds, calendar, change, intent, stored, &event, &replaced,
+                    );
                 }
                 Err(SyncError::PreconditionFailed) | Err(SyncError::NotFound) => continue,
                 // A resource-specific refusal of a Reply (RFC 6638 §3.2.4.4)
                 // is that Reply's failure, not the Calendar losing write
                 // access: reverting every other change there would be wrong.
                 Err(SyncError::Forbidden) if intent.is_reply() => {
-                    return Ok(Outcome::at(
-                        OutcomeKind::Conflict(pending::REPLY_REFUSED.into()),
-                        change.revision,
-                    ));
+                    return at(OutcomeKind::Conflict(pending::REPLY_REFUSED.into()));
                 }
                 Err(err) => return settle_failure(err, change.revision),
             }
         }
-        Ok(Outcome::at(OutcomeKind::RetryLater, change.revision))
+        at(OutcomeKind::RetryLater)
     }
 
     /// Deletes the copy an interrupted Move made at `url`, if nobody changed
@@ -2525,6 +2251,302 @@ fn refuses(err: &SyncError) -> bool {
         err,
         SyncError::PreconditionFailed | SyncError::AlreadyExists | SyncError::Forbidden
     ) || matches!(err, SyncError::Rejected(status) if *status != 408)
+}
+
+/// Settles an edit or a Reply whose Event the server no longer has, given the
+/// copy the store held `before` the fetch.
+///
+/// Settled atomically: only when the row still carries the ETag this fetch
+/// started from and the change still stands at this revision — a delayed 404
+/// landing after a concurrent push stored a newer copy stands down instead of
+/// recording anything.
+fn edit_found_gone(
+    store: &Mutex<Store>,
+    calendar: &StoredCalendar,
+    change: &PendingChange,
+    intent: &Intent,
+    before: Option<ServerCopy>,
+) -> Result<Outcome, SyncError> {
+    let settled = lock(store).settle_gone(
+        change.id,
+        change.revision,
+        calendar.id,
+        &change.target.href,
+        before.as_ref().and_then(|row| row.etag.as_deref()),
+        before.as_ref().map(|row| row.raw.as_slice()),
+        before.as_ref().map(|row| row.version),
+        None,
+        intent.is_reply(),
+    )?;
+    let kind = if !settled {
+        OutcomeKind::Discarded
+    } else if intent.is_reply() {
+        // A cancelled or deleted Invitation needs no answer: the Reply drops
+        // silently, its deletion already recorded by the settlement above.
+        OutcomeKind::Pushed
+    } else {
+        OutcomeKind::Conflict(pending::EVENT_GONE.into())
+    };
+    Ok(Outcome::at(kind, change.revision))
+}
+
+/// The Event as an edit or a Reply wants it, replayed over the server's copy
+/// `was`; or how the change ends without a write.
+fn replay_edit(
+    store: &Mutex<Store>,
+    calendar: &StoredCalendar,
+    change: &PendingChange,
+    intent: &Intent,
+    was: &EventResource,
+) -> Result<Result<EventResource, OutcomeKind>, SyncError> {
+    let me = lock(store).user_addresses(calendar.id)?;
+    // Another Event at this href is the replay's to refuse: whose it is
+    // says nothing about the one the user changed.
+    if !intent.is_reply()
+        && !intent.only_reminders()
+        && !was.replaced_for(intent.changes())
+        && (was.organized_by_another(&me) || was.invites_for_another(intent.changes(), &me))
+    {
+        return Ok(Err(OutcomeKind::Conflict(pending::READ_ONLY.into())));
+    }
+    // A cancelled Invitation needs no answer: the Reply drops
+    // silently, as a deleted one's does.
+    if intent.is_reply() && was.occurrence_cancelled(&change.target.recurrence_id) {
+        // Amended meanwhile: the newer answer gets its own push.
+        let removed = lock(store).remove_change_at_revision(change.id, change.revision)?;
+        return Ok(Err(if removed {
+            OutcomeKind::Pushed
+        } else {
+            OutcomeKind::Discarded
+        }));
+    }
+    let mut event = was.clone();
+    // An edit that can't apply over the fresh copy must not PUT
+    // that copy unchanged: it is the user's Conflict to settle.
+    if let Err(err) = intent.replay_over(&mut event) {
+        // A Reply whose attendee left the Invitation has nothing to
+        // answer, and one whose href now holds another Invitation
+        // (a reused resource path) must not answer a stranger:
+        // both drop silently, as a deleted Invitation's Reply is
+        // dropped (decision #9).
+        if intent.is_reply()
+            && matches!(
+                &err,
+                ReplayError::Replaced | ReplayError::Edit(EditError::AttendeeGone)
+            )
+        {
+            lock(store).remove_change_at_revision(change.id, change.revision)?;
+            return Ok(Err(OutcomeKind::Pushed));
+        }
+        return Ok(Err(OutcomeKind::Conflict(no_longer_applies(&err).into())));
+    }
+    // Every restored field already reads as it should: an earlier
+    // attempt landed, or somebody else put it back.
+    if matches!(intent, Intent::Restore { patch, .. } if patch.stands_in(was)) {
+        lock(store).remove_change_at_revision(change.id, change.revision)?;
+        return Ok(Err(OutcomeKind::Pushed));
+    }
+    Ok(Ok(event))
+}
+
+/// What the user is told about a change that can't be replayed.
+fn no_longer_applies(err: &ReplayError) -> &'static str {
+    match err {
+        ReplayError::Replaced => pending::EVENT_GONE,
+        ReplayError::Clash => pending::UNDO_CLASH,
+        ReplayError::Split(split) => match split {
+            SplitError::CutGone | SplitError::NotSeries => pending::OCCURRENCE_GONE,
+            SplitError::BadCut => pending::UNREADABLE_INTENT,
+            SplitError::UnresolvedZone => pending::UNREADABLE_COPY,
+        },
+        ReplayError::Edit(edit) => match edit {
+            EditError::AttendeeGone | EditError::OccurrenceGone => pending::OCCURRENCE_GONE,
+            EditError::NotTimed
+            | EditError::NotSeries
+            | EditError::UnrepresentableSeriesStart
+            | EditError::SeriesKindChange
+            | EditError::BadRecurrence
+            | EditError::RecurrenceBeforeStart
+            | EditError::RecurrenceOnOccurrence
+            | EditError::UnsupportedRuleShift => pending::EDIT_NO_LONGER_APPLIES,
+        },
+    }
+}
+
+/// The bytes an edit or a Reply sends, `None` when a Reply can't be sent
+/// again: a resend asks the server to send the REPLY again even though the
+/// answer is unchanged, and the parameter rides on the wire copy only, never
+/// on the Event itself (RFC 6638 §3.2.7, §7.2).
+fn edit_on_the_wire(
+    change: &PendingChange,
+    intent: &Intent,
+    event: &EventResource,
+) -> Option<Vec<u8>> {
+    if !intent.is_resend() {
+        return Some(event.to_bytes());
+    }
+    let mut wire = event.clone();
+    wire.force_send_reply(&change.target.recurrence_id)
+        .then(|| wire.to_bytes())
+}
+
+/// Takes back what a refused write noted: what the server holds from now on
+/// is not this write's doing, only maybe that of an `earlier` attempt.
+fn note_refused_edit(
+    store: &Mutex<Store>,
+    change: &PendingChange,
+    earlier: &mut Option<Replaced>,
+    was: &EventResource,
+) -> Result<(), SyncError> {
+    match earlier {
+        None => lock(store).forget_replaced(change.id, change.revision)?,
+        Some(replaced) => {
+            if let Replaced::Fields(patch) = replaced {
+                *patch = patch.unless_overtaken(was);
+            }
+            lock(store).note_replaced(change.id, change.revision, replaced)?;
+        }
+    }
+    Ok(())
+}
+
+/// Settles an edit or a Reply the server answered with `stored`.
+#[allow(clippy::too_many_arguments)]
+fn settle_edit(
+    store: &Mutex<Store>,
+    creds: &Credentials,
+    calendar: &StoredCalendar,
+    change: &PendingChange,
+    intent: &Intent,
+    stored: Resource,
+    event: &EventResource,
+    replaced: &Patch,
+) -> Result<Outcome, SyncError> {
+    let wrote_it = stored.is_what_the_put_wrote();
+    let mut raw = stored.raw;
+    // SCHEDULE-FORCE-SEND is a delivery instruction, never part
+    // of the canonical copy: a server that echoes it back does
+    // not get it stored (RFC 6638 §7.2).
+    if let Ok(mut copy) = parse_fresh(&raw)
+        && copy.strip_schedule_force_send()
+    {
+        raw = copy.to_bytes();
+    }
+    lock(store).record_server_copy_keeping_delete(
+        calendar.id,
+        &change.target.href,
+        stored.etag.as_deref(),
+        &raw,
+        None,
+    )?;
+    let missing = if intent.is_reply() {
+        missing_from_reply(store, creds, change, intent, &raw)?
+    } else if !stored.confirmed && !holds_what_was_sent(&raw, event) {
+        // An unconfirmed (receipt-chain) write settles only
+        // when the read-back actually carries the edit;
+        // otherwise it may be the pre-write copy and the
+        // intent stays queued for a later sync.
+        return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
+    } else {
+        missing_from_resend(intent, &raw)
+    };
+    if let Some(reason) = missing {
+        // An unconfirmed write's read-back may be the
+        // pre-write copy: no verdict yet, try later.
+        let kind = if stored.confirmed {
+            OutcomeKind::Conflict(reason.into())
+        } else {
+            OutcomeKind::RetryLater
+        };
+        return Ok(Outcome::at(kind, change.revision));
+    }
+    // The server may spell what it was sent its own way, and
+    // an Undo compares with that - but only a read-back no
+    // later edit can have touched says so.
+    if !intent.is_reply()
+        && wrote_it
+        && let Ok(landed) = parse_fresh(&raw)
+    {
+        lock(store).note_replaced(
+            change.id,
+            change.revision,
+            &Replaced::Fields(replaced.landed_as(&landed)),
+        )?;
+    }
+    lock(store).remove_change_at_revision(change.id, change.revision)?;
+    Ok(Outcome::at(OutcomeKind::Pushed, change.revision))
+}
+
+/// Why a Reply is not settled by `raw`, the copy the server now has. Learns on
+/// the way whether this server writes a SCHEDULE-STATUS.
+fn missing_from_reply(
+    store: &Mutex<Store>,
+    creds: &Credentials,
+    change: &PendingChange,
+    intent: &Intent,
+    raw: &[u8],
+) -> Result<Option<&'static str>, SyncError> {
+    let recurrence_id = &change.target.recurrence_id;
+    let persisted = reply_persisted(raw, intent, recurrence_id);
+    let copy = parse_fresh(raw).ok();
+    // The learned flag (decision #22) reads parsed
+    // parameters, and only from a body that tells us
+    // something: a verified answer, or one carrying a
+    // status. Never from an unverified body that lacks it.
+    let status_written = copy.as_ref().is_some_and(|copy| copy.has_schedule_status());
+    if persisted || status_written {
+        lock(store).set_account_schedule_status_written(creds.account, status_written)?;
+    }
+    // A 2xx alone is not enough for a Reply: the answer
+    // must show in the read-back, or it failed (Retry),
+    // never a silent "sent". A receipt-chain answer may
+    // just be the pre-write copy, so it stays queued.
+    if !persisted {
+        return Ok(Some(pending::REPLY_NOT_STORED));
+    }
+    // A stored answer settles a resend only when the
+    // server left a new delivery attempt: the same
+    // failure back means SCHEDULE-FORCE-SEND was not
+    // honoured, and pretending it was sent would be the
+    // silent settle this Retry exists to avoid.
+    let status = copy.and_then(|copy| {
+        copy.people(&copy.written_recurrence(recurrence_id))
+            .organizer
+            .and_then(|organizer| organizer.schedule_status)
+    });
+    let unsent = intent.is_resend() && !resend_delivered(status.as_deref());
+    Ok(unsent.then_some(pending::REPLY_NOT_RESENT))
+}
+
+/// Whether the read-back `raw`, canonicalized by a parse round-trip on both
+/// sides, equals the bytes sent. Field inference cannot tell a rightly applied
+/// edit from a coincidentally matching Primary with stale components.
+fn holds_what_was_sent(raw: &[u8], event: &EventResource) -> bool {
+    parse_fresh(raw).is_ok_and(|read_back| {
+        parse_fresh(&event.to_bytes()).is_ok_and(|written| {
+            // Its scheduling marks are the server's
+            // to rewrite, and prove nothing here.
+            written.bytes_without_delivery() == read_back.bytes_without_delivery()
+        })
+    })
+}
+
+/// As for a Reply: without a new delivery attempt on the stored copy, the
+/// Invitation was not sent again.
+fn missing_from_resend(intent: &Intent, raw: &[u8]) -> Option<&'static str> {
+    let (recurrence_id, resent) = intent.resent_invitations()?;
+    let delivered = parse_fresh(raw).is_ok_and(|copy| {
+        // The server may spell the RECURRENCE-ID its own way.
+        let people = copy.people(&copy.written_recurrence(recurrence_id));
+        resent.iter().all(|address| {
+            people
+                .attendees
+                .iter()
+                .find(|one| one.email().eq_ignore_ascii_case(address))
+                .is_some_and(|one| resend_delivered(one.schedule_status.as_deref()))
+        })
+    });
+    (!delivered).then_some(pending::INVITATION_NOT_RESENT)
 }
 
 /// The revision and base ETag of a queued delete as they stand now, `None`
