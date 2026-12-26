@@ -1671,217 +1671,194 @@ impl Sync {
             unreachable!("push_rejoin is only called for a Rejoin intent")
         };
         let at = |kind| Ok(Outcome::at(kind, change.revision));
-        let clash = || at(OutcomeKind::Conflict(pending::UNDO_CLASH.into()));
         let url = resource_url_for(creds, calendar, &change.target.href)?;
         let tail_url = resource_url_for(creds, calendar, tail_href)?;
         let Ok(wanted) = parse_fresh(tail.as_bytes()) else {
             return at(OutcomeKind::Conflict(pending::UNREADABLE_INTENT.into()));
         };
-        let me = lock(store).user_addresses(calendar.id)?;
-        let mut noted = change.replaced.clone();
-        // The old Series as the server keeps what this push wrote.
-        let mut landed: Option<String> = None;
+        let rejoin = Rejoin {
+            store,
+            creds,
+            calendar,
+            change,
+            intent,
+            uid,
+            expected,
+            patch,
+            tail_href,
+            tail,
+            split: *split,
+            wanted,
+            url,
+            tail_url,
+            me: lock(store).user_addresses(calendar.id)?,
+        };
+        let mut so_far = RejoinProgress {
+            noted: change.replaced.clone(),
+            landed: None,
+        };
         for _ in 0..REPLAYS {
-            let (head_raw, mut head) = match self.fetch_fresh(creds, &url)? {
-                Fresh::Present(found) => (found.fresh, found.event),
-                Fresh::Gone => return at(OutcomeKind::Conflict(pending::EVENT_GONE.into())),
-                Fresh::Unreadable => {
-                    return at(OutcomeKind::Conflict(pending::UNREADABLE_COPY.into()));
-                }
-                Fresh::Unavailable => return at(OutcomeKind::RetryLater),
+            let series = match self.rejoin_read(&rejoin, &so_far)? {
+                Ok(series) => series,
+                Err(kind) => return at(kind),
             };
-            let new_series = match self.fetch_fresh(creds, &tail_url)? {
-                Fresh::Present(found) => Some((found.fresh, found.event)),
-                Fresh::Gone => None,
-                Fresh::Unreadable => {
-                    return at(OutcomeKind::Conflict(pending::UNREADABLE_COPY.into()));
-                }
-                Fresh::Unavailable => return at(OutcomeKind::RetryLater),
-            };
-            lock(store).record_server_copy_keeping_delete(
-                calendar.id,
-                &change.target.href,
-                head_raw.etag.as_deref(),
-                &head_raw.raw,
-                None,
-            )?;
-            // By now another organizer's: not what the user undoes.
-            let theirs = |event: &EventResource| event.organized_by_another(&me);
-            if theirs(&head) || new_series.as_ref().is_some_and(|(_, event)| theirs(event)) {
-                return at(OutcomeKind::Conflict(pending::READ_ONLY.into()));
-            }
-            let was = head.clone();
-            // Written by an earlier attempt, as the patch says or as the
-            // server made of it.
-            let as_noted =
-                |raw: &str| parse_fresh(raw.as_bytes()).is_ok_and(|noted| noted.same_content(&was));
-            // Once a write was tried, all of its Occurrences will do: without
-            // the ETag of that write nothing tells what the server made of it.
-            let head_stands = patch.stands_in(&was)
-                || landed.as_ref().is_some_and(|raw| as_noted(raw))
-                || noted.is_some() && patch.is_back_in(&was);
-            let unchanged =
-                || parse_fresh(expected.as_bytes()).is_ok_and(|left| left.same_content(&was));
-            if head.uid() != uid
-                || !head_stands && (!unchanged() || intent.replay_over(&mut head).is_err())
-            {
-                return clash();
-            }
-            match &new_series {
-                Some((raw, event))
-                    if event.same_content(&wanted)
-                        || matches!(&noted, Some(Replaced::Split { tail, .. })
-                            if parse_fresh(tail.as_bytes())
-                                .is_ok_and(|made| made.same_content(event))) =>
-                {
-                    // Sent by an attempt whose answer was lost: from now on
-                    // it is the server's.
-                    if *split {
-                        lock(store).record_server_copy_keeping_delete(
-                            calendar.id,
-                            tail_href,
-                            raw.etag.as_deref(),
-                            &raw.raw,
-                            None,
-                        )?;
-                    }
-                }
-                // Changed since, or something else took its place.
-                Some((raw, _)) => {
-                    lock(store).record_server_copy(
-                        calendar.id,
-                        tail_href,
-                        raw.etag.as_deref(),
-                        &raw.raw,
-                    )?;
-                    return clash();
-                }
-                None if *split || head_stands => {}
-                None => return clash(),
-            }
-            // Without an ETag nothing would guard either write.
-            let unguarded = |raw: &Resource| raw.etag.is_none();
-            if !head_stands && unguarded(&head_raw)
-                || !*split && new_series.as_ref().is_some_and(|(raw, _)| unguarded(raw))
-            {
-                return at(OutcomeKind::NoValidator);
-            }
-            let mut taken = match &noted {
-                Some(Replaced::Split { head, .. }) if head_stands => head.clone(),
-                _ => Patch::between(&was, &head),
-            };
-            // Both Series as the server keeps them: it may rewrite what it
-            // is sent, which is no change to refuse a Redo for.
-            let (mut old, mut new) = (head.to_bytes(), tail.as_bytes().to_vec());
-            if let (true, Some(raw)) = (head_stands, &landed) {
-                old = raw.as_bytes().to_vec();
-            }
-            if let (true, Some((raw, _))) = (*split, &new_series) {
-                new.clone_from(&raw.raw);
-            }
-            let tried = noted.is_some();
-            let mut note = |head: &Patch, old: &[u8], new: &[u8]| {
-                let replaced = noted.insert(Replaced::Split {
-                    head: head.clone(),
-                    old: String::from_utf8_lossy(old).into_owned(),
-                    tail: String::from_utf8_lossy(new).into_owned(),
-                });
-                lock(store).note_replaced(change.id, change.revision, replaced)
-            };
-            if !note(&taken, &old, &new)? {
+            let mut sides = rejoin.sides(&series, &so_far);
+            let first = so_far.noted.is_none();
+            if !rejoin.note(&mut so_far, &sides)? {
                 return at(OutcomeKind::Discarded);
             }
             wrote.set(true);
-            // Nothing of it stands when the very first write is not allowed,
-            // so a Calendar turned read-only can revert it.
-            let first_refused = |err: &SyncError| {
-                if !tried && matches!(err, SyncError::Forbidden) {
-                    lock(store).forget_replaced(change.id, change.revision)?;
-                }
-                Ok::<_, SyncError>(())
-            };
-            if *split && new_series.is_none() {
-                match self.create_resource(creds, &tail_url, tail.as_bytes()) {
-                    Ok(stored) => {
-                        // Something else took its place.
-                        if !parse_fresh(&stored.raw).is_ok_and(|made| made.uid() == wanted.uid()) {
-                            return clash();
-                        }
-                        lock(store).record_server_copy_keeping_delete(
-                            calendar.id,
-                            tail_href,
-                            stored.etag.as_deref(),
-                            &stored.raw,
-                            // A Delete that waits for it goes by this one.
-                            stored
-                                .put_etag
-                                .as_deref()
-                                .filter(|_| stored.is_what_the_put_wrote()),
-                        )?;
-                        if stored.is_what_the_put_wrote() {
-                            new = stored.raw;
-                            note(&taken, &old, &new)?;
-                        }
-                    }
-                    // An earlier attempt of it arrived after all.
-                    Err(SyncError::AlreadyExists) => continue,
-                    Err(err) => {
-                        first_refused(&err)?;
-                        return settle_failure(err, change.revision);
-                    }
-                }
+            match self.rejoin_write(&rejoin, &series, &mut so_far, &mut sides, first)? {
+                RejoinStep::Done => {}
+                RejoinStep::ReadAgain => continue,
+                RejoinStep::Stop(outcome) => return Ok(outcome),
             }
-            if !head_stands {
-                match self.write_resource(creds, &url, &head.to_bytes(), head_raw.etag.as_deref()) {
-                    Ok(stored) => {
-                        lock(store).record_server_copy_keeping_delete(
-                            calendar.id,
-                            &change.target.href,
-                            stored.etag.as_deref(),
-                            &stored.raw,
-                            None,
-                        )?;
-                        let confirmed = stored.confirmed;
-                        if stored.is_what_the_put_wrote() {
-                            old = stored.raw;
-                            if let Ok(made) = parse_fresh(&old) {
-                                taken = taken.landed_as(&made);
-                            }
-                            note(&taken, &old, &new)?;
-                            landed = Some(String::from_utf8_lossy(&old).into_owned());
-                        }
-                        // The new Series goes only after a look that shows
-                        // its Occurrences back in the old one, and nothing
-                        // new in it: a server may ignore the DELETE's
-                        // If-Match.
-                        if !*split || !confirmed {
-                            continue;
-                        }
-                    }
-                    Err(SyncError::PreconditionFailed | SyncError::NotFound) => continue,
-                    Err(err) => {
-                        if !*split {
-                            first_refused(&err)?;
-                        }
-                        return settle_failure(err, change.revision);
-                    }
-                }
-            }
-            if !*split && let Some((raw, _)) = &new_series {
-                match self.delete_resource(creds, &tail_url, raw.etag.as_deref()) {
-                    Ok(DeleteConfirmation::Confirmed) | Err(SyncError::NotFound) => {}
-                    // Read again: gone, or changed meanwhile.
-                    Ok(DeleteConfirmation::Uncertain(_)) | Err(SyncError::PreconditionFailed) => {
-                        continue;
-                    }
-                    Err(err) => return settle_failure(err, change.revision),
-                }
-            }
-            note(&taken, &old, &new)?;
+            rejoin.note(&mut so_far, &sides)?;
             lock(store).remove_change_at_revision(change.id, change.revision)?;
             return at(OutcomeKind::Pushed);
         }
         at(OutcomeKind::RetryLater)
+    }
+
+    /// Reads both Series and checks them before either is written.
+    fn rejoin_read(
+        &self,
+        rejoin: &Rejoin<'_>,
+        so_far: &RejoinProgress,
+    ) -> Result<Result<RejoinSeries, OutcomeKind>, SyncError> {
+        let head = match readable(self.fetch_fresh(rejoin.creds, &rejoin.url)?) {
+            Ok(Some(head)) => head,
+            Ok(None) => return Ok(Err(OutcomeKind::Conflict(pending::EVENT_GONE.into()))),
+            Err(kind) => return Ok(Err(kind)),
+        };
+        match readable(self.fetch_fresh(rejoin.creds, &rejoin.tail_url)?) {
+            Ok(new) => rejoin.judge(head, new, so_far),
+            Err(kind) => Ok(Err(kind)),
+        }
+    }
+
+    /// Writes what does not stand yet, the write that adds Occurrences first.
+    /// `first` as long as no attempt wrote anything.
+    fn rejoin_write(
+        &self,
+        rejoin: &Rejoin<'_>,
+        series: &RejoinSeries,
+        so_far: &mut RejoinProgress,
+        sides: &mut RejoinSides,
+        first: bool,
+    ) -> Result<RejoinStep, SyncError> {
+        if rejoin.split && series.new.is_none() {
+            let step = self.rejoin_new_series(rejoin, so_far, sides, first)?;
+            if !matches!(step, RejoinStep::Done) {
+                return Ok(step);
+            }
+        }
+        if !series.head_stands {
+            let step = self.rejoin_old_series(rejoin, series, so_far, sides, first)?;
+            if !matches!(step, RejoinStep::Done) {
+                return Ok(step);
+            }
+        }
+        let Some(new) = series.new.as_ref().filter(|_| !rejoin.split) else {
+            return Ok(RejoinStep::Done);
+        };
+        match self.delete_resource(rejoin.creds, &rejoin.tail_url, new.fresh.etag.as_deref()) {
+            Ok(DeleteConfirmation::Confirmed) | Err(SyncError::NotFound) => Ok(RejoinStep::Done),
+            // Read again: gone, or changed meanwhile.
+            Ok(DeleteConfirmation::Uncertain(_)) | Err(SyncError::PreconditionFailed) => {
+                Ok(RejoinStep::ReadAgain)
+            }
+            Err(err) => rejoin.write_failed(err, false),
+        }
+    }
+
+    /// Uploads the new Series of a Split that is done again.
+    fn rejoin_new_series(
+        &self,
+        rejoin: &Rejoin<'_>,
+        so_far: &mut RejoinProgress,
+        sides: &mut RejoinSides,
+        first: bool,
+    ) -> Result<RejoinStep, SyncError> {
+        let written = self.create_resource(rejoin.creds, &rejoin.tail_url, rejoin.tail.as_bytes());
+        let stored = match written {
+            Ok(stored) => stored,
+            // An earlier attempt of it arrived after all.
+            Err(SyncError::AlreadyExists) => return Ok(RejoinStep::ReadAgain),
+            Err(err) => return rejoin.write_failed(err, first),
+        };
+        // Something else took its place.
+        if !parse_fresh(&stored.raw).is_ok_and(|made| made.uid() == rejoin.wanted.uid()) {
+            return Ok(RejoinStep::Stop(Outcome::at(
+                OutcomeKind::Conflict(pending::UNDO_CLASH.into()),
+                rejoin.change.revision,
+            )));
+        }
+        lock(rejoin.store).record_server_copy_keeping_delete(
+            rejoin.calendar.id,
+            rejoin.tail_href,
+            stored.etag.as_deref(),
+            &stored.raw,
+            // A Delete that waits for it goes by this one.
+            stored
+                .put_etag
+                .as_deref()
+                .filter(|_| stored.is_what_the_put_wrote()),
+        )?;
+        if stored.is_what_the_put_wrote() {
+            sides.new = stored.raw;
+            rejoin.note(so_far, sides)?;
+        }
+        Ok(RejoinStep::Done)
+    }
+
+    /// Writes the old Series, with its Occurrences back or cut off again.
+    fn rejoin_old_series(
+        &self,
+        rejoin: &Rejoin<'_>,
+        series: &RejoinSeries,
+        so_far: &mut RejoinProgress,
+        sides: &mut RejoinSides,
+        first: bool,
+    ) -> Result<RejoinStep, SyncError> {
+        let written = self.write_resource(
+            rejoin.creds,
+            &rejoin.url,
+            &series.head.to_bytes(),
+            series.head_etag.as_deref(),
+        );
+        let stored = match written {
+            Ok(stored) => stored,
+            Err(SyncError::PreconditionFailed | SyncError::NotFound) => {
+                return Ok(RejoinStep::ReadAgain);
+            }
+            // A Split's first write was the new Series.
+            Err(err) => return rejoin.write_failed(err, first && !rejoin.split),
+        };
+        lock(rejoin.store).record_server_copy_keeping_delete(
+            rejoin.calendar.id,
+            &rejoin.change.target.href,
+            stored.etag.as_deref(),
+            &stored.raw,
+            None,
+        )?;
+        let confirmed = stored.confirmed;
+        if stored.is_what_the_put_wrote() {
+            sides.old = stored.raw;
+            if let Ok(made) = parse_fresh(&sides.old) {
+                sides.taken = sides.taken.landed_as(&made);
+            }
+            rejoin.note(so_far, sides)?;
+            so_far.landed = Some(String::from_utf8_lossy(&sides.old).into_owned());
+        }
+        // The new Series goes only after a look that shows its Occurrences
+        // back in the old one, and nothing new in it: a server may ignore the
+        // DELETE's If-Match.
+        Ok(if rejoin.split && confirmed {
+            RejoinStep::Done
+        } else {
+            RejoinStep::ReadAgain
+        })
     }
 
     /// A Split, in ADR 0005's order: truncate the old Series first
@@ -2636,9 +2613,7 @@ fn unverified_copy(
     // An Undo of a create asks whether the Event still reads as it
     // was written, and nothing overrides that.
     if let Some(expected) = expected {
-        let unchanged = parse_fresh(&fresh.raw).is_ok_and(|event| {
-            parse_fresh(expected.as_bytes()).is_ok_and(|written| written.same_content(&event))
-        });
+        let unchanged = parse_fresh(&fresh.raw).is_ok_and(|event| reads_as(expected, &event));
         if !unchanged {
             return Some(OutcomeKind::Conflict(pending::UNDO_CLASH.into()));
         }
@@ -2652,6 +2627,212 @@ fn unverified_copy(
     // the delete winning by default.
     let verified = matches!((known_etag, fresh.etag.as_deref()), (Some(a), Some(b)) if a == b);
     (!verified && !force).then(|| OutcomeKind::Conflict(pending::DELETE_RACES_EDIT.into()))
+}
+
+/// What a push can replay onto: the server's copy, `None` when it is gone,
+/// or why this attempt ends without one.
+fn readable(fresh: Fresh) -> Result<Option<FetchedEvent>, OutcomeKind> {
+    match fresh {
+        Fresh::Present(found) => Ok(Some(*found)),
+        Fresh::Gone => Ok(None),
+        Fresh::Unreadable => Err(OutcomeKind::Conflict(pending::UNREADABLE_COPY.into())),
+        Fresh::Unavailable => Err(OutcomeKind::RetryLater),
+    }
+}
+
+/// The Undo of a Split, or its Redo when `split`, while it is pushed.
+struct Rejoin<'a> {
+    store: &'a Mutex<Store>,
+    creds: &'a Credentials,
+    calendar: &'a StoredCalendar,
+    change: &'a PendingChange,
+    intent: &'a Intent,
+    uid: &'a str,
+    expected: &'a str,
+    patch: &'a Patch,
+    tail_href: &'a str,
+    tail: &'a str,
+    split: bool,
+    /// `tail`, parsed.
+    wanted: EventResource,
+    url: Url,
+    tail_url: Url,
+    me: Vec<String>,
+}
+
+/// Both Series as the server has them, fit to be written.
+struct RejoinSeries {
+    /// The old Series as it was read, and as this push wants it.
+    was: EventResource,
+    head: EventResource,
+    head_etag: Option<String>,
+    /// Whether an earlier attempt already wrote the old Series.
+    head_stands: bool,
+    new: Option<FetchedEvent>,
+}
+
+/// Both Series as the server keeps them: it may rewrite what it is sent,
+/// which is no change to refuse a Redo for.
+struct RejoinSides {
+    taken: Patch,
+    old: Vec<u8>,
+    new: Vec<u8>,
+}
+
+/// What a push of a [`Rejoin`] carries from one attempt to the next.
+struct RejoinProgress {
+    /// What was last noted to be replaced, `None` before any write.
+    noted: Option<Replaced>,
+    /// The old Series as the server keeps what this push wrote.
+    landed: Option<String>,
+}
+
+/// How a write of a [`Rejoin`] leaves it.
+enum RejoinStep {
+    Done,
+    ReadAgain,
+    Stop(Outcome),
+}
+
+impl Rejoin<'_> {
+    /// Records the old Series as it was read, then checks both before either
+    /// is written.
+    fn judge(
+        &self,
+        head: FetchedEvent,
+        new: Option<FetchedEvent>,
+        so_far: &RejoinProgress,
+    ) -> Result<Result<RejoinSeries, OutcomeKind>, SyncError> {
+        lock(self.store).record_server_copy_keeping_delete(
+            self.calendar.id,
+            &self.change.target.href,
+            head.fresh.etag.as_deref(),
+            &head.fresh.raw,
+            None,
+        )?;
+        // By now another organizer's: not what the user undoes.
+        let theirs = |found: &FetchedEvent| found.event.organized_by_another(&self.me);
+        if theirs(&head) || new.as_ref().is_some_and(theirs) {
+            return Ok(Err(OutcomeKind::Conflict(pending::READ_ONLY.into())));
+        }
+        let clash = || Ok(Err(OutcomeKind::Conflict(pending::UNDO_CLASH.into())));
+        let was = head.event;
+        let head_stands = self.head_stands(&was, so_far);
+        let Some(wanted_head) = self.wanted_head(&was, head_stands) else {
+            return clash();
+        };
+        let fits = match &new {
+            Some(found) => self.take_new_series(found, so_far)?,
+            None => self.split || head_stands,
+        };
+        if !fits {
+            return clash();
+        }
+        // Without an ETag nothing would guard either write.
+        let unguarded = |fresh: &Resource| fresh.etag.is_none();
+        if !head_stands && unguarded(&head.fresh)
+            || !self.split && new.as_ref().is_some_and(|found| unguarded(&found.fresh))
+        {
+            return Ok(Err(OutcomeKind::NoValidator));
+        }
+        Ok(Ok(RejoinSeries {
+            was,
+            head: wanted_head,
+            head_etag: head.fresh.etag,
+            head_stands,
+            new,
+        }))
+    }
+
+    /// Whether the old Series was written by an earlier attempt, as the patch
+    /// says or as the server made of it.
+    fn head_stands(&self, was: &EventResource, so_far: &RejoinProgress) -> bool {
+        self.patch.stands_in(was)
+            || so_far.landed.as_ref().is_some_and(|raw| reads_as(raw, was))
+            // Once a write was tried, all of its Occurrences will do: without
+            // the ETag of that write nothing tells what the server made of it.
+            || so_far.noted.is_some() && self.patch.is_back_in(was)
+    }
+
+    /// The old Series as this push wants it, `None` where it no longer is
+    /// what the user undoes.
+    fn wanted_head(&self, was: &EventResource, head_stands: bool) -> Option<EventResource> {
+        if was.uid() != self.uid {
+            return None;
+        }
+        let mut head = was.clone();
+        let fits = head_stands
+            || reads_as(self.expected, was) && self.intent.replay_over(&mut head).is_ok();
+        fits.then_some(head)
+    }
+
+    /// Records the new Series found on the server. Whether it is the one this
+    /// push is about: not changed since, and nothing else in its place.
+    fn take_new_series(
+        &self,
+        found: &FetchedEvent,
+        so_far: &RejoinProgress,
+    ) -> Result<bool, SyncError> {
+        let (etag, raw) = (found.fresh.etag.as_deref(), &found.fresh.raw);
+        let ours = found.event.same_content(&self.wanted)
+            || matches!(&so_far.noted, Some(Replaced::Split { tail, .. }) if reads_as(tail, &found.event));
+        if !ours {
+            lock(self.store).record_server_copy(self.calendar.id, self.tail_href, etag, raw)?;
+        } else if self.split {
+            // Sent by an attempt whose answer was lost: from now on it is the
+            // server's.
+            lock(self.store).record_server_copy_keeping_delete(
+                self.calendar.id,
+                self.tail_href,
+                etag,
+                raw,
+                None,
+            )?;
+        }
+        Ok(ours)
+    }
+
+    fn sides(&self, series: &RejoinSeries, so_far: &RejoinProgress) -> RejoinSides {
+        RejoinSides {
+            taken: match &so_far.noted {
+                Some(Replaced::Split { head, .. }) if series.head_stands => head.clone(),
+                _ => Patch::between(&series.was, &series.head),
+            },
+            old: match &so_far.landed {
+                Some(raw) if series.head_stands => raw.as_bytes().to_vec(),
+                _ => series.head.to_bytes(),
+            },
+            new: match &series.new {
+                Some(found) if self.split => found.fresh.raw.clone(),
+                _ => self.tail.as_bytes().to_vec(),
+            },
+        }
+    }
+
+    /// Notes what this push replaces, `false` once the change is gone.
+    fn note(&self, so_far: &mut RejoinProgress, sides: &RejoinSides) -> Result<bool, SyncError> {
+        let replaced = so_far.noted.insert(Replaced::Split {
+            head: sides.taken.clone(),
+            old: String::from_utf8_lossy(&sides.old).into_owned(),
+            tail: String::from_utf8_lossy(&sides.new).into_owned(),
+        });
+        Ok(lock(self.store).note_replaced(self.change.id, self.change.revision, replaced)?)
+    }
+
+    /// Settles a write that failed. Nothing of the change stands when its
+    /// very `first` write is not allowed, so a Calendar turned read-only can
+    /// revert it.
+    fn write_failed(&self, err: SyncError, first: bool) -> Result<RejoinStep, SyncError> {
+        if first && matches!(err, SyncError::Forbidden) {
+            lock(self.store).forget_replaced(self.change.id, self.change.revision)?;
+        }
+        settle_failure(err, self.change.revision).map(RejoinStep::Stop)
+    }
+}
+
+/// Whether `raw` reads as `event`.
+fn reads_as(raw: &str, event: &EventResource) -> bool {
+    parse_fresh(raw.as_bytes()).is_ok_and(|parsed| parsed.same_content(event))
 }
 
 /// [`classify`], settled at the revision the failed push was working at.
