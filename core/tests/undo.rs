@@ -2555,10 +2555,10 @@ fn an_interrupted_rejoin_is_not_discarded_half_done() {
 /// The new Series is on the server by then, so it is not taken away here:
 /// the next pull says what became of it.
 #[test]
-fn a_redone_split_in_conflict_is_discarded_without_its_new_series() {
+fn discarding_a_redone_split_in_conflict_keeps_its_landed_new_series() {
     let world = split_world();
     world.push();
-    let split = world.on_server().len();
+    let both = world.on_server().len();
     world.undo();
     world.push();
     world.redo();
@@ -2566,12 +2566,12 @@ fn a_redone_split_in_conflict_is_discarded_without_its_new_series() {
     *lock(&world.shelf.fault) = Some(Fault::Refused);
     world.push();
     assert_eq!(world.conflicts().len(), 1);
-    assert_eq!(world.on_server().len(), split, "the new Series landed");
+    assert_eq!(world.on_server().len(), both, "the new Series landed");
     let change = lock(&world.store).pending_changes().unwrap()[0].id.raw();
     contract::discard_pending_change(&mut lock(&world.store), change).unwrap();
     world.settled();
     let stored = lock(&world.store).resource_etags(world.cal).unwrap().len();
-    assert_eq!(stored, split);
+    assert_eq!(stored, both);
 }
 
 #[test]

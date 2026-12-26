@@ -5446,6 +5446,10 @@ fn discarding_a_move_whose_destination_feeds_a_later_move_is_refused_until_rever
 
     // Reverse order works: discard B->C, then A->B restores the source.
     contract::discard_pending_change(&mut f.store, second).unwrap();
+    // The first Move still brings the Event to B: no Create beside it.
+    let left = contract::list_pending_changes(&f.store).unwrap();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].change_id, first);
     contract::discard_pending_change(&mut f.store, first).unwrap();
     assert!(f.store.local_event(f.cal, "standup@tca").unwrap().is_some());
     assert!(f.store.local_event(b, "standup@tca").unwrap().is_none());

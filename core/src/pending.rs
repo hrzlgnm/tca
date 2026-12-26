@@ -894,7 +894,7 @@ fn discard_change_inner(store: &mut Store, change: ChangeId) -> Result<(), Pendi
                     "this Move's create is in flight on the server; retry it to finish".into(),
                 ));
             }
-            discard_unsent_move(store, &found, CalendarId::from_raw(calendar_id), href)?;
+            discard_move(store, &found, CalendarId::from_raw(calendar_id), href)?;
         }
         Some(Intent::Delete { .. }) => {
             // Discarding the Delete restores the server copy in the local view.
@@ -909,8 +909,8 @@ fn discard_change_inner(store: &mut Store, change: ChangeId) -> Result<(), Pendi
     Ok(())
 }
 
-/// Drops the row a discarded change composed at `href`, and `change` with it
-/// unless the row takes it along. Its Split descendants are preserved as
+/// Drops the row a discarded change composed at `href`, and `change` with it:
+/// `None` for a Create, which cascades away with its row. Its Split descendants are preserved as
 /// Creates (at their Split's seq) or dropped in the same transaction.
 fn drop_new_row(
     store: &mut Store,
@@ -925,9 +925,9 @@ fn drop_new_row(
     Ok(())
 }
 
-/// Takes back the Move `found`, whose create in `target_calendar` was never
-/// sent.
-fn discard_unsent_move(
+/// Takes back the Move `found` to `target_calendar`, one that may still be
+/// discarded: its create there was never sent, or its own Calendar is Gone.
+fn discard_move(
     store: &mut Store,
     found: &PendingChange,
     target_calendar: CalendarId,
