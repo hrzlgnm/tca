@@ -9,7 +9,8 @@ use tca_core::{
     account::set_alias_addresses,
     attendees::{AttendeeInput, AttendeesEdit},
     contract::{
-        self, ApiError, CalendarRangeQuery, ErrorKind, EventFields, NewEvent, OccurrenceId, Scope,
+        self, ApiError, CalendarRangeQuery, ErrorField, ErrorKind, EventFields, MutationResult,
+        NewEvent, OccurrenceId, Scope,
     },
     ical::{
         AttendeeRole, EventClass, EventTransparency, Recurrence, RecurrenceChange, RecurrenceEnd,
@@ -3136,6 +3137,138 @@ fn all_day_reminders_fire_at_a_clock_time_before_or_on_the_day() {
     let at: Vec<&str> = due.iter().map(|one| one.trigger_at.as_str()).collect();
     // 09:00 in Berlin is 08:00 UTC in December.
     assert_eq!(at, ["2026-12-17T08:00:00Z", "2026-12-18T08:00:00Z"]);
+}
+
+/// Tries to create an Event from `fields`, in the fixture's Calendar.
+fn create_from(f: &mut Fixture, fields: Value) -> Result<MutationResult, ApiError> {
+    let mut new = json!({ "calendarId": f.cal.raw(), "title": "New" });
+    new.as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    let new: NewEvent = serde_json::from_value(new).unwrap();
+    contract::create_event(&mut f.store, &new, "Europe/Berlin")
+}
+
+#[test]
+fn create_event_says_what_is_wrong_with_its_dates_or_repeat() {
+    let mut f = fixture();
+    let zoned = json!({
+        "local": "2026-12-18T10:00:00",
+        "zoneId": "Europe/Berlin",
+        "instantUtc": "2026-12-18T09:00:00Z"
+    });
+    let all_day = |start: Value, end: Value| json!({"allDay": true, "start": start, "end": end});
+    let repeating = |mut event: Value, interval: u32, until: &str| {
+        event["recurrence"] = json!({
+            "freq": "daily",
+            "interval": interval,
+            "end": { "kind": "until", "date": until }
+        });
+        event
+    };
+    let days = || all_day(json!("2026-12-18"), json!("2026-12-19"));
+    // 23:30 UTC on the 17th, half past midnight on the 18th in Berlin.
+    let night = || {
+        json!({
+            "start": {"local": "2026-12-18T00:30:00", "zoneId": "Europe/Berlin",
+                      "instantUtc": "2026-12-17T23:30:00Z"},
+            "end": {"local": "2026-12-18T01:00:00", "zoneId": "Europe/Berlin",
+                    "instantUtc": "2026-12-18T00:00:00Z"}
+        })
+    };
+    let needs_dates = "an All-day Event needs DATE endpoints";
+    let ends_late = "an All-day Event's end must be after its start";
+    let ends_early = "the repeat can't end before it starts";
+    for (fields, message, field) in [
+        (
+            all_day(zoned.clone(), json!("2026-12-19")),
+            needs_dates,
+            None,
+        ),
+        (all_day(json!("2026-12-18"), zoned), needs_dates, None),
+        (
+            all_day(json!("2026-12-8"), json!("2026-12-19")),
+            "\"2026-12-8\" is not a YYYY-MM-DD date",
+            None,
+        ),
+        (
+            all_day(json!("2026-12-18"), json!("soon")),
+            "\"soon\" is not a YYYY-MM-DD date",
+            None,
+        ),
+        (
+            all_day(json!("2026-12-18"), json!("2026-12-18")),
+            ends_late,
+            None,
+        ),
+        (
+            repeating(days(), 1, "2026-12-17"),
+            ends_early,
+            Some(ErrorField::Until),
+        ),
+        (
+            repeating(night(), 1, "2026-12-17"),
+            ends_early,
+            Some(ErrorField::Until),
+        ),
+        (
+            repeating(days(), 0, "2026-12-20"),
+            "a repeat interval is between 1 and 99",
+            Some(ErrorField::Interval),
+        ),
+    ] {
+        let err = create_from(&mut f, fields.clone()).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation, "{fields}");
+        assert_eq!(
+            (err.message.as_str(), err.field),
+            (message, field),
+            "{fields}"
+        );
+    }
+    assert!(f.store.pending_changes().unwrap().is_empty());
+
+    // Ending on the day it starts is one Occurrence, not an error.
+    for fields in [
+        repeating(days(), 1, "2026-12-18"),
+        repeating(night(), 1, "2026-12-18"),
+    ] {
+        let created = create_from(&mut f, fields.clone()).unwrap();
+        assert_eq!(created.upserted.len(), 1, "{fields}");
+    }
+}
+
+#[test]
+fn create_event_keeps_every_field_of_an_all_day_event() {
+    let mut f = fixture();
+    let created = create_from(
+        &mut f,
+        json!({
+            "allDay": true, "start": "2026-12-18", "end": "2026-12-20",
+            "title": "  Trip ", "location": "Lisbon", "description": " Pack light \n",
+            "categories": [" Travel "], "class": "private", "transparency": "free"
+        }),
+    )
+    .unwrap();
+    assert_eq!(created.upserted.len(), 1);
+    let raw = f.store.pending_changes().unwrap();
+    let href = raw[0].target.href.clone();
+    let raw = f.store.server_copy(f.cal, &href).unwrap().unwrap().raw;
+    let text = String::from_utf8(raw).unwrap();
+    for line in [
+        "DTSTART;VALUE=DATE:20261218",
+        "DTEND;VALUE=DATE:20261220",
+        "SUMMARY:Trip",
+        "LOCATION:Lisbon",
+        "DESCRIPTION:Pack light",
+        "CATEGORIES:Travel",
+        "CLASS:PRIVATE",
+        "TRANSP:TRANSPARENT",
+    ] {
+        assert!(
+            text.contains(&format!("\r\n{line}\r\n")),
+            "{line} in {text}"
+        );
+    }
 }
 
 #[test]
