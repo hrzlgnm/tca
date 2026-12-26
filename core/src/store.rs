@@ -1812,11 +1812,29 @@ impl Store {
         {
             return Ok(None);
         }
-        // Every row is materialised over one shared window, `built_at`'s.
-        // A query past its future edge cannot be answered from the rows, so
-        // move the window forward and rebuild the Events that can fire: no
-        // answer goes out until every one of them is rebuilt, and an idle
-        // store recovers instead of degrading to expansion forever.
+        let window = self.reminder_window(now, to)?;
+        // Pending changes are not a reason to give up: each resource's stamp
+        // records the changes its firings were built from, so only the ones
+        // whose local view moved are rebuilt (#328).
+        let stamps = pending_stamps(&self.pending_changes()?);
+        self.rebuild_reminders(&window, &stamps, display)?;
+        // A resource that could not be read or rebuilt leaves the answer
+        // incomplete: expand instead, never return part of it.
+        if !self.reminder_needs(&stamps, 1)?.is_empty() {
+            return Ok(None);
+        }
+
+        self.stored_firings(from, to, display).map(Some)
+    }
+
+    /// The window every row is materialised over, `built_at`'s, moved
+    /// forward when it ends before `to`.
+    ///
+    /// A query past its future edge cannot be answered from the rows, so the
+    /// move marks the Events that can fire for a rebuild: no answer goes out
+    /// until every one of them is rebuilt, and an idle store recovers instead
+    /// of degrading to expansion forever.
+    fn reminder_window(&self, now: i64, to: Timestamp) -> Result<Range<Timestamp>, StoreError> {
         let mut built_at: Option<i64> = self
             .conn
             .query_row(
@@ -1844,18 +1862,23 @@ impl Store {
                 [],
             )?;
         }
-        let window_from =
-            Timestamp::from_second(built_at.unwrap_or(now).saturating_sub(REMINDER_RETENTION))
-                .unwrap_or(Timestamp::MIN);
-        let window_to =
-            Timestamp::from_second(built_at.unwrap_or(now).saturating_add(REMINDER_HORIZON))
-                .unwrap_or(Timestamp::MAX);
+        let built_at = built_at.unwrap_or(now);
+        Ok(
+            Timestamp::from_second(built_at.saturating_sub(REMINDER_RETENTION))
+                .unwrap_or(Timestamp::MIN)
+                ..Timestamp::from_second(built_at.saturating_add(REMINDER_HORIZON))
+                    .unwrap_or(Timestamp::MAX),
+        )
+    }
 
-        // Pending changes are not a reason to give up: each resource's stamp
-        // records the changes its firings were built from, so only the ones
-        // whose local view moved are rebuilt (#328).
-        let stamps = pending_stamps(&self.pending_changes()?);
-        let needs = self.reminder_needs(&stamps, REMINDER_BUILD_BUDGET)?;
+    /// Rebuilds the firings of one slice of the stale resources over `window`.
+    fn rebuild_reminders(
+        &self,
+        window: &Range<Timestamp>,
+        stamps: &HashMap<(i64, String), String>,
+        display: &TimeZone,
+    ) -> Result<(), StoreError> {
+        let needs = self.reminder_needs(stamps, REMINDER_BUILD_BUDGET)?;
 
         // A bounded slice per read: a rebuild must not hold the store for
         // the whole projection. The caller falls back to expansion and the
@@ -1871,41 +1894,46 @@ impl Store {
                 None => unreadable.push((calendar, href)),
             }
         }
-        if !locals.is_empty() || !unreadable.is_empty() {
-            let tx = self.conn.unchecked_transaction()?;
-            for (calendar, href) in unreadable {
-                tx.execute(
-                    "DELETE FROM reminder_firings WHERE calendar_id = ?1 AND href = ?2",
-                    params![calendar.0, href],
-                )?;
-                tx.execute(
-                    "UPDATE resources
-                        SET reminder_known = 1, reminder_has_alarms = 0,
-                            reminder_pending = ?3
-                      WHERE calendar_id = ?1 AND href = ?2 AND deleted_at IS NULL",
-                    params![calendar.0, href, stamps.get(&(calendar.0, href.clone())),],
-                )?;
-            }
-            for local in &locals {
-                self.build_reminder_rows(
-                    &tx,
-                    local,
-                    window_from,
-                    window_to,
-                    stamps
-                        .get(&(local.calendar.0, local.href.clone()))
-                        .map(String::as_str),
-                    display,
-                )?;
-            }
-            tx.commit()?;
+        if locals.is_empty() && unreadable.is_empty() {
+            return Ok(());
         }
-        // A resource that could not be read or rebuilt leaves the answer
-        // incomplete: expand instead, never return part of it.
-        if !self.reminder_needs(&stamps, 1)?.is_empty() {
-            return Ok(None);
+        let tx = self.conn.unchecked_transaction()?;
+        for (calendar, href) in unreadable {
+            tx.execute(
+                "DELETE FROM reminder_firings WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, href],
+            )?;
+            tx.execute(
+                "UPDATE resources
+                    SET reminder_known = 1, reminder_has_alarms = 0,
+                        reminder_pending = ?3
+                  WHERE calendar_id = ?1 AND href = ?2 AND deleted_at IS NULL",
+                params![calendar.0, href, stamps.get(&(calendar.0, href.clone())),],
+            )?;
         }
+        for local in &locals {
+            self.build_reminder_rows(
+                &tx,
+                local,
+                window.start,
+                window.end,
+                stamps
+                    .get(&(local.calendar.0, local.href.clone()))
+                    .map(String::as_str),
+                display,
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
 
+    /// The stored firings with a trigger in `[from, to)`, in trigger order.
+    fn stored_firings(
+        &self,
+        from: Timestamp,
+        to: Timestamp,
+        display: &TimeZone,
+    ) -> Result<Vec<StoredReminderFiring>, StoreError> {
         let slack = REMINDER_CLOCK_SLACK;
         let mut stmt = self.conn.prepare(
             "SELECT f.calendar_id, f.href, f.uid, f.recurrence_id, f.trigger_at,
@@ -1959,7 +1987,7 @@ impl Store {
                 .cmp(&b.trigger_at)
                 .then_with(|| a.uid.cmp(&b.uid))
         });
-        Ok(Some(found))
+        Ok(found)
     }
 
     /// The resources whose projection is stale: unbuilt ones, ones stamped
