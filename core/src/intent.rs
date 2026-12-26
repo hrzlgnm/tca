@@ -177,21 +177,16 @@ impl Intent {
         let version = intent.get("v").and_then(Value::as_i64);
         // v2 to v8 only ever mark Changes (see `with_changes`).
         if version != Some(1)
-            && !(matches!(
-                version,
-                Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7) | Some(8)
-            ) && matches!(kind, "edit" | "override" | "move" | "split"))
+            && !(matches!(version, Some(2..=8))
+                && matches!(kind, "edit" | "override" | "move" | "split"))
         {
             return None;
         }
-        let text = |name: &str| intent.get(name).and_then(Value::as_str).map(str::to_owned);
+        let text = |name: &str| text_in(intent, name);
         Some(match kind {
             "create" => Self::Create {
                 uid: text("uid").unwrap_or_default(),
-                claimed: intent
-                    .get("claimed")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                claimed: flag_in(intent, "claimed"),
             },
             "retitle" => Self::Edit(Edit::SetSummary(text("summary")?)),
             "edit" => Self::Edit(Edit::Update(changes_in(intent)?)),
@@ -199,41 +194,23 @@ impl Intent {
                 attendee: text("attendee")?,
                 partstat: text("partstat")?,
                 recurrence_id: text("recurrence_id").unwrap_or_default(),
-                resend: intent
-                    .get("resend")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                resend: flag_in(intent, "resend"),
                 // Absent in payloads written before the UID was carried.
                 uid: text("uid").unwrap_or_default(),
             }),
             "delete" => Self::Delete {
-                force: intent
-                    .get("force")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                force: flag_in(intent, "force"),
                 base_etag: text("etag"),
-                await_create: intent
-                    .get("await_create")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                theirs: intent
-                    .get("theirs")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                await_create: flag_in(intent, "await_create"),
+                theirs: flag_in(intent, "theirs"),
                 expected: text("expected"),
             },
             "restore" => Self::Restore {
                 uid: text("uid")?,
                 patch: serde_json::from_value(intent.get("patch")?.clone()).ok()?,
             },
-            "rejoin" | "resplit" => Self::Rejoin {
-                uid: text("uid")?,
-                expected: text("expected")?,
-                patch: serde_json::from_value(intent.get("patch")?.clone()).ok()?,
-                href: text("href")?,
-                tail: text("tail")?,
-                split: kind == "resplit",
-            },
+            "rejoin" => Self::rejoin_in(intent, false)?,
+            "resplit" => Self::rejoin_in(intent, true)?,
             "override" => Self::Edit(Edit::Occurrence {
                 recurrence_id: text("recurrence_id")?,
                 changes: changes_in(intent)?,
@@ -242,53 +219,57 @@ impl Intent {
                 recurrence_id: text("recurrence_id")?,
             },
             "truncate" => Self::Truncate { at: text("at")? },
-            "move" => Self::Move {
-                calendar_id: intent.get("calendar_id").and_then(Value::as_i64)?,
-                back: match intent.get("back") {
-                    None | Some(Value::Null) => None,
-                    Some(back) => Some(serde_json::from_value(back.clone()).ok()?),
-                },
-                href: text("href")?,
-                uid: text("uid")?,
-                changes: {
-                    let changes = changes_in(intent)?;
-                    (changes != Changes::default()).then_some(changes)
-                },
-                phase: match intent.get("phase").and_then(Value::as_str) {
-                    Some("attempted") => SplitPhase::Attempted,
-                    Some("confirmed") => SplitPhase::Confirmed,
-                    _ => SplitPhase::None,
-                },
-                base_etag: text("etag"),
-                await_create: intent
-                    .get("await_create")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-            },
-            "split" => Self::Split {
-                at: text("at")?,
-                uid: text("uid")?,
-                href: text("href")?,
-                changes: {
-                    let changes = changes_in(intent)?;
-                    (changes != Changes::default()).then_some(changes)
-                },
-                phase: match intent.get("phase").and_then(Value::as_str) {
-                    Some("attempted") => SplitPhase::Attempted,
-                    Some("confirmed") => SplitPhase::Confirmed,
-                    // Payloads written before phases existed: the old
-                    // boolean could only mean an attempt was recorded.
-                    _ if intent
-                        .get("truncated")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false) =>
-                    {
-                        SplitPhase::Attempted
-                    }
-                    _ => SplitPhase::None,
-                },
-            },
+            "move" => Self::move_in(intent)?,
+            "split" => Self::split_in(intent)?,
             _ => return None,
+        })
+    }
+
+    /// The Undo of a Split, or its Redo, as [`Self::from_stored`] reads it.
+    fn rejoin_in(intent: &Value, split: bool) -> Option<Self> {
+        let text = |name: &str| text_in(intent, name);
+        Some(Self::Rejoin {
+            uid: text("uid")?,
+            expected: text("expected")?,
+            patch: serde_json::from_value(intent.get("patch")?.clone()).ok()?,
+            href: text("href")?,
+            tail: text("tail")?,
+            split,
+        })
+    }
+
+    /// A Move, as [`Self::from_stored`] reads it.
+    fn move_in(intent: &Value) -> Option<Self> {
+        let text = |name: &str| text_in(intent, name);
+        Some(Self::Move {
+            calendar_id: intent.get("calendar_id").and_then(Value::as_i64)?,
+            back: match intent.get("back") {
+                None | Some(Value::Null) => None,
+                Some(back) => Some(serde_json::from_value(back.clone()).ok()?),
+            },
+            href: text("href")?,
+            uid: text("uid")?,
+            changes: carried_changes_in(intent)?,
+            phase: phase_in(intent),
+            base_etag: text("etag"),
+            await_create: flag_in(intent, "await_create"),
+        })
+    }
+
+    /// A Split, as [`Self::from_stored`] reads it.
+    fn split_in(intent: &Value) -> Option<Self> {
+        let text = |name: &str| text_in(intent, name);
+        Some(Self::Split {
+            at: text("at")?,
+            uid: text("uid")?,
+            href: text("href")?,
+            changes: carried_changes_in(intent)?,
+            phase: match phase_in(intent) {
+                // Payloads written before phases existed: the old
+                // boolean could only mean an attempt was recorded.
+                SplitPhase::None if flag_in(intent, "truncated") => SplitPhase::Attempted,
+                phase => phase,
+            },
         })
     }
 
@@ -527,6 +508,31 @@ impl Intent {
             }
         }
     }
+}
+
+/// A text field of a stored intent.
+fn text_in(intent: &Value, name: &str) -> Option<String> {
+    intent.get(name).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// A marker of a stored intent, off when it is not written.
+fn flag_in(intent: &Value, name: &str) -> bool {
+    intent.get(name).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// How far the first write of a stored Split or Move got.
+fn phase_in(intent: &Value) -> SplitPhase {
+    match intent.get("phase").and_then(Value::as_str) {
+        Some("attempted") => SplitPhase::Attempted,
+        Some("confirmed") => SplitPhase::Confirmed,
+        _ => SplitPhase::None,
+    }
+}
+
+/// The edit a stored Split or Move carries, `Some(None)` when it has none.
+fn carried_changes_in(intent: &Value) -> Option<Option<Changes>> {
+    let changes = changes_in(intent)?;
+    Some((changes != Changes::default()).then_some(changes))
 }
 
 /// Reads the [`Changes`] fields of a stored payload; absent ones stay `None`.
