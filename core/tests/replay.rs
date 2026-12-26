@@ -7736,3 +7736,304 @@ fn an_edit_taken_back_while_the_event_is_read_is_not_sent() {
     );
     assert!(server.unscripted().is_err(), "no PUT was sent");
 }
+
+// A Split, and the answers a server may give it.
+
+/// A Split of `SERIES` from 26 January on, its new Series at `/cal/tail.ics`.
+fn splitting(changes: Option<Changes>, script: Vec<Exchange>) -> Meeting {
+    let world = Meeting::new(SERIES, script);
+    pending::queue_split(
+        &mut lock(&world.store),
+        &world.target(),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+        changes,
+    )
+    .unwrap();
+    world
+}
+
+fn put(path: &'static str, status: &'static str) -> Exchange {
+    answer("PUT", path, status, "", None)
+}
+
+fn tail_holding(body: &str) -> Exchange {
+    answer("GET", "/cal/tail.ics", "200 OK", body, Some("\"3\""))
+}
+
+/// The truncate, up to a read-back that shows it.
+fn truncated() -> Vec<Exchange> {
+    vec![
+        holding(SERIES, "\"1\""),
+        put("/cal/a.ics", "204 No Content"),
+        holding(&truncated_series_body(), "\"2\""),
+    ]
+}
+
+/// The new Series still waits in the Store, not on the server.
+fn assert_tail_waits(store: &Mutex<Store>, cal: CalendarId) {
+    let tail = lock(store).server_copy(cal, "/cal/tail.ics").unwrap();
+    assert!(tail.is_some_and(|tail| tail.local && !tail.deleted));
+}
+
+#[test]
+fn a_split_is_not_sent_over_a_copy_it_no_longer_fits() {
+    for (copy, reason) in [
+        ("not a calendar".to_owned(), pending::UNREADABLE_COPY),
+        (unplaced_series(), pending::UNREADABLE_COPY),
+        (one_off_series(), pending::EVENT_GONE),
+    ] {
+        let world = splitting(None, vec![holding(&copy, "\"2\"")]);
+        let report = world.push();
+        assert_eq!(
+            (report.pushed, report.conflicts, report.deferred),
+            (0, 1, 0)
+        );
+        assert_eq!(world.requests().len(), 1, "nothing was written");
+        assert_eq!(world.only_state(), ChangeState::Conflict(reason.into()));
+        assert_tail_waits(&world.store, world.cal);
+    }
+}
+
+/// The new Series was to move by a day, which a rule on the fourth Tuesday of
+/// a month can't follow.
+#[test]
+fn a_split_is_not_sent_once_its_edit_does_not_fit_the_new_rule() {
+    let ruled = SERIES.replace(
+        "RRULE:FREQ=WEEKLY;COUNT=6",
+        "RRULE:FREQ=MONTHLY;BYDAY=1TU,4TU;COUNT=6",
+    );
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    let changes = Changes {
+        times: Some((at("2027-01-27T09:00:00Z"), at("2027-01-27T09:30:00Z"))),
+        ..Default::default()
+    };
+    let world = splitting(Some(changes), vec![holding(&ruled, "\"2\"")]);
+    let report = world.push();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 1, 0)
+    );
+    assert_eq!(world.requests().len(), 1, "nothing was written");
+    assert_eq!(
+        world.only_state(),
+        ChangeState::Conflict(pending::EDIT_NO_LONGER_APPLIES.into())
+    );
+}
+
+/// The Series can't be read, or has no ETag to guard the write.
+#[test]
+fn a_split_waits_until_its_series_can_be_written_safely() {
+    for (answered, no_validator) in [
+        (
+            answer("GET", "/cal/a.ics", "500 Internal Server Error", "", None),
+            0,
+        ),
+        (answer("GET", "/cal/a.ics", "200 OK", SERIES, None), 1),
+    ] {
+        let world = splitting(None, vec![answered]);
+        let report = world.push();
+        assert_eq!((report.pushed, report.conflicts), (0, 0));
+        assert_eq!((report.deferred, report.no_validator), (1, no_validator));
+        assert_eq!(world.requests().len(), 1, "nothing was written");
+        assert_eq!(world.only_state(), ChangeState::Pending);
+        assert_eq!(split_phase(&world.store), "none");
+        assert_tail_waits(&world.store, world.cal);
+    }
+}
+
+#[test]
+fn a_split_whose_truncate_is_refused_can_be_discarded() {
+    let world = splitting(
+        None,
+        vec![
+            holding(SERIES, "\"1\""),
+            put("/cal/a.ics", "400 Bad Request"),
+        ],
+    );
+    let report = world.push();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 1, 0)
+    );
+    assert_eq!(
+        world.only_state(),
+        ChangeState::Conflict(pending::rejected(400))
+    );
+    let change = lock(&world.store).pending_changes().unwrap()[0].id;
+    pending::discard_change(&mut lock(&world.store), change).unwrap();
+    assert!(lock(&world.store).pending_changes().unwrap().is_empty());
+}
+
+/// The truncate is known to have landed, but the Series is gone at the
+/// read-back: the new one is uploaded by a later sync.
+#[test]
+fn a_split_whose_series_vanishes_behind_the_truncate_waits() {
+    let mut script = truncated();
+    script[2] = answer("GET", "/cal/a.ics", "404 Not Found", "", None);
+    let world = splitting(None, script);
+    let report = world.push();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 1)
+    );
+    assert_eq!(world.requests().len(), 3);
+    assert_eq!(split_phase(&world.store), "confirmed");
+    assert_tail_waits(&world.store, world.cal);
+}
+
+/// Another client put the whole Series back before the new one was uploaded.
+#[test]
+fn a_split_truncates_again_once_the_series_got_its_occurrences_back() {
+    let mut script = truncated();
+    script[2] = answer("GET", "/cal/a.ics", "500 Internal Server Error", "", None);
+    script.extend(truncated());
+    script.push(put("/cal/tail.ics", "201 Created"));
+    script.push(tail_holding(&tail_series_body()));
+    let world = splitting(None, script);
+    assert_eq!(world.push().deferred, 1);
+    assert_eq!(split_phase(&world.store), "confirmed");
+    let later = now()
+        .checked_add(jiff::SignedDuration::from_secs(31))
+        .unwrap();
+    let report = Sync::new()
+        .push_pending(&world.store, &world.creds, later)
+        .unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    let seen = world.requests();
+    assert!(seen[4].contains("UNTIL=20270119T090000Z"), "{}", seen[4]);
+    assert!(lock(&world.store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_split_whose_new_series_met_another_event_asks_the_user() {
+    let foreign = tail_series_body().replace("tail@tca", "other@tca");
+    // Taken before the upload, or right behind it.
+    for status in ["412 Precondition Failed", "201 Created"] {
+        let mut script = truncated();
+        script.push(put("/cal/tail.ics", status));
+        script.push(tail_holding(&foreign));
+        let world = splitting(None, script);
+        let report = world.push();
+        assert_eq!(
+            (report.pushed, report.conflicts, report.deferred),
+            (0, 1, 0)
+        );
+        assert_eq!(
+            world.only_state(),
+            ChangeState::Conflict(pending::rejected(412))
+        );
+        assert_tail_waits(&world.store, world.cal);
+    }
+}
+
+#[test]
+fn a_split_adopts_the_new_series_an_earlier_upload_left() {
+    let mut script = truncated();
+    script.push(put("/cal/tail.ics", "412 Precondition Failed"));
+    script.push(tail_holding(&tail_series_body()));
+    let world = splitting(None, script);
+    let report = world.push();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (1, 0, 0)
+    );
+    assert!(lock(&world.store).pending_changes().unwrap().is_empty());
+    let tail = lock(&world.store)
+        .server_copy(world.cal, "/cal/tail.ics")
+        .unwrap()
+        .unwrap();
+    assert!(!tail.local && !tail.deleted);
+}
+
+/// Pushes what is queued and does `meanwhile` while the server holds an answer
+/// back.
+fn pushed_while(
+    store: &Mutex<Store>,
+    creds: &Credentials,
+    server: &support::Handle,
+    at: Timestamp,
+    meanwhile: impl FnOnce(),
+) -> tca_core::sync::PushReport {
+    std::thread::scope(|scope| {
+        let push = scope.spawn(|| Sync::new().push_pending(store, creds, at).unwrap());
+        server
+            .arrival_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        meanwhile();
+        server.release();
+        push.join().unwrap()
+    })
+}
+
+/// Taken back while the Series is read, while it is written, or while a
+/// Series already truncated turns out to be gone.
+#[test]
+fn a_split_taken_back_while_it_is_pushed_uploads_no_new_series() {
+    let read = || held_step("GET /cal/series.ics", "200 OK", SERIES, "\"1\"");
+    let written = || held_step("PUT /cal/series.ics", "204 No Content", "", "\"2\"");
+    let held = |step| HeldStep { hold: true, ..step };
+    let unread = held_step("GET /cal/series.ics", "500 Internal Server Error", "", "");
+    let gone = held_step("GET /cal/series.ics", "404 Not Found", "", "");
+    for (first, steps) in [
+        (false, vec![held(read())]),
+        (false, vec![read(), held(written())]),
+        (true, vec![read(), written(), unread, held(gone)]),
+    ] {
+        let (base, server) = threaded_fake(steps);
+        let (dir, store, creds, cal) = fake_store(&base);
+        setup_series_split(&store, cal);
+        let mut at = now();
+        if first {
+            Sync::new().push_pending(&store, &creds, at).unwrap();
+            assert_eq!(split_phase(&store), "confirmed");
+            at = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+        }
+        let change = lock(&store).pending_changes().unwrap()[0].id;
+        let report = pushed_while(&store, &creds, &server, at, || {
+            lock(&other_process(&dir)).remove_change(change).unwrap();
+        });
+        assert_eq!(
+            (report.pushed, report.conflicts, report.deferred),
+            (0, 0, 0)
+        );
+        assert!(server.unscripted().is_err(), "no new Series was sent");
+    }
+}
+
+/// Another process pushes the same Split meanwhile and is refused each time:
+/// the first one's truncate landed all the same, so it finishes.
+#[test]
+fn a_split_overtaken_by_another_process_finishes_once_its_truncate_landed() {
+    let read = || held_step("GET /cal/series.ics", "200 OK", SERIES, "\"1\"");
+    let refused = || held_step("PUT /cal/series.ics", "412 Precondition Failed", "", "");
+    let truncated = truncated_series_body();
+    let tail = tail_series_body();
+    let (base, server) = threaded_fake(vec![
+        read(),
+        HeldStep {
+            hold: true,
+            ..held_step("PUT /cal/series.ics", "204 No Content", "", "\"2\"")
+        },
+        read(),
+        refused(),
+        read(),
+        refused(),
+        read(),
+        refused(),
+        held_step("GET /cal/series.ics", "200 OK", &truncated, "\"2\""),
+        held_step("PUT /cal/tail.ics", "201 Created", "", "\"3\""),
+        held_step("GET /cal/tail.ics", "200 OK", &tail, "\"3\""),
+    ]);
+    let (dir, store, creds, cal) = fake_store(&base);
+    setup_series_split(&store, cal);
+    let report = pushed_while(&store, &creds, &server, now(), || {
+        let other = Sync::new()
+            .push_pending(&other_process(&dir), &creds, now())
+            .unwrap();
+        assert_eq!((other.pushed, other.conflicts), (0, 1));
+    });
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
