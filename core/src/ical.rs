@@ -181,6 +181,17 @@ impl People {
     pub fn me(&self, me: &[String]) -> Option<&Party> {
         self.attendees.iter().find(|party| party.is_me(me))
     }
+
+    /// Whether the user, by any of the addresses `me`, declined.
+    pub fn declined_by(&self, me: &[String]) -> bool {
+        self.attendees.iter().any(|party| {
+            party.is_me(me)
+                && party
+                    .partstat
+                    .as_deref()
+                    .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
+        })
+    }
 }
 
 /// An alert the user asked to receive at a set time before an Occurrence.
