@@ -1445,7 +1445,7 @@ fn lock_unless_dormant(
     Ok(guard)
 }
 
-/// What became of a resource the server answered for.
+/// What became of a resource a pull took from the server's answer.
 enum Pulled {
     Fetched,
     LeftAlone,
@@ -1485,7 +1485,8 @@ fn is_owned_by_a_change(
 }
 
 /// Forgets a resource the server no longer has. Ownership is rechecked
-/// under the applying lock: a Create queued during the GET owns the row now.
+/// under the applying lock: a Create queued since the server answered owns
+/// the row now.
 fn forget(store: &Mutex<Store>, calendar: CalendarId, path: &str) -> Result<Pulled, SyncError> {
     let recorded =
         lock_unless_dormant(store, calendar)?.record_server_deletion_if_server(calendar, path)?;

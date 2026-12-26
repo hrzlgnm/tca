@@ -1165,8 +1165,6 @@ fn a_stale_token_resync_confirms_what_the_full_listing_omits() {
 /// not, decides whether it is kept, fetched or forgotten.
 #[test]
 fn a_reconcile_settles_every_resource_by_what_the_server_answers() {
-    use std::sync::Arc;
-
     let asked = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&asked);
     let server = Http::serve_with(move |exchange| {
@@ -1185,6 +1183,8 @@ fn a_reconcile_settles_every_resource_by_what_the_server_answers() {
                     ("/cal/same.ics", "1"),
                     ("/cal/vanished.ics", "2"),
                     ("/cal/now-a-task.ics", "2"),
+                    ("/cal/deleted-here.ics", "2"),
+                    ("/cal/composed-here.ics", "2"),
                     ("/cal/task.ics", "1"),
                 ]
                 .iter()
@@ -1223,6 +1223,26 @@ fn a_reconcile_settles_every_resource_by_what_the_server_answers() {
             )
             .unwrap();
     }
+    // Pending changes own these two: the push settles them, not the pull.
+    let deleted_here = Target {
+        calendar: cal,
+        href: "/cal/deleted-here.ics".into(),
+        recurrence_id: String::new(),
+    };
+    {
+        let mut store = lock(&store);
+        store
+            .record_server_copy(cal, &deleted_here.href, Some("\"1\""), &event("d@tca"))
+            .unwrap();
+        store
+            .queue_change(&deleted_here, "retitle", &serde_json::json!({"v": 1}))
+            .unwrap();
+        store
+            .record_server_deletion(cal, &deleted_here.href)
+            .unwrap();
+        tca_core::pending::queue_create(&mut store, cal, "/cal/composed-here.ics", &event("c@tca"))
+            .unwrap();
+    }
     state_token(&store, cal);
 
     let report = &Sync::new()
@@ -1253,7 +1273,7 @@ fn a_reconcile_settles_every_resource_by_what_the_server_answers() {
             "/cal/task.ics",
             "/cal/vanished.ics",
         ],
-        "each once, and the unchanged one not at all"
+        "each once; the unchanged one and the two owned ones not at all"
     );
 }
 
@@ -1314,6 +1334,8 @@ fn a_reconcile_leaves_a_tombstoned_resource_dead() {
     let report = &Sync::new()
         .sync_account(&store, &creds, now(), false)
         .unwrap()[0];
+    // A GET would meet a server with no answers left, and fail the pull.
+    assert!(report.failed.is_none(), "{:?}", report.failed);
     assert_eq!(report.fetched, 0, "a tombstone is never refetched");
     assert_eq!(report.removed, 0);
     let kept = lock(&store)
