@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.6.1](https://github.com/hrzlgnm/tca/compare/v0.6.0...v0.6.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **sync:** say what really happened when a Calendar can't be read ([#725](https://github.com/hrzlgnm/tca/issues/725)) ([6f0463d](https://github.com/hrzlgnm/tca/commit/6f0463ddb372650ab947e7798097aa658f20d1e2))
+
+
+### Dependencies
+
+* lock file maintenance ([#743](https://github.com/hrzlgnm/tca/issues/743)) ([a616952](https://github.com/hrzlgnm/tca/commit/a6169528a4b2608c881e38d9e57e0f3eaa9b54b7))
+* update taiki-e/install-action action to v2.91.10 ([#742](https://github.com/hrzlgnm/tca/issues/742)) ([58d26de](https://github.com/hrzlgnm/tca/commit/58d26de564c8ca012f18e7c53ef2913b4d404700))
+
+
+### Code Refactoring
+
+* **sync:** decide background runs and Reminder notifications without the app ([#717](https://github.com/hrzlgnm/tca/issues/717)) ([bb24fe9](https://github.com/hrzlgnm/tca/commit/bb24fe96ad7f4fbf4fb498383fd99c37fe401cd7))
+* **sync:** split the push of a delete into its phases ([#718](https://github.com/hrzlgnm/tca/issues/718)) ([6c840f4](https://github.com/hrzlgnm/tca/commit/6c840f4cdd88521405787646a5dafe97d757f0ec))
+* **sync:** split the push of a Move into its phases ([#723](https://github.com/hrzlgnm/tca/issues/723)) ([476249e](https://github.com/hrzlgnm/tca/commit/476249e1db1cf0c14722b54981d87e7a0c29aee2))
+* **sync:** split the push of a rejoined Series into its phases ([#719](https://github.com/hrzlgnm/tca/issues/719)) ([57f51a2](https://github.com/hrzlgnm/tca/commit/57f51a2708e423b8703151f6f46a38f1d4d96c9d))
+* **sync:** split the push of a Split into its phases ([#722](https://github.com/hrzlgnm/tca/issues/722)) ([609d1fa](https://github.com/hrzlgnm/tca/commit/609d1fa5b48fb21167e62e0588474c1f9808e537))
+* **sync:** split the push of an edit into its phases ([#720](https://github.com/hrzlgnm/tca/issues/720)) ([348a1e3](https://github.com/hrzlgnm/tca/commit/348a1e31ebcbc998ccb3fab5a4b934c4597421e1))
+
+
+### Tests
+
+* cover error and label mappings where users and logs see them ([#714](https://github.com/hrzlgnm/tca/issues/714)) ([572b23e](https://github.com/hrzlgnm/tca/commit/572b23e628cec65547921e314867cd7ad08506e8))
+* cover the failure paths of sync, replay, Replies and bookings ([#716](https://github.com/hrzlgnm/tca/issues/716)) ([0253334](https://github.com/hrzlgnm/tca/commit/025333488b9f2feed9bf67d5d5d61fdd8543d3c3))
+
 ## [0.6.0](https://github.com/hrzlgnm/tca/compare/v0.5.1...v0.6.0) (2026-12-25)
 
 
