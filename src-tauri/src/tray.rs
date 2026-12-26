@@ -29,9 +29,20 @@ pub fn starts_hidden(args: impl IntoIterator<Item = String>) -> bool {
     args.into_iter().any(|arg| arg == "--hidden")
 }
 
+/// The tooltip text for a sync state: the display name alone when idle, or
+/// marked busy while a sync runs.
+fn tooltip_text(display_name: &str, syncing: bool) -> String {
+    if syncing {
+        format!("{display_name} - syncing")
+    } else {
+        display_name.to_owned()
+    }
+}
+
 /// The tray's live pieces, managed on the app so a sync can report its
 /// activity to the status line.
 pub struct TrayStatus {
+    display_name: &'static str,
     status: MenuItem<Wry>,
     tray: TrayIcon<Wry>,
 }
@@ -42,16 +53,25 @@ impl TrayStatus {
         let _ = self
             .status
             .set_text(if syncing { "Syncing…" } else { "Idle" });
-        let _ = self
-            .tray
-            .set_tooltip(Some(if syncing { "tca - syncing" } else { "tca" }));
+        set_tooltip(&self.tray, &tooltip_text(self.display_name, syncing));
     }
+}
+
+/// Applies the tooltip text through the platform's tray property. On Linux
+/// the `linux-ksni` backend maps the SNI title into both the item title and
+/// the tooltip title, which is what hosts such as Quickshell read; its
+/// `tooltip` property alone only fills the tooltip description.
+fn set_tooltip(tray: &TrayIcon<Wry>, text: &str) {
+    #[cfg(target_os = "linux")]
+    let _ = tray.set_title(Some(text));
+    #[cfg(not(target_os = "linux"))]
+    let _ = tray.set_tooltip(Some(text));
 }
 
 /// Builds the tray icon and its menu, manages the live pieces and wires the
 /// menu actions. Left click toggles the window (with the `linux-ksni`
 /// backend on Linux, tauri 2.13); right click opens the menu.
-pub fn start(app: &tauri::App) -> tauri::Result<()> {
+pub fn start(app: &tauri::App, display_name: &'static str) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, STATUS_ID, "Idle", false, None::<&str>)?;
     let menu = MenuBuilder::new(app)
         .text(SHOW_ID, "Open")
@@ -63,7 +83,6 @@ pub fn start(app: &tauri::App) -> tauri::Result<()> {
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("tca")
         .on_menu_event(|app, event| match event.id.as_ref() {
             SHOW_ID => show_main_window(app),
             SYNC_ID => {
@@ -87,11 +106,23 @@ pub fn start(app: &tauri::App) -> tauri::Result<()> {
                 toggle_main_window(tray.app_handle());
             }
         });
+    #[cfg(target_os = "linux")]
+    {
+        tray = tray.title(display_name);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        tray = tray.tooltip(display_name);
+    }
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
     let tray = tray.build(app)?;
-    app.manage(TrayStatus { status, tray });
+    app.manage(TrayStatus {
+        display_name,
+        status,
+        tray,
+    });
     Ok(())
 }
 
@@ -139,7 +170,15 @@ fn toggle_main_window(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::starts_hidden;
+    use super::{starts_hidden, tooltip_text};
+
+    #[test]
+    fn tooltip_names_the_app_and_its_sync_state() {
+        assert_eq!(tooltip_text("tca", false), "tca");
+        assert_eq!(tooltip_text("tca", true), "tca - syncing");
+        assert_eq!(tooltip_text("tca (dev)", false), "tca (dev)");
+        assert_eq!(tooltip_text("tca (dev)", true), "tca (dev) - syncing");
+    }
 
     #[test]
     fn hidden_is_only_the_autostart_argument() {

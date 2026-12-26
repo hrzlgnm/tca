@@ -22,6 +22,12 @@ pub fn resolve(is_dev_build: bool) -> &'static str {
     }
 }
 
+/// Maps build provenance to the app's display name, shared by the window
+/// title and the tray tooltip.
+pub fn display_name(is_dev_build: bool) -> &'static str {
+    if is_dev_build { "tca (dev)" } else { "tca" }
+}
+
 pub fn is_dev_build() -> bool {
     cfg!(dev)
 }
@@ -52,6 +58,23 @@ mod tests {
     }
 
     #[test]
+    fn display_name_marks_only_dev_builds() {
+        assert_eq!(display_name(true), "tca (dev)");
+        assert_eq!(display_name(false), "tca");
+    }
+
+    #[test]
+    fn display_name_agrees_with_the_identifier() {
+        for is_dev in [true, false] {
+            assert_eq!(
+                display_name(is_dev) == "tca (dev)",
+                resolve(is_dev) == DEV_IDENTIFIER,
+                "display name and identifier disagree for is_dev_build={is_dev}"
+            );
+        }
+    }
+
+    #[test]
     fn effective_identifier_follows_the_dev_cfg() {
         let expected = if cfg!(dev) {
             DEV_IDENTIFIER
@@ -77,6 +100,17 @@ mod tests {
         assert_eq!(
             data_dir_for(base, RELEASE_IDENTIFIER),
             Path::new("/data/com.github.hrzlgnm.tca")
+        );
+    }
+
+    #[test]
+    fn configured_title_stays_the_release_display_name() {
+        let config =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json"))
+                .expect("tauri.conf.json loads");
+        assert!(
+            config.contains(&format!("\"title\": \"{}\"", display_name(false))),
+            "tauri.conf.json must keep declaring the release display name"
         );
     }
 
