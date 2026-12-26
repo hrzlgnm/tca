@@ -6287,6 +6287,97 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         assert_eq!(rows[0].end_at, Some(end.as_second()));
     }
 
+    /// A Store with one Event per `(name, times)`, each with a Reminder at
+    /// its start. `times` are its DTSTART, DTEND and RRULE lines.
+    fn store_with_reminders(path: &Path, events: &[(&str, String)]) -> Store {
+        let store = Store::open(path).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+        for (name, times) in events {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:{name}\r\nDTSTAMP:20261201T000000Z\r\n{times}\
+                 BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:PT0S\r\nDESCRIPTION:Now\r\n\
+                 END:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            store
+                .record_server_copy(cal, &format!("/cal/{name}.ics"), None, raw.as_bytes())
+                .unwrap();
+        }
+        store
+    }
+
+    #[test]
+    fn an_idle_store_moves_its_reminder_window_forward() {
+        let day = jiff::SignedDuration::from_secs(86_400);
+        let now = Timestamp::now();
+        let start = now.strftime("%Y%m%dT%H%M%SZ");
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_reminders(
+            &dir.path().join("tca.db"),
+            &[(
+                "daily",
+                format!("DTSTART:{start}\r\nDURATION:PT5M\r\nRRULE:FREQ=DAILY\r\n"),
+            )],
+        );
+        let in_a_year = || {
+            store
+                .reminder_projection(now + day * 364, now + day * 365, &TimeZone::UTC)
+                .unwrap()
+                .expect("the projection answers")
+                .len()
+        };
+        assert_eq!(in_a_year(), 1);
+        // As if the rows had been built ten days ago and nothing changed
+        // since: they end ten days earlier.
+        let built = now.as_second() - 10 * 86_400;
+        store
+            .conn
+            .execute(
+                "UPDATE reminder_projection_state SET built_at = ?1",
+                [built],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "DELETE FROM reminder_firings WHERE trigger_at >= ?1",
+                [built + REMINDER_HORIZON],
+            )
+            .unwrap();
+        assert_eq!(in_a_year(), 1, "rebuilt up to the new edge");
+    }
+
+    #[test]
+    fn a_floating_reminder_fires_only_in_the_window_its_zone_puts_it_in() {
+        let hour = jiff::SignedDuration::from_secs(3_600);
+        let now = Timestamp::now();
+        let zone = TimeZone::fixed(jiff::tz::offset(5));
+        // Floating: the wall clock five hours ahead of UTC reads these.
+        let floating = |at: Timestamp| {
+            let wall = zone.to_datetime(at).strftime("%Y%m%dT%H%M%S").to_string();
+            format!("DTSTART:{wall}\r\nDURATION:PT5M\r\n")
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_reminders(
+            &dir.path().join("tca.db"),
+            &[
+                ("before", floating(now - hour)),
+                ("inside", floating(now + hour)),
+                ("after", floating(now + hour * 3)),
+            ],
+        );
+        let found = store
+            .reminder_projection(now, now + hour * 2, &zone)
+            .unwrap()
+            .expect("the projection answers");
+        let found: Vec<(&str, i64)> = found
+            .iter()
+            .map(|firing| (firing.uid.as_str(), firing.trigger_at))
+            .collect();
+        assert_eq!(found, [("inside", (now + hour).as_second())]);
+    }
+
     #[test]
     fn a_reminder_rebuild_is_bounded_per_read() {
         let dir = tempfile::tempdir().unwrap();
