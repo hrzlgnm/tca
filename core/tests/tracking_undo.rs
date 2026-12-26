@@ -608,6 +608,20 @@ fn an_entry_changed_or_deleted_elsewhere_refuses_the_undo() {
     assert_eq!(world.undoable(), None);
 }
 
+#[test]
+fn an_entry_moved_far_away_elsewhere_refuses_the_undo() {
+    let world = world();
+    world.book("Standup", "08:00", "08:15", vec![]);
+    let mut clockodo = lock(&world.clockodo);
+    clockodo.moved = Some(900);
+    let entry = clockodo.entries.get_mut(&900).unwrap();
+    entry["time_since"] = "2026-11-02T10:00:00Z".into();
+    entry["time_until"] = "2026-11-02T10:15:00Z".into();
+    drop(clockodo);
+    assert_eq!(world.refused(), Refusal::Changed);
+    assert!(lock(&world.clockodo).entries.contains_key(&900));
+}
+
 /// The lane may show an entry as it was before it moved in Clockodo.
 #[test]
 fn an_entry_moved_before_the_edit_lock_or_over_midnight_is_not_deleted() {
