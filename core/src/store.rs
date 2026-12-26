@@ -1881,8 +1881,9 @@ impl Store {
         let needs = self.reminder_needs(stamps, REMINDER_BUILD_BUDGET)?;
 
         // A bounded slice per read: a rebuild must not hold the store for
-        // the whole projection. The caller falls back to expansion and the
-        // next tick continues from the rows stamped here.
+        // the whole projection. Until the rest is built the projection
+        // gives no answer, its caller expands instead, and the next tick
+        // continues from the rows stamped here.
         let mut locals = Vec::new();
         let mut unreadable = Vec::new();
         for (calendar, href) in needs {
@@ -6288,7 +6289,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
     }
 
     /// A Store with one Event per `(name, times)`, each with a Reminder at
-    /// its start. `times` are its DTSTART, DTEND and RRULE lines.
+    /// its start. `times` are its DTSTART, DURATION and RRULE lines.
     fn store_with_reminders(path: &Path, events: &[(&str, String)]) -> Store {
         let store = Store::open(path).unwrap();
         let account = add_account_at(&store, "me@example.org");
