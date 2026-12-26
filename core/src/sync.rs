@@ -183,6 +183,8 @@ pub enum SyncError {
     /// The server forbade the write (403): the Calendar is read-only, or a
     /// trashed href refuses the second delete. The replay decides.
     Forbidden,
+    /// The server refused to let tca read the Calendar (403).
+    ReadForbidden,
     /// The resource is gone (404).
     NotFound,
     /// The server refused the write with another client-error status.
@@ -201,16 +203,13 @@ pub enum SyncError {
 impl fmt::Display for SyncError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unauthorized => f.write_str("the server refused the login"),
-            Self::PreconditionFailed => {
-                f.write_str("the server copy changed meanwhile; replay onto the fresh copy")
-            }
-            Self::AlreadyExists => f.write_str("the server already has a resource there"),
-            Self::Forbidden => f.write_str(
-                "the server forbade the write: read-only, or a trashed href refusing its second delete",
-            ),
-            Self::NotFound => f.write_str("the server no longer has the resource"),
-            Self::Rejected(status) => write!(f, "the server rejected the write ({status})"),
+            Self::Unauthorized => DavError::Unauthorized.fmt(f),
+            Self::PreconditionFailed => DavError::PreconditionFailed.fmt(f),
+            Self::AlreadyExists => DavError::AlreadyExists.fmt(f),
+            Self::Forbidden => DavError::Forbidden.fmt(f),
+            Self::ReadForbidden => DavError::ReadForbidden.fmt(f),
+            Self::NotFound => DavError::NotFound.fmt(f),
+            Self::Rejected(status) => DavError::Rejected(*status).fmt(f),
             Self::Setup(what) => write!(f, "cannot sync: {what}"),
             Self::Server(what) => write!(f, "the server failed: {what}"),
             Self::Store(err) => write!(f, "{err}"),
@@ -234,6 +233,7 @@ impl From<DavError> for SyncError {
             DavError::PreconditionFailed => Self::PreconditionFailed,
             DavError::AlreadyExists => Self::AlreadyExists,
             DavError::Forbidden => Self::Forbidden,
+            DavError::ReadForbidden => Self::ReadForbidden,
             DavError::NotFound => Self::NotFound,
             DavError::Rejected(status) => Self::Rejected(status),
             other => Self::Server(other.to_string()),
@@ -1616,7 +1616,7 @@ impl Sanitized for SyncError {
             Self::Unauthorized => "unauthorized",
             Self::PreconditionFailed => "precondition_failed",
             Self::AlreadyExists => "already_exists",
-            Self::Forbidden => "forbidden",
+            Self::Forbidden | Self::ReadForbidden => "forbidden",
             Self::NotFound => "not_found",
             Self::Rejected(_) => "rejected",
             Self::Setup(_) => "setup",
@@ -1630,7 +1630,7 @@ impl Sanitized for SyncError {
         match self {
             Self::Unauthorized => Some(401),
             Self::PreconditionFailed => Some(412),
-            Self::Forbidden => Some(403),
+            Self::Forbidden | Self::ReadForbidden => Some(403),
             Self::NotFound => Some(404),
             Self::Rejected(status) => Some(*status),
             _ => None,

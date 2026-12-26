@@ -2646,11 +2646,24 @@ fn answer(method: &'static str, status: &'static str, body: &'static str) -> Exc
 fn a_calendar_the_server_refuses_or_fails_to_open_says_so() {
     assert_eq!(
         shown_failure(vec![answer("PROPFIND", "403 Forbidden", "")]),
-        "the server forbade the write: read-only, or a trashed href refusing its second delete"
+        "the server does not let tca read the Calendar"
     );
     assert_eq!(
         shown_failure(vec![answer("PROPFIND", "503 Service Unavailable", "")]),
         "the server failed: the server answered 503 Service Unavailable"
+    );
+}
+
+/// Both are a 403, but only one of them was about a write.
+#[test]
+fn a_refused_write_is_told_apart_from_a_refused_read() {
+    assert_eq!(
+        SyncError::Forbidden.to_string(),
+        "the server forbade the write: read-only, or a trashed href refusing its second delete"
+    );
+    assert_eq!(
+        SyncError::ReadForbidden.to_string(),
+        "the server does not let tca read the Calendar"
     );
 }
 
@@ -2678,10 +2691,10 @@ fn a_server_that_refuses_a_fresh_start_after_a_rejected_token_says_so() {
     };
     assert_eq!(
         retried("403 Forbidden"),
-        "the server failed: the server rejected the sync token; a full reconcile follows"
+        "the server failed: the server refused to list the Calendar's changes"
     );
     assert_eq!(
         retried("405 Method Not Allowed"),
-        "the server failed: the server has no sync-collection; reconciling instead"
+        "the server failed: the server has no sync-collection"
     );
 }
