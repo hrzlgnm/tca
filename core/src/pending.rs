@@ -12,7 +12,7 @@ use std::fmt;
 
 use crate::{
     ical::{EventResource, ParseError, Patch, SplitError},
-    intent::{Back, Intent},
+    intent::{Back, Intent, SplitPhase},
     logging::Sanitized,
     logging::{Category, Field, Level, Operation, Record},
     store::{CalendarId, ChangeId, ChangeState, PendingChange, Store, StoreError, Target},
@@ -701,7 +701,7 @@ pub fn queue_split(
         at: at.into(),
         uid: uid.into(),
         href: tail_href.into(),
-        phase: crate::intent::SplitPhase::None,
+        phase: SplitPhase::None,
         changes: changes
             .map(|changes| tied_to_event(store, target, changes))
             .transpose()?,
@@ -792,7 +792,7 @@ pub(crate) fn queue_move_guarded(
         calendar_id: target_calendar.raw(),
         href: target_href.into(),
         uid,
-        phase: crate::intent::SplitPhase::None,
+        phase: SplitPhase::None,
         base_etag,
         await_create,
         changes,
@@ -839,7 +839,8 @@ fn discard_change_inner(store: &mut Store, change: ChangeId) -> Result<(), Pendi
         return Err(PendingError::InFlight);
     }
     let found = find_change(store, change)?;
-    let calendar_gone = store.is_calendar_gone(found.target.calendar)?;
+    let calendar = found.target.calendar;
+    let calendar_gone = store.is_calendar_gone(calendar)?;
     match Intent::from_stored(&found.kind, &found.intent) {
         Some(Intent::Create { claimed, .. }) => {
             if claimed && !calendar_gone {
@@ -850,40 +851,24 @@ fn discard_change_inner(store: &mut Store, change: ChangeId) -> Result<(), Pendi
                     "this Create is already being sent; queue a Delete instead".into(),
                 ));
             }
-            // Cascades the create intent away with the row, preserving
-            // any Split descendants as Creates (at their Split's seq).
-            let all_changes = store.pending_changes()?;
-            let (creates, drops) = split_descendants(
-                store,
-                found.target.calendar,
-                &found.target.href,
-                &all_changes,
-            )?;
-            let mut delete_rows = drops;
-            delete_rows.push(found.target.href.clone());
-            store.apply_cancellation(found.target.calendar, &delete_rows, &creates, None)?;
+            // The create intent cascades away with the row.
+            drop_new_row(store, calendar, found.target.href, None)?;
         }
         Some(Intent::Rejoin {
             href, split: false, ..
-        }) => store.cancel_delete(change, found.target.calendar, &href)?,
+        }) => store.cancel_delete(change, calendar, &href)?,
         // The new Series already stands on the server: the next pull says
         // what became of it.
         Some(Intent::Rejoin { href, .. })
             if store
-                .server_copy(found.target.calendar, &href)?
+                .server_copy(calendar, &href)?
                 .is_none_or(|row| !row.local) =>
         {
             store.remove_change(change)?;
         }
-        Some(Intent::Rejoin { href, .. }) => {
-            let all = store.pending_changes()?;
-            let (creates, mut drops) =
-                split_descendants(store, found.target.calendar, &href, &all)?;
-            drops.push(href);
-            store.apply_cancellation(found.target.calendar, &drops, &creates, Some(change))?;
-        }
+        Some(Intent::Rejoin { href, .. }) => drop_new_row(store, calendar, href, Some(change))?,
         Some(Intent::Split { href, phase, .. }) => {
-            if phase != crate::intent::SplitPhase::None && !calendar_gone {
+            if phase != SplitPhase::None && !calendar_gone {
                 // A truncate was attempted (and may have landed): dropping
                 // the tail now could discard Occurrences only it still
                 // holds. Complete the Split (retry) instead — a
@@ -893,28 +878,15 @@ fn discard_change_inner(store: &mut Store, change: ChangeId) -> Result<(), Pendi
                     "this Split's truncate is in flight on the server; retry it to finish".into(),
                 ));
             }
-            // Resolve the tail's descendants first, then remove the
-            // tail + this intent in one transaction with their
-            // preservation/drop applied alongside.
-            let all_changes = store.pending_changes()?;
-            let (creates, drops) =
-                split_descendants(store, found.target.calendar, &href, &all_changes)?;
-            let mut delete_rows = drops;
-            delete_rows.push(href.clone());
-            store.apply_cancellation(
-                found.target.calendar,
-                &delete_rows,
-                &creates,
-                Some(change),
-            )?;
+            drop_new_row(store, calendar, href, Some(change))?;
         }
         Some(Intent::Move {
             calendar_id,
-            href: target_href,
+            href,
             phase,
             ..
         }) => {
-            if phase != crate::intent::SplitPhase::None && !calendar_gone {
+            if phase != SplitPhase::None && !calendar_gone {
                 // The create in the target may already have landed:
                 // dropping the move could strand that copy. Complete
                 // the move (retry) instead.
@@ -922,92 +894,7 @@ fn discard_change_inner(store: &mut Store, change: ChangeId) -> Result<(), Pendi
                     "this Move's create is in flight on the server; retry it to finish".into(),
                 ));
             }
-            let target_calendar = crate::store::CalendarId::from_raw(calendar_id);
-            // A later Move already targets this move's destination as
-            // its source: cancelling this move would delete that
-            // destination row and orphan the later move's preview in
-            // its calendar with nothing to push it. Discard in reverse
-            // queue order — the later move first.
-            // The downstream Move is the one whose *source* (its
-            // change target) is this move's destination.
-            let downstream = store.pending_changes()?.iter().any(|other| {
-                other.id != change
-                    && other.target.calendar == target_calendar
-                    && other.target.href == target_href
-                    && matches!(
-                        Intent::from_stored(&other.kind, &other.intent),
-                        Some(Intent::Move { .. })
-                    )
-            });
-            if downstream {
-                return Err(PendingError::WrongState(
-                    "a later Move starts at this move's destination; discard that one first".into(),
-                ));
-            }
-            // A source cancelled away when the move was queued (it was
-            // an unclaimed local Create) is restored as one, from the
-            // target row's bytes. The restore, the target cancellation
-            // and removing the move are one transaction (discard_move).
-            // Restore-as-Create when the source row is a local one
-            // whose Create was cancelled (no Create intent stands for
-            // it any more); a server row just untombstones.
-            let source_row = store.server_copy(found.target.calendar, &found.target.href)?;
-            // An earlier Move creating this source (chained moves
-            // A->B->C, discarding B->C) still owns the source row's
-            // creation: untombstone only, no second Create.
-            let pending_changes = store.pending_changes()?;
-            let source_has_create = pending_changes.iter().any(|change| {
-                change.target == found.target
-                    && matches!(
-                        Intent::from_stored(&change.kind, &change.intent),
-                        Some(Intent::Create { .. })
-                    )
-            });
-            let source_has_move = pending_changes.iter().any(|change| {
-                change.id != found.id
-                    && matches!(
-                        Intent::from_stored(&change.kind, &change.intent),
-                        Some(Intent::Move {
-                            calendar_id,
-                            href,
-                            ..
-                        }) if calendar_id == found.target.calendar.raw()
-                        && href.as_str() == found.target.href.as_str()
-                    )
-            });
-            // A pending Split whose tail this source is owns its
-            // creation too (the Split intent targets the head).
-            let source_is_split_tail = pending_changes.iter().any(|change| {
-                change.target.calendar == found.target.calendar
-                    && matches!(
-                        Intent::from_stored(&change.kind, &change.intent),
-                        Some(Intent::Split { href, .. }) if href.as_str() == found.target.href.as_str()
-                    )
-            });
-            let restore_raw = match (
-                &source_row,
-                source_has_create || source_has_move || source_is_split_tail,
-            ) {
-                (Some(row), false) if row.local => Some(row.raw.clone()),
-                (None, _) => store
-                    .server_copy(target_calendar, &target_href)?
-                    .map(|row| row.raw.clone()),
-                _ => None,
-            };
-            let all_changes = store.pending_changes()?;
-            let (creates, drops) =
-                split_descendants(store, target_calendar, &target_href, &all_changes)?;
-            let mut delete_rows = drops;
-            delete_rows.push(target_href.clone());
-            store.discard_move(
-                &found.target,
-                target_calendar,
-                &target_href,
-                &delete_rows,
-                &creates,
-                restore_raw.as_deref(),
-                change,
-            )?;
+            discard_unsent_move(store, &found, CalendarId::from_raw(calendar_id), href)?;
         }
         Some(Intent::Delete { .. }) => {
             // Discarding the Delete restores the server copy in the local view.
@@ -1015,11 +902,111 @@ fn discard_change_inner(store: &mut Store, change: ChangeId) -> Result<(), Pendi
             // to confirm, not this discard's to decide. One transaction:
             // a crash between untombstoning and removing the intent
             // would leave the Delete queued over a live row.
-            store.cancel_delete(change, found.target.calendar, &found.target.href)?;
+            store.cancel_delete(change, calendar, &found.target.href)?;
         }
         _ => store.remove_change(change)?,
     }
     Ok(())
+}
+
+/// Drops the row a discarded change composed at `href`, and `change` with it
+/// unless the row takes it along. Its Split descendants are preserved as
+/// Creates (at their Split's seq) or dropped in the same transaction.
+fn drop_new_row(
+    store: &mut Store,
+    calendar: CalendarId,
+    href: String,
+    change: Option<ChangeId>,
+) -> Result<(), PendingError> {
+    let all_changes = store.pending_changes()?;
+    let (creates, mut delete_rows) = split_descendants(store, calendar, &href, &all_changes)?;
+    delete_rows.push(href);
+    store.apply_cancellation(calendar, &delete_rows, &creates, change)?;
+    Ok(())
+}
+
+/// Takes back the Move `found`, whose create in `target_calendar` was never
+/// sent.
+fn discard_unsent_move(
+    store: &mut Store,
+    found: &PendingChange,
+    target_calendar: CalendarId,
+    target_href: String,
+) -> Result<(), PendingError> {
+    let all_changes = store.pending_changes()?;
+    // A later Move already targets this move's destination as
+    // its source: cancelling this move would delete that
+    // destination row and orphan the later move's preview in
+    // its calendar with nothing to push it. Discard in reverse
+    // queue order — the later move first.
+    // The downstream Move is the one whose *source* (its
+    // change target) is this move's destination.
+    let downstream = all_changes.iter().any(|other| {
+        other.id != found.id
+            && other.target.calendar == target_calendar
+            && other.target.href == target_href
+            && matches!(
+                Intent::from_stored(&other.kind, &other.intent),
+                Some(Intent::Move { .. })
+            )
+    });
+    if downstream {
+        return Err(PendingError::WrongState(
+            "a later Move starts at this move's destination; discard that one first".into(),
+        ));
+    }
+    // A source cancelled away when the move was queued (it was
+    // an unclaimed local Create) is restored as one, from the
+    // target row's bytes. The restore, the target cancellation
+    // and removing the move are one transaction (discard_move).
+    // Restore-as-Create when the source row is a local one
+    // whose Create was cancelled (no Create intent stands for
+    // it any more); a server row just untombstones.
+    let restore_raw = match store.server_copy(found.target.calendar, &found.target.href)? {
+        Some(row) => {
+            (row.local && !is_source_created_elsewhere(found, &all_changes)).then_some(row.raw)
+        }
+        None => store
+            .server_copy(target_calendar, &target_href)?
+            .map(|row| row.raw),
+    };
+    let (creates, mut delete_rows) =
+        split_descendants(store, target_calendar, &target_href, &all_changes)?;
+    delete_rows.push(target_href.clone());
+    store.discard_move(
+        &found.target,
+        target_calendar,
+        &target_href,
+        &delete_rows,
+        &creates,
+        restore_raw.as_deref(),
+        found.id,
+    )?;
+    Ok(())
+}
+
+/// Whether another change in `all` still creates the row the Move `found`
+/// starts at: that row is only untombstoned then, with no second Create.
+fn is_source_created_elsewhere(found: &PendingChange, all: &[PendingChange]) -> bool {
+    let source = &found.target;
+    all.iter().any(
+        |other| match Intent::from_stored(&other.kind, &other.intent) {
+            Some(Intent::Create { .. }) => other.target == *source,
+            // An earlier Move creating this source (chained moves
+            // A->B->C, discarding B->C).
+            Some(Intent::Move {
+                calendar_id, href, ..
+            }) => {
+                other.id != found.id && calendar_id == source.calendar.raw() && href == source.href
+            }
+            // A pending Split whose tail this source is (the Split intent
+            // targets the head).
+            Some(Intent::Split { href, .. }) => {
+                other.target.calendar == source.calendar && href == source.href
+            }
+            _ => false,
+        },
+    )
 }
 
 fn find_change(
@@ -1165,7 +1152,7 @@ pub fn resolve_confirm_truncate(store: &Store, change: ChangeId) -> Result<(), P
             "only a Split has a truncate to confirm".into(),
         ));
     };
-    if phase == crate::intent::SplitPhase::None {
+    if phase == SplitPhase::None {
         return Err(PendingError::WrongState(
             "this Split never attempted its truncate".into(),
         ));
@@ -1174,7 +1161,7 @@ pub fn resolve_confirm_truncate(store: &Store, change: ChangeId) -> Result<(), P
         at,
         uid,
         href,
-        phase: crate::intent::SplitPhase::Confirmed,
+        phase: SplitPhase::Confirmed,
         changes,
     };
     if !store.set_intent_checked(change, &confirmed.to_stored().1)? {
