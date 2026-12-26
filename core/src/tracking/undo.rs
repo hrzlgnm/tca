@@ -385,7 +385,8 @@ fn reverse(
     Ok(part.turned(store, Some(restored), connection)?)
 }
 
-/// Whether the login the action was made with is still the current one.
+/// Refuses once another login than the action's is the current one, and fails
+/// when this one reconnected meanwhile.
 fn still_ours(store: &Mutex<Store>, user: i64, connection: &Connection<'_>) -> Result<(), Stop> {
     let store = lock(store);
     let current = store

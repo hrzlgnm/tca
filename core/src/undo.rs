@@ -758,7 +758,7 @@ fn queue_reversal(
         }
         (Step::Moved { patch, after, .. }, Some(local)) => {
             let home = home.expect("a Move names both Calendars");
-            queue_move_back(store, home, &local, (patch, after), reverses)
+            queue_move_back(store, part, home, &local, (patch, after), reverses)
         }
         (Step::Changed(patch), Some(local)) => {
             let patch = patch.reversed();
@@ -778,19 +778,19 @@ fn queue_reversal(
 }
 
 /// Discards `change`, which carries `part` and was never sent or is in
-/// Conflict. The answer is the part that takes that back in turn, in the
-/// Calendar `home`.
+/// Conflict. The answer is the part that takes that back in turn, in
+/// `calendar`.
 fn withdraw(
     store: &mut Store,
     part: &Part,
     change: &PendingChange,
-    home: CalendarId,
+    calendar: CalendarId,
 ) -> Result<Part, Stop> {
     match pending::discard_change(store, change.id) {
         // What a withdrawn Undo took back may still be queued: it
         // carries the action again.
         Ok(()) => {
-            let mut turned = part.turned(home, change.reverses);
+            let mut turned = part.turned(calendar, change.reverses);
             // A sync may have fetched a newer Event since its deletion.
             if let Step::Removed(_) = &part.step
                 && let Some(back) = store.local_event(part.calendar, &part.uid)?
@@ -815,8 +815,8 @@ fn withdraw(
     }
 }
 
-/// Joins a Split again, or splits what an Undo joined: `head` is what the
-/// Split took off the Event, `old` the Event since, `tail` the new Series.
+/// Joins a Split again, or splits what an Undo joined: `head` is what that
+/// changed in the Event, `old` the Event since, `tail` the new Series.
 fn queue_split_reversal(
     store: &mut Store,
     part: &Part,
@@ -863,12 +863,13 @@ fn queue_split_reversal(
 /// the way. It arrived as `after`.
 fn queue_move_back(
     store: &mut Store,
+    part: &Part,
     home: &StoredCalendar,
     local: &LocalEvent,
     (patch, after): (&Patch, &str),
     reverses: Option<ChangeId>,
 ) -> Result<ChangeId, Stop> {
-    if store.local_event(home.id, local.event.uid())?.is_some() {
+    if store.local_event(home.id, &part.uid)?.is_some() {
         return Err(Stop::Refused(Refusal::AlreadyBack));
     }
     let unchanged = EventResource::parse(after.as_bytes())

@@ -1490,6 +1490,33 @@ fn an_undo_is_refused_when_the_event_went_or_came_back_meanwhile() {
     assert_eq!(split.refused(), Refusal::Gone);
     assert_eq!(split.on_server().len(), 1);
 
+    // The new Series an Undo joined again is back before the Redo.
+    let joined = split_world();
+    joined.push();
+    let later = lock(&joined.shelf.events)
+        .values()
+        .map(|(_, raw)| raw.clone())
+        .find(|raw| raw.contains("SUMMARY:Later"))
+        .unwrap();
+    joined.undo();
+    joined.push();
+    joined.settled();
+    assert_eq!(joined.on_server().len(), 1);
+    joined.shelf.put(&format!("{HOME}again.ics"), &later);
+    joined.sync();
+    let outcome = joined.turn(Direction::Redo).outcome;
+    assert!(
+        matches!(
+            outcome,
+            UndoOutcome::Refused {
+                reason: Refusal::AlreadyBack,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(joined.on_server().len(), 2);
+
     // A deleted Event is there again.
     let deleted = world();
     let id = deleted.seed("a@tca");

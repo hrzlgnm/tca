@@ -608,6 +608,32 @@ fn an_entry_changed_or_deleted_elsewhere_refuses_the_undo() {
     assert_eq!(world.undoable(), None);
 }
 
+/// Nothing of this Undo was sent, so it was not the Undo that changed it back.
+#[test]
+fn an_entry_already_changed_back_elsewhere_refuses_the_undo() {
+    let world = world();
+    let booked = world.book("Standup", "08:00", "08:15", vec![]);
+    world.edit(&booked.entry, "Notes", "08:00", "08:15");
+    lock(&world.clockodo).entries.get_mut(&900).unwrap()["text"] = "Standup".into();
+    assert_eq!(world.refused(), Refusal::Changed);
+}
+
+/// Clockodo said no to the first try, so an entry like it that shows up
+/// afterwards is somebody else's booking.
+#[test]
+fn an_entry_like_a_refused_booking_is_not_taken_for_it() {
+    let world = world();
+    let booked = world.book("Standup", "08:00", "08:15", vec![]);
+    let mut theirs = lock(&world.clockodo).entries[&900].clone();
+    world.delete(booked.entry.id);
+    lock(&world.clockodo).refuse = Some(429);
+    assert_eq!(world.failed(Direction::Undo), Obstacle::TrackerBusy);
+    theirs["id"] = 990.into();
+    lock(&world.clockodo).entries.insert(990, theirs);
+    world.undo();
+    assert_eq!(lock(&world.clockodo).entries.len(), 2);
+}
+
 #[test]
 fn an_entry_moved_far_away_elsewhere_refuses_the_undo() {
     let world = world();
