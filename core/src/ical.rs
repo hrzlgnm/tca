@@ -781,12 +781,11 @@ impl BeforeEdit {
 }
 
 /// How far an "all" edit moves a Series, in elapsed seconds and in civil
-/// seconds on the Series' clock: the rule generates occurrences by civil
-/// time, so identities move by the civil shift even across a DST
-/// transition, where elapsed-seconds arithmetic would land an hour off.
+/// seconds on the Series' clock: the rule and its UNTIL, RDATEs and EXDATEs
+/// work by civil time, so identities move by the civil shift even across a
+/// DST transition, where elapsed-seconds arithmetic would land an hour off.
 struct SeriesShift {
     clock: Clock,
-    start_delta: i64,
     was_duration: i64,
     duration_delta: i64,
     civil_start_delta: i64,
@@ -2995,7 +2994,6 @@ impl EventResource {
         let (was_start, new_start) = (civil(old.0), civil(new.0));
         let was_civil_duration = civil(old.1) - was_start;
         Ok(SeriesShift {
-            start_delta: new.0 - old.0,
             was_duration: old.1 - old.0,
             duration_delta: (new.1 - new.0) - (old.1 - old.0),
             civil_start_delta: new_start - was_start,
@@ -5535,6 +5533,12 @@ fn shift_rule_weekdays(line: &mut IcalLine<'_>, days: i64) -> Result<(), EditErr
 }
 
 /// Moves a rule's UNTIL with its Series, in the form it was written.
+///
+/// The rule generates its Occurrences by civil time and the move shifts
+/// their identities by the civil delta, as [`shift_datelist_value`] does:
+/// the end takes the same shift. An elapsed shift differs by an hour
+/// whenever the old and the new start are on different sides of a clock
+/// change, and an end moved that way drops the last Occurrence.
 fn shift_rule_until(line: &mut IcalLine<'_>, shift: &SeriesShift) -> Result<(), EditError> {
     let clock = &shift.clock;
     let rule = line.raw_value_str().into_owned();
@@ -5542,25 +5546,25 @@ fn shift_rule_until(line: &mut IcalLine<'_>, shift: &SeriesShift) -> Result<(), 
         return Ok(());
     };
     let token = rule[at.clone()].trim();
+    if shift.civil_start_delta == 0 {
+        // Nothing moves: leave the end as written, so a bound in the
+        // second pass of a repeated DST hour is not written back at the
+        // first one.
+        return Ok(());
+    }
+    let identity = identity_of(token, None, clock).ok_or(EditError::NotTimed)?;
+    let shifted = IcalRecurDateTime::from_seconds(identity.seconds() + shift.civil_start_delta);
     let mut text = if token.ends_with(['Z', 'z']) {
-        // A UTC bound names its instant directly: resolving it through
-        // the Series' clock would lose which pass of a repeated DST hour
-        // it names. It stays UTC (as RFC 5545 requires against a zoned
+        // The bound was read at the instant it names, so one in the second
+        // pass of a repeated DST hour keeps that pass's clock time. It is
+        // written back in UTC (as RFC 5545 requires against a zoned
         // DTSTART), whatever the Series' own clock writes.
-        let until = IcalRecurDateTime::parse(token.trim_end_matches(['Z', 'z']))
-            .map_err(|_| EditError::NotTimed)?;
-        let utc = IcalRecurDateTime::from_seconds(until.seconds() + shift.start_delta);
+        let utc = IcalRecurDateTime::from_seconds(series_instant(shifted, clock));
         format!(
             "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
             utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second
         )
     } else {
-        let identity = identity_of(token, None, clock).ok_or(EditError::NotTimed)?;
-        let instant = series_instant(identity, clock) + shift.start_delta;
-        let shifted = match &clock.zone {
-            Some(zone) => zone.local(instant),
-            None => IcalRecurDateTime::from_seconds(instant),
-        };
         identity_text(shifted, clock)
     };
     if !token.contains(['T', 't']) {
