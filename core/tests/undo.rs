@@ -1453,6 +1453,97 @@ fn redo_expects_the_value_undo_really_restored() {
     assert_unseen_is_back(&world);
 }
 
+/// The server refused the edit and tca took it back, so nothing is left to
+/// undo.
+#[test]
+fn an_undo_of_an_edit_the_server_never_took_is_refused() {
+    let world = world();
+    let id = world.seed("a@tca");
+    world.retitle(&id, "Review");
+    *lock(&world.shelf.fault) = Some(Fault::Forbidden);
+    world.push();
+    assert_eq!(world.shown(), ["Standup"]);
+    assert_eq!(world.refused(), Refusal::NeverReached);
+    assert_eq!(world.shown(), ["Standup"]);
+}
+
+/// Deleted, moved back or brought back by someone else meanwhile: an Undo
+/// neither fails halfway nor makes a second copy.
+#[test]
+fn an_undo_is_refused_when_the_event_went_or_came_back_meanwhile() {
+    // An edited Event is gone.
+    let edited = world();
+    let id = edited.seed("a@tca");
+    edited.retitle(&id, "Review");
+    edited.push();
+    lock(&edited.shelf.events).clear();
+    edited.sync();
+    assert_eq!(edited.refused(), Refusal::Gone);
+    assert!(edited.on_server().is_empty());
+
+    // So is the new Series of a Split.
+    let split = split_world();
+    split.push();
+    split.settled();
+    lock(&split.shelf.events).retain(|_, (_, raw)| !raw.contains("SUMMARY:Later"));
+    split.sync();
+    assert_eq!(split.refused(), Refusal::Gone);
+    assert_eq!(split.on_server().len(), 1);
+
+    // The new Series an Undo joined again is back before the Redo.
+    let joined = split_world();
+    joined.push();
+    let later = lock(&joined.shelf.events)
+        .values()
+        .map(|(_, raw)| raw.clone())
+        .find(|raw| raw.contains("SUMMARY:Later"))
+        .unwrap();
+    joined.undo();
+    joined.push();
+    joined.settled();
+    assert_eq!(joined.on_server().len(), 1);
+    joined.shelf.put(&format!("{HOME}again.ics"), &later);
+    joined.sync();
+    let outcome = joined.turn(Direction::Redo).outcome;
+    assert!(
+        matches!(
+            outcome,
+            UndoOutcome::Refused {
+                reason: Refusal::AlreadyBack,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(joined.on_server().len(), 2);
+
+    // A deleted Event is there again.
+    let deleted = world();
+    let id = deleted.seed("a@tca");
+    deleted.delete(&id);
+    deleted.push();
+    deleted.settled();
+    deleted
+        .shelf
+        .put(&format!("{HOME}again.ics"), &vevent("a@tca", PLAIN));
+    deleted.sync();
+    assert_eq!(deleted.refused(), Refusal::AlreadyBack);
+    assert_eq!(deleted.on_server().len(), 1);
+
+    // A moved Event has a copy in the Calendar it left.
+    let moved = world();
+    let other = moved.other();
+    let id = moved.seed("a@tca");
+    moved.move_to(&id, other, None);
+    moved.push_all();
+    moved
+        .shelf
+        .put(&format!("{HOME}again.ics"), &vevent("a@tca", PLAIN));
+    moved.sync();
+    assert_eq!(moved.refused(), Refusal::AlreadyBack);
+    assert_eq!(moved.on_server().len(), 2);
+}
+
 #[test]
 fn redo_is_refused_over_a_newer_value() {
     let world = world();
