@@ -174,12 +174,7 @@ impl Intent {
     /// the JSON carries the versioned payload. Unreadable means the change can
     /// never apply, so it becomes the user's to discard.
     pub fn from_stored(kind: &str, intent: &Value) -> Option<Self> {
-        let version = intent.get("v").and_then(Value::as_i64);
-        // v2 to v8 only ever mark Changes (see `with_changes`).
-        if version != Some(1)
-            && !(matches!(version, Some(2..=8))
-                && matches!(kind, "edit" | "override" | "move" | "split"))
-        {
+        if !is_readable(kind, intent) {
             return None;
         }
         let text = |name: &str| text_in(intent, name);
@@ -507,6 +502,16 @@ impl Intent {
                 }
             }
         }
+    }
+}
+
+/// Whether the payload has a version this reader knows for its `kind`.
+fn is_readable(kind: &str, intent: &Value) -> bool {
+    match intent.get("v").and_then(Value::as_i64) {
+        Some(1) => true,
+        // v2 to v8 only ever mark Changes (see `with_changes`).
+        Some(2..=8) => matches!(kind, "edit" | "override" | "move" | "split"),
+        _ => false,
     }
 }
 
