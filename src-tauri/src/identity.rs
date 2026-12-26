@@ -104,6 +104,17 @@ mod tests {
     }
 
     #[test]
+    fn configured_title_stays_the_release_display_name() {
+        let config =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json"))
+                .expect("tauri.conf.json loads");
+        assert!(
+            config.contains(&format!("\"title\": \"{}\"", display_name(false))),
+            "tauri.conf.json must keep declaring the release display name"
+        );
+    }
+
+    #[test]
     fn configured_identifier_stays_the_release_identifier() {
         let config =
             std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json"))

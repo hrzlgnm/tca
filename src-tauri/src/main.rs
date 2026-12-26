@@ -178,7 +178,7 @@ fn main() {
             // back; a second launch also raises it.
             navigation::open_main_window(
                 app,
-                Some(display_name),
+                display_name,
                 // A file to import is shown even when autostart asked for the
                 // tray: an import needs to be seen.
                 hidden && tray::present(app.handle()) && !opening,
