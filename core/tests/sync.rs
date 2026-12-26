@@ -2654,6 +2654,19 @@ fn a_calendar_the_server_refuses_or_fails_to_open_says_so() {
     );
 }
 
+/// Both are a 403, but only one of them was about a write.
+#[test]
+fn a_refused_write_is_told_apart_from_a_refused_read() {
+    assert_eq!(
+        SyncError::Forbidden.to_string(),
+        "the server forbade the write: read-only, or a trashed href refusing its second delete"
+    );
+    assert_eq!(
+        SyncError::ReadForbidden.to_string(),
+        "the server does not let tca read the Calendar"
+    );
+}
+
 #[test]
 fn a_calendar_redirected_to_another_server_is_not_followed_and_says_so() {
     let mut elsewhere = answer("PROPFIND", "302 Found", "");
