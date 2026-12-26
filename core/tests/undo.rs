@@ -58,6 +58,9 @@ struct Shelf {
     fault_at: Mutex<u32>,
     down: Mutex<bool>,
     hold_writes: Mutex<bool>,
+    hold_reads: Mutex<bool>,
+    /// The Event whose GETs fail.
+    unreadable_at: Mutex<Option<String>>,
     /// Another client's edit, from and to, right behind the next PUT, of the
     /// Event that holds the first.
     behind_put: Mutex<Option<(String, String)>>,
@@ -69,6 +72,8 @@ struct Shelf {
     uid_taken: Mutex<bool>,
     /// Whether every PUT is answered with 412.
     always_stale: Mutex<bool>,
+    /// How many PUTs were answered with 412.
+    refusals: AtomicU32,
     /// Adds a line to what it stores: servers do that.
     rewrites: Mutex<bool>,
     /// A PUT is answered without the ETag of what it stored.
@@ -124,6 +129,9 @@ fn world() -> World {
         if writes && *lock(&on.hold_writes) {
             exchange.hold();
         }
+        if request.method() == "GET" && *lock(&on.hold_reads) {
+            exchange.hold();
+        }
         let fault = if writes && lock(&on.fault).is_some() {
             let mut at = lock(&on.fault_at);
             *at = at.saturating_sub(1);
@@ -155,6 +163,7 @@ fn world() -> World {
         }
         let held = lock(&on.events).get(&path).cloned();
         let reply = match request.method() {
+            "GET" if lock(&on.unreadable_at).as_ref() == Some(&path) => Reply::new(500, ""),
             "GET" => match held {
                 Some((_, raw)) if *lock(&on.no_etags) => Reply::ics(raw),
                 Some((etag, raw)) => Reply::ics(raw).header("ETag", format!("\"{etag}\"")),
@@ -168,6 +177,7 @@ fn world() -> World {
                     (None, None) => false,
                 };
                 if stale || *lock(&on.always_stale) {
+                    on.refusals.fetch_add(1, Ordering::SeqCst);
                     Reply::new(412, "")
                 } else if *lock(&on.uid_taken)
                     || on
@@ -303,6 +313,15 @@ impl World {
     fn now(&self) -> Timestamp {
         let days = i64::from(self.clock.fetch_add(1, Ordering::SeqCst));
         Timestamp::from_second(1_797_000_000 + days * 86_400).unwrap()
+    }
+
+    /// Where the server keeps the Series that holds `line`.
+    fn path_of(&self, line: &str) -> String {
+        lock(&self.shelf.events)
+            .iter()
+            .find(|(_, (_, raw))| raw.contains(line))
+            .map(|(path, _)| path.clone())
+            .unwrap()
     }
 
     fn push(&self) -> PushReport {
@@ -2045,6 +2064,92 @@ fn an_edit_right_behind_a_split_is_not_undone_with_it() {
     }
 }
 
+/// A Split on the server whose Undo is queued but not yet sent, with the
+/// addresses of the old Series and the new one.
+fn undone_split() -> (World, [String; 2]) {
+    let world = split_world();
+    world.push();
+    world.settled();
+    let paths = [world.path_of("UID:s@tca"), world.path_of("SUMMARY:Later")];
+    world.undo();
+    (world, paths)
+}
+
+#[test]
+fn a_split_is_not_undone_once_either_series_is_gone() {
+    for (gone, reason) in [
+        (0, tca_core::pending::EVENT_GONE),
+        (1, tca_core::pending::UNDO_CLASH),
+    ] {
+        let (world, paths) = undone_split();
+        lock(&world.shelf.events).remove(&paths[gone]);
+        let left = world.on_server();
+        world.push();
+        assert_eq!(world.conflicts(), [reason]);
+        assert_eq!(world.on_server(), left);
+    }
+}
+
+#[test]
+fn a_split_is_not_undone_over_a_series_that_cannot_be_understood() {
+    for broken in 0..2 {
+        let (world, paths) = undone_split();
+        world.shelf.put(&paths[broken], "not a calendar");
+        let left = world.on_server();
+        world.push();
+        assert_eq!(world.conflicts(), [tca_core::pending::UNREADABLE_COPY]);
+        assert_eq!(world.on_server(), left);
+    }
+}
+
+#[test]
+fn the_undo_of_a_split_waits_until_the_server_shows_both_series() {
+    for failing in 0..2 {
+        let (world, paths) = undone_split();
+        let before = world.on_server();
+        *lock(&world.shelf.unreadable_at) = Some(paths[failing].clone());
+        assert_eq!(world.push().deferred, 1);
+        assert_eq!(world.on_server(), before);
+        *lock(&world.shelf.unreadable_at) = None;
+        world.push();
+        world.settled();
+        assert_eq!(world.contents(), [content(SERIES)]);
+    }
+}
+
+#[test]
+fn the_undo_of_a_split_the_server_keeps_refusing_waits_for_a_later_sync() {
+    let (world, _) = undone_split();
+    let before = world.on_server();
+    *lock(&world.shelf.always_stale) = true;
+    let report = world.push();
+    assert_eq!((report.deferred, report.conflicts), (1, 0));
+    assert_eq!(world.shelf.refusals.load(Ordering::SeqCst), 3);
+    assert_eq!(world.on_server(), before);
+    *lock(&world.shelf.always_stale) = false;
+    world.push();
+    world.settled();
+    assert_eq!(world.contents(), [content(SERIES)]);
+}
+
+#[test]
+fn the_undo_of_a_split_taken_back_while_the_series_are_read_writes_nothing() {
+    let (world, _) = undone_split();
+    let before = world.on_server();
+    let change = lock(&world.store).pending_changes().unwrap()[0].id;
+    *lock(&world.shelf.hold_reads) = true;
+    std::thread::scope(|scope| {
+        let push = scope.spawn(|| world.push());
+        world.server.arrival();
+        lock(&world.store).remove_change(change).unwrap();
+        *lock(&world.shelf.hold_reads) = false;
+        world.server.release();
+        let report = push.join().unwrap();
+        assert_eq!((report.pushed, report.conflicts), (0, 0));
+    });
+    assert_eq!(world.on_server(), before);
+}
+
 #[test]
 fn a_split_is_not_undone_without_an_etag_to_guard_the_delete() {
     let world = split_world();
@@ -2593,6 +2698,20 @@ fn a_new_series_deleted_before_its_redo_is_sent_is_deleted_there() {
     world.settled();
     assert_eq!(world.on_server().len(), 1);
     assert_eq!(world.days(), ["14 09 Standup"]);
+}
+
+/// The server says something is there already, but a second look finds
+/// nothing: the upload is simply sent again.
+#[test]
+fn a_redo_of_a_split_uploads_the_new_series_again_if_nothing_took_its_place() {
+    let world = split_again();
+    let split = world.days();
+    world.lose_next(Fault::Stale);
+    assert_eq!(world.push().pushed, 1);
+    world.settled();
+    world.sync();
+    assert_eq!(world.days(), split);
+    assert_eq!(world.on_server().len(), 2);
 }
 
 /// Another Event took the place of the new Series right behind its upload.
