@@ -9,7 +9,8 @@ use tca_core::{
     account::set_alias_addresses,
     attendees::{AttendeeInput, AttendeesEdit},
     contract::{
-        self, ApiError, CalendarRangeQuery, ErrorKind, EventFields, NewEvent, OccurrenceId, Scope,
+        self, ApiError, CalendarRangeQuery, ErrorField, ErrorKind, EventFields, MutationResult,
+        NewEvent, OccurrenceId, Scope,
     },
     ical::{
         AttendeeRole, EventClass, EventTransparency, Recurrence, RecurrenceChange, RecurrenceEnd,
@@ -3138,6 +3139,151 @@ fn all_day_reminders_fire_at_a_clock_time_before_or_on_the_day() {
     assert_eq!(at, ["2026-12-17T08:00:00Z", "2026-12-18T08:00:00Z"]);
 }
 
+/// Tries to create an Event from `fields`, in the fixture's Calendar.
+fn create_from(f: &mut Fixture, fields: Value) -> Result<MutationResult, ApiError> {
+    let mut new = json!({ "calendarId": f.cal.raw(), "title": "New" });
+    new.as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    let new: NewEvent = serde_json::from_value(new).unwrap();
+    contract::create_event(&mut f.store, &new, "Europe/Berlin")
+}
+
+#[test]
+fn create_event_says_what_is_wrong_with_its_dates_or_repeat() {
+    let mut f = fixture();
+    let zoned = json!({
+        "local": "2026-12-18T10:00:00",
+        "zoneId": "Europe/Berlin",
+        "instantUtc": "2026-12-18T09:00:00Z"
+    });
+    let all_day = |start: Value, end: Value| json!({"allDay": true, "start": start, "end": end});
+    let repeating = |mut event: Value, interval: u32, until: &str| {
+        event["recurrence"] = json!({
+            "freq": "daily",
+            "interval": interval,
+            "end": { "kind": "until", "date": until }
+        });
+        event
+    };
+    let days = || all_day(json!("2026-12-18"), json!("2026-12-19"));
+    // 23:30 UTC on the 17th, half past midnight on the 18th in Berlin.
+    let night = || {
+        json!({
+            "start": {"local": "2026-12-18T00:30:00", "zoneId": "Europe/Berlin",
+                      "instantUtc": "2026-12-17T23:30:00Z"},
+            "end": {"local": "2026-12-18T01:00:00", "zoneId": "Europe/Berlin",
+                    "instantUtc": "2026-12-18T00:00:00Z"}
+        })
+    };
+    let needs_dates = "an All-day Event needs DATE endpoints";
+    let ends_late = "an All-day Event's end must be after its start";
+    let ends_early = "the repeat can't end before it starts";
+    for (fields, message, field) in [
+        (
+            all_day(zoned.clone(), json!("2026-12-19")),
+            needs_dates,
+            None,
+        ),
+        (all_day(json!("2026-12-18"), zoned), needs_dates, None),
+        (
+            all_day(json!("20261218"), json!("2026-12-19")),
+            "\"20261218\" is not a YYYY-MM-DD date",
+            None,
+        ),
+        (
+            all_day(json!("2026-12-18"), json!("soon")),
+            "\"soon\" is not a YYYY-MM-DD date",
+            None,
+        ),
+        (
+            all_day(json!("2026-12-18"), json!("2026-12-18")),
+            ends_late,
+            None,
+        ),
+        (
+            repeating(days(), 1, "2026-12-17"),
+            ends_early,
+            Some(ErrorField::Until),
+        ),
+        (
+            repeating(night(), 1, "2026-12-17"),
+            ends_early,
+            Some(ErrorField::Until),
+        ),
+        (
+            repeating(days(), 0, "2026-12-20"),
+            "a repeat interval is between 1 and 99",
+            Some(ErrorField::Interval),
+        ),
+    ] {
+        let err = create_from(&mut f, fields.clone()).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation, "{fields}");
+        assert_eq!(
+            (err.message.as_str(), err.field),
+            (message, field),
+            "{fields}"
+        );
+    }
+    assert!(f.store.pending_changes().unwrap().is_empty());
+
+    // Ending on the day it starts is one Occurrence, not an error.
+    for fields in [
+        repeating(days(), 1, "2026-12-18"),
+        repeating(night(), 1, "2026-12-18"),
+    ] {
+        let created = create_from(&mut f, fields.clone()).unwrap();
+        assert_eq!(created.upserted.len(), 1, "{fields}");
+    }
+}
+
+#[test]
+fn create_event_writes_the_texts_and_markers_of_an_all_day_event() {
+    let mut f = fixture();
+    let created = create_from(
+        &mut f,
+        json!({
+            "allDay": true, "start": "2026-12-18", "end": "2026-12-20",
+            "title": "  Trip ", "location": "Lisbon", "description": " Pack light \n",
+            "categories": [" Travel "], "class": "private", "transparency": "free"
+        }),
+    )
+    .unwrap();
+    assert_eq!(created.upserted.len(), 1);
+    let raw = f.store.pending_changes().unwrap();
+    let href = raw[0].target.href.clone();
+    let raw = f.store.server_copy(f.cal, &href).unwrap().unwrap().raw;
+    let text = String::from_utf8(raw).unwrap();
+    for line in [
+        "DTSTART;VALUE=DATE:20261218",
+        "DTEND;VALUE=DATE:20261220",
+        "SUMMARY:Trip",
+        "LOCATION:Lisbon",
+        "DESCRIPTION:Pack light",
+        "CATEGORIES:Travel",
+        "CLASS:PRIVATE",
+        "TRANSP:TRANSPARENT",
+    ] {
+        assert!(
+            text.contains(&format!("\r\n{line}\r\n")),
+            "{line} in {text}"
+        );
+    }
+
+    // Busy is what an Event is without a TRANSP line, so none is written.
+    create_from(
+        &mut f,
+        json!({"allDay": true, "start": "2026-12-18", "end": "2026-12-19",
+               "title": "Busy", "transparency": "busy"}),
+    )
+    .unwrap();
+    let href = &f.store.pending_changes().unwrap()[1].target.href;
+    let raw = f.store.server_copy(f.cal, href).unwrap().unwrap().raw;
+    let text = String::from_utf8(raw).unwrap();
+    assert!(text.contains("SUMMARY:Busy"), "{text}");
+    assert!(!text.contains("TRANSP"), "{text}");
+}
+
 #[test]
 fn create_event_rejects_a_blank_all_day_title() {
     let mut f = fixture();
@@ -6125,6 +6271,89 @@ SUMMARY:Last Friday\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     assert!(summary.contains("3 times"), "{summary}");
 }
 
+/// Nothing a rule says is dropped from its sentence, however unusual.
+#[test]
+fn every_part_of_a_rule_is_told_in_words() {
+    let f = fixture();
+    for (rule, sentence) in [
+        (
+            "FREQ=SECONDLY;INTERVAL=90;COUNT=2",
+            "Every 90 seconds, 2 times",
+        ),
+        ("FREQ=MINUTELY;COUNT=2", "Every minute, 2 times"),
+        ("FREQ=HOURLY;COUNT=2", "Every hour, 2 times"),
+        (
+            "FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=-1;COUNT=2",
+            "Monthly on Mon, Tue, position -1, 2 times",
+        ),
+        (
+            "FREQ=DAILY;UNTIL=20261220T100000Z",
+            "Daily, until 20 Dec 2026",
+        ),
+        (
+            "FREQ=DAILY;UNTIL=20261220T095900Z",
+            "Daily, until 20 Dec 2026 at 09:59",
+        ),
+        ("FREQ=MONTHLY;BYDAY=-1TU", "Monthly on the last Tuesday"),
+        (
+            "FREQ=MONTHLY;BYDAY=3TU,1WE",
+            "Monthly on the 3rd Tuesday, the 1st Wednesday",
+        ),
+        (
+            "FREQ=MONTHLY;BYMONTHDAY=15,-1,-3",
+            "Monthly on day 15, the last day, 3 days from the end",
+        ),
+        ("FREQ=YEARLY;BYMONTH=3,12", "Yearly in March, December"),
+        (
+            "FREQ=DAILY;BYHOUR=10,11;BYMINUTE=0,30;BYSECOND=0,15",
+            "Daily, hours 10, 11, minutes 0, 30, seconds 0, 15",
+        ),
+        (
+            "FREQ=YEARLY;BYYEARDAY=1,349",
+            "Yearly, days of the year 1, 349",
+        ),
+        (
+            "FREQ=YEARLY;BYWEEKNO=20,51;BYDAY=TU",
+            "Yearly on Tue, weeks 20, 51",
+        ),
+        (
+            "FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,SU;WKST=SU",
+            "Every 2 weeks on Tue, Sun, weeks start Sunday",
+        ),
+        (
+            "RSCALE=GREGORIAN;FREQ=MONTHLY;BYMONTHDAY=31;SKIP=BACKWARD",
+            "Monthly on day 31, on the GREGORIAN calendar, moving an invalid date back",
+        ),
+        (
+            "RSCALE=GREGORIAN;FREQ=MONTHLY;BYMONTHDAY=31;SKIP=FORWARD",
+            "Monthly on day 31, on the GREGORIAN calendar, moving an invalid date forward",
+        ),
+        (
+            "RSCALE=HEBREW;FREQ=YEARLY;BYMONTH=5L",
+            "Yearly in May (leap), on the HEBREW calendar",
+        ),
+    ] {
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             BEGIN:VEVENT\r\nUID:told@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+             RRULE:{rule}\r\nSUMMARY:Told\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        f.store
+            .record_server_copy(
+                f.cal,
+                "/dav/calendars/me/work/told.ics",
+                Some("\"1\""),
+                raw.as_bytes(),
+            )
+            .unwrap();
+        let occurrence = id(f.cal, "told@tca", Some("20261215T100000Z"));
+        let detail = contract::get_occurrence(&f.store, &occurrence, "UTC");
+        let told = detail.map(|detail| detail.recurrence.summary);
+        assert_eq!(told.as_deref(), Ok(sentence), "{rule}");
+    }
+}
+
 #[test]
 fn a_repeat_change_at_an_extra_rdate_starts_the_tail_there() {
     let mut f = fixture();
@@ -6592,6 +6821,148 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
     );
     record(&f, "/dav/calendars/me/work/declined.ics", &raw);
     assert!(around(&f, minutes(seen, -10), "UTC").is_empty());
+}
+
+/// A Reminder stays quiet for the same reasons whichever way it is found:
+/// from the projection (soon), by expansion (past its horizon) or Snoozed.
+#[test]
+fn a_reminder_nobody_needs_stays_quiet_however_it_is_found() {
+    for start in [from_now(120), from_now(400 * 24 * 60)] {
+        let mut f = fixture();
+        let trigger = minutes(start, -10);
+        let snoozed_to = minutes(start, 5);
+        let after_the_end = minutes(start, 90);
+        let answered = |address: &str| {
+            format!(
+                "ORGANIZER:mailto:chair@example.org\r\n\
+                 ATTENDEE;PARTSTAT=DECLINED:mailto:{address}\r\n"
+            )
+        };
+        let events = [
+            ("cancelled", "STATUS:CANCELLED\r\n".to_owned()),
+            ("declined", answered("me@example.org")),
+            ("dismissed", String::new()),
+            ("their-decline", answered("you@example.org")),
+            ("wanted", String::new()),
+        ];
+        let keep = |uid: &str, extra: &str| {
+            record(
+                &f,
+                &format!("/dav/calendars/me/work/{uid}.ics"),
+                &alarm_event(uid, start, 10, extra),
+            );
+        };
+        let snooze = |uid: &str, until: jiff::Timestamp| {
+            contract::snooze_reminder(
+                &f.store,
+                f.cal.raw(),
+                uid,
+                None,
+                &due_instant(trigger),
+                &due_instant(until),
+            )
+            .unwrap();
+        };
+        let found = |at: jiff::Timestamp| -> Vec<String> {
+            let found = around(&f, at, "UTC").into_iter();
+            found.map(|reminder| reminder.uid).collect()
+        };
+        for (uid, extra) in &events {
+            keep(uid, extra);
+        }
+        let dismiss = || {
+            contract::dismiss_reminder(
+                &f.store,
+                f.cal.raw(),
+                "dismissed",
+                None,
+                &due_instant(trigger),
+            )
+            .unwrap();
+        };
+        dismiss();
+        assert_eq!(found(trigger), ["their-decline", "wanted"], "{start}");
+
+        for (uid, _) in &events {
+            snooze(uid, snoozed_to);
+        }
+        // The Snooze took the place of the Dismiss.
+        dismiss();
+        assert!(found(trigger).is_empty(), "{start}: Snoozed past it");
+        assert_eq!(found(snoozed_to), ["their-decline", "wanted"], "{start}");
+
+        // A Snooze that outlasts its Event has nothing left to remind of.
+        snooze("wanted", after_the_end);
+        assert!(found(after_the_end).is_empty(), "{start}");
+
+        contract::set_calendar_disabled(&f.store, f.cal.raw(), true).unwrap();
+        assert!(found(snoozed_to).is_empty(), "{start}: disabled");
+        contract::set_calendar_disabled(&f.store, f.cal.raw(), false).unwrap();
+        assert_eq!(found(snoozed_to), ["their-decline"], "{start}: enabled");
+
+        f.store.mark_calendar_gone(f.cal).unwrap();
+        assert!(
+            around(&f, snoozed_to, "UTC").is_empty(),
+            "{start}: Gone from the server"
+        );
+    }
+}
+
+/// A pass finds the Reminders in its own window, and none beyond the window
+/// its source was read for.
+#[test]
+fn a_pass_keeps_to_its_window_and_to_what_was_read() {
+    for start in [from_now(120), from_now(400 * 24 * 60)] {
+        let f = fixture();
+        for (uid, before) in [("first", 30), ("second", 20), ("third", 10)] {
+            record(
+                &f,
+                &format!("/dav/calendars/me/work/{uid}.ics"),
+                &alarm_event(uid, start, before, ""),
+            );
+        }
+        let source = contract::ReminderSource::read(
+            &f.store,
+            &due_instant(minutes(start, -35)),
+            &due_instant(minutes(start, -15)),
+            "UTC",
+        )
+        .unwrap();
+        let found = |from: i64, to: i64| -> Vec<String> {
+            let found = source.due_in(minutes(start, from), minutes(start, to));
+            found.unwrap().into_iter().map(|one| one.uid).collect()
+        };
+        assert_eq!(found(-35, -25), ["first"], "{start}");
+        assert_eq!(found(-25, -15), ["second"], "{start}");
+        assert_eq!(found(-25, 0), ["second"], "{start}: read up to -15 only");
+    }
+}
+
+/// A Reminder at the end of its Event comes too late to be shown.
+#[test]
+fn a_reminder_at_the_end_of_its_event_stays_quiet() {
+    for start in [from_now(120), from_now(400 * 24 * 60)] {
+        let f = fixture();
+        let raw = alarm_event("late", start, 10, "").replace("TRIGGER:-PT10M", "TRIGGER:PT60M");
+        record(&f, "/dav/calendars/me/work/late.ics", &raw);
+        let end = minutes(start, 60);
+        assert!(around(&f, end, "UTC").is_empty(), "{start}");
+        let source = contract::ReminderSource::read(
+            &f.store,
+            &due_instant(minutes(end, -1)),
+            &due_instant(minutes(end, 1)),
+            "UTC",
+        )
+        .unwrap();
+        let before_the_end = source
+            .due_in_ending_by(minutes(end, -1), minutes(end, 1), minutes(end, -1))
+            .unwrap();
+        assert_eq!(
+            before_the_end.len(),
+            1,
+            "{start}: the Event is not over yet"
+        );
+    }
 }
 
 #[test]
