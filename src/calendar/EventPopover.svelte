@@ -1462,7 +1462,7 @@
         <ul aria-label={m.attendees}>
           {#each detail.attendees as attendee (attendee.email)}
             <li>
-              {attendee.name ?? attendee.email}{attendee.isMe ? ' (you)' : ''}
+              {attendee.name ?? attendee.email}{attendee.isMe ? ` (${m.you})` : ''}
               <span class="answer">{attendeeSummary(attendee)}</span>
             </li>
           {/each}

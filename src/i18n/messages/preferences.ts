@@ -8,6 +8,8 @@ export const en = {
   title: 'Preferences',
   language: {
     title: 'Language',
+    /** The same in every language, so that yours is found in any. */
+    names: { system: 'System', en: 'English', de: 'Deutsch' },
     help: 'For the window, the tray and notification buttons. System follows the language of your operating system.',
   },
   sound: {
@@ -62,6 +64,7 @@ export const de: typeof en = {
   title: 'Allgemein',
   language: {
     title: 'Sprache',
+    names: { system: 'System', en: 'English', de: 'Deutsch' },
     help: 'Für das Fenster, die Taskleiste und die Schaltflächen in Benachrichtigungen. „System“ folgt der Sprache deines Betriebssystems.',
   },
   sound: {

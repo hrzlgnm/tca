@@ -44,16 +44,14 @@ const RELATIVE_DAYS: Record<string, number> = {
 }
 const DAY = [...Object.keys(RELATIVE_DAYS), ...WEEKDAYS].join('|')
 const SHORT_WEEKDAYS = ['mo', 'di', 'mi', 'do', 'fr', 'sa', 'so']
-/** A two-letter German day counts only after `am` or right before a time. `do`
- * and `so` are English words too: they need a German `am` (not `10 am so`),
- * or a number that is surely a time (not `Do 10 pushups`), and `to do` is
- * never a day. */
-const SHORT_DAY = [
-  String.raw`am\s+(?:mo|di|mi|fr|sa)\.?(?=\s)`,
-  String.raw`(?<!\d\s*)am\s+(?:do|so)\.?(?=\s)`,
-  String.raw`(?:mo|di|mi|fr|sa)\.?(?=\s+(?:(?:um|von)\s+)?\d)`,
-  String.raw`(?<!\sto\s+)(?:do|so)\.?(?=\s+(?:(?:um|von)\s+\d|\d{1,2}(?::\d{2}|\s*(?:am|pm|uhr)\s|\s*(?:-|–|(?:to|bis|for|für)\s|$))))`,
-].join('|')
+/** A two-letter German day counts only after `am` or right before a time. */
+const SHORT_DAY =
+  /\s(?:am\s+(?:mo|di|mi|fr|sa)\.?(?=\s)|(?:mo|di|mi|fr|sa)\.?(?=\s+(?:(?:um|von)\s+)?\d))/i
+/** `do` and `so` are English words too (`I am so tired`, `what to do 14:00`):
+ * as days they are capitalized, as German writes them, and before a number
+ * only one that is surely a time (not `Do 10 pushups`). */
+const DO_OR_SO =
+  /\s(?:(?<!\d\s*)[Aa]m\s+(?:Do|So)\.?(?=\s)|(?<!\s[Tt]o\s*)(?:Do|So)\.?(?=\s+(?:(?:um|von)\s+\d|\d{1,2}(?::\d{2}|\s*(?:am|pm|[Uu]hr)\s|\s*(?:-|–|(?:to|bis|for|für)\s|$)))))/
 /** The longest Event quick create makes, in minutes. */
 const MAX_MINUTES = 366 * 24 * 60
 const TIME = String.raw`(\d{1,2})(?::(\d{2}))?\s*(?:(am|pm)|uhr)?`
@@ -101,6 +99,8 @@ export function parseQuick(
 
   let day = today
   const toWeekday = (index: number) => void (day = addDays(today, (index - weekday(today) + 7) % 7))
+  const toShortWeekday = ([match]: RegExpMatchArray) =>
+    toWeekday(SHORT_WEEKDAYS.indexOf(match.trim().replace('.', '').slice(-2).toLowerCase()))
   const dated =
     take(
       new RegExp(String.raw`\s(?:am\s+(?=\S+tag\s|mittwoch|sonnabend))?(${DAY})(?=\s)`, 'i'),
@@ -111,10 +111,8 @@ export function parseQuick(
         else toWeekday(WEEKDAYS.findIndex((names) => new RegExp(`^(?:${names})$`).test(word)))
       },
     ) ||
-    take(new RegExp(String.raw`\s(?:${SHORT_DAY})`, 'i'), (match) => {
-      const word = match[0].trim().replace('.', '').slice(-2).toLowerCase()
-      toWeekday(SHORT_WEEKDAYS.indexOf(word))
-    })
+    take(SHORT_DAY, toShortWeekday) ||
+    take(DO_OR_SO, toShortWeekday)
 
   // The duration first: its number (`for 2 hours`) is no start time.
   let lasting: number | null = null

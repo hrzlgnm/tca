@@ -15,11 +15,9 @@
 
   const m = $derived(t().preferences.language)
 
-  const CHOICES: Choice<LanguagePreference>[] = [
-    { value: 'system', label: 'System' },
-    { value: 'en', label: 'English' },
-    { value: 'de', label: 'Deutsch' },
-  ]
+  const choices: Choice<LanguagePreference>[] = $derived(
+    (['system', 'en', 'de'] as const).map((value) => ({ value, label: m.names[value] })),
+  )
 
   /** The language in use, or the one picked while it is being saved. */
   let picked = $derived(languagePreference())
@@ -41,7 +39,7 @@
 
 <section class="language" aria-labelledby="language-title">
   <h2 id="language-title">{m.title}</h2>
-  <ListPicker label={m.title} choices={CHOICES} bind:value={picked} onchange={save} />
+  <ListPicker label={m.title} {choices} bind:value={picked} onchange={save} />
   <p class="meta">{m.help}</p>
   {#if pending.error}
     <p class="error" role="alert">{pending.error.message}</p>

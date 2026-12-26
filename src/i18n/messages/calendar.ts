@@ -95,6 +95,7 @@ export const en = {
     repeats: (summary: string) => `Repeats: ${summary}`,
     organizedBy: (name: string) => `Organized by ${name}`,
     attendees: 'Attendees',
+    you: 'you',
     reply: 'Reply',
     answers: { accepted: 'Accept', tentative: 'Maybe', declined: 'Decline' },
     replyStates: { pending: 'Reply pending…', sent: 'Reply sent', failed: 'Reply failed' },
@@ -337,6 +338,7 @@ export const de: typeof en = {
     repeats: (summary) => `Wiederholung: ${summary}`,
     organizedBy: (name) => `Organisiert von ${name}`,
     attendees: 'Teilnehmende',
+    you: 'du',
     reply: 'Antwort',
     answers: { accepted: 'Zusagen', tentative: 'Vielleicht', declined: 'Ablehnen' },
     replyStates: {

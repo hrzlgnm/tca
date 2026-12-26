@@ -202,6 +202,8 @@ test.each([
   ['Meet at 10 am so we can talk', 'Meet so we can talk', '2026-12-16T10:00'],
   ['Laundry 9 am do whites', 'Laundry do whites', '2026-12-16T09:00'],
   ['Do 10 pushups at 8:00 today', null, '2026-12-16'],
+  ['I am so excited at 13:00', 'I am so excited', '2026-12-16T13:00'],
+  ['What should I do 14:00', 'What should I do', '2026-12-16T14:00'],
 ])('%s names no German day', (text, title, start) => {
   const draft = parseQuick(text, '2026-12-16', [])
   if (title) expect(draft?.title).toBe(title)
@@ -210,4 +212,13 @@ test.each([
 
 test('a German time that is none makes no Event', () => {
   expect(german('Essen heute um 25')).toBeNull()
+})
+
+test('a short German day after am needs no time beside it', () => {
+  expect(german('Treffen am Do mit Ana um 9')).toEqual([
+    'Treffen mit Ana',
+    '2026-12-17T09:00',
+    '2026-12-17T10:00',
+  ])
+  expect(german('Kirche am So')?.[1]).toBe('2026-12-20T09:00')
 })

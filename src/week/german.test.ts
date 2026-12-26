@@ -140,6 +140,22 @@ test('the Event popover, its choices and refusals read in German', async () => {
   expect((await inside.findByRole('alert')).textContent).toContain('Gib einen Titel ein')
 })
 
+test('an Invitation names you among its attendees in German', async () => {
+  const invited = { ...planning, isInvitation: true, readOnly: true }
+  const me = { email: 'ada@example.org', name: 'Ada', partstat: 'accepted', role: 'required' }
+  await open({
+    ...rangeReads(() => ({ occurrences: [invited], timeEntries: [], absences: [] })),
+    get_occurrence: {
+      ...aDetail(invited),
+      occurrence: invited,
+      attendees: [{ ...me, isMe: true, delivery: null }],
+    },
+  })
+  await openPlanning()
+  const attendees = await screen.findByRole('list', { name: 'Teilnehmende' })
+  expect(attendees.textContent).toMatch(/Ada \(du\)\s+zugesagt/)
+})
+
 test('the scope prompt asks in German', async () => {
   await open()
   await openPlanning()
