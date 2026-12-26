@@ -3187,8 +3187,8 @@ fn create_event_says_what_is_wrong_with_its_dates_or_repeat() {
         ),
         (all_day(json!("2026-12-18"), zoned), needs_dates, None),
         (
-            all_day(json!("2026-12-8"), json!("2026-12-19")),
-            "\"2026-12-8\" is not a YYYY-MM-DD date",
+            all_day(json!("20261218"), json!("2026-12-19")),
+            "\"20261218\" is not a YYYY-MM-DD date",
             None,
         ),
         (
@@ -3238,7 +3238,7 @@ fn create_event_says_what_is_wrong_with_its_dates_or_repeat() {
 }
 
 #[test]
-fn create_event_keeps_every_field_of_an_all_day_event() {
+fn create_event_writes_the_texts_and_markers_of_an_all_day_event() {
     let mut f = fixture();
     let created = create_from(
         &mut f,
@@ -3269,6 +3269,19 @@ fn create_event_keeps_every_field_of_an_all_day_event() {
             "{line} in {text}"
         );
     }
+
+    // Busy is what an Event is without a TRANSP line, so none is written.
+    create_from(
+        &mut f,
+        json!({"allDay": true, "start": "2026-12-18", "end": "2026-12-19",
+               "title": "Busy", "transparency": "busy"}),
+    )
+    .unwrap();
+    let href = &f.store.pending_changes().unwrap()[1].target.href;
+    let raw = f.store.server_copy(f.cal, href).unwrap().unwrap().raw;
+    let text = String::from_utf8(raw).unwrap();
+    assert!(text.contains("SUMMARY:Busy"), "{text}");
+    assert!(!text.contains("TRANSP"), "{text}");
 }
 
 #[test]
