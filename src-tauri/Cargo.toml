@@ -31,5 +31,7 @@ tauri-plugin-updater = "2.14.1"
 jiff = "=1.1.1"
 
 [dev-dependencies]
+keyring-core = "=1.1.1"
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
 specta-typescript = "=0.0.16"
 tempfile = "=3.27.0"

@@ -4684,6 +4684,8 @@ version = "0.6.0"
 dependencies = [
  "jiff",
  "keyring",
+ "keyring-core",
+ "rusqlite",
  "serde",
  "serde_json",
  "specta",

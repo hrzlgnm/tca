@@ -30,14 +30,15 @@ use std::{
 use tauri::{AppHandle, Manager, State, async_runtime::spawn_blocking};
 use tauri_specta::Event;
 use tca_core::{
+    account::AccountSetup,
     contract::{SyncActivity, SyncOutcome},
-    logging::{Category, Field, Level, Operation, Record},
+    logging::{Category, Field, Level, Operation, Record, Sanitized},
     mutex::lock,
-    store::{AccountId, CalendarId, Store},
+    store::{AccountId, CalendarId, NewAccount, Store},
     subscription::Subscriptions,
     sync::{
         AccountSyncReport, CalendarChange, CalendarChangeView, Credentials, Sync,
-        SyncActivityObserver, SyncError,
+        SyncActivityObserver, SyncError, SyncReport,
     },
 };
 
@@ -521,33 +522,15 @@ impl BackgroundSync {
         }
     }
 
-    /// Drains queued triggers for one source on a blocking thread. A panic
-    /// in a run is caught so it cannot strand the source in `running`.
-    fn run(&self, source: Source, mut trigger: Trigger) {
+    /// Drains queued triggers for one source on a blocking thread.
+    fn run(&self, source: Source, trigger: Trigger) {
         self.activity(|activity| activity.begin_worker());
-        loop {
-            let once = AssertUnwindSafe(|| match source {
-                Source::Account(account) => self.run_once(account, trigger),
-                Source::Subscription(calendar) => {
-                    self.refresh_subscription(calendar, trigger.force_reconcile)
-                }
-            });
-            if std::panic::catch_unwind(once).is_err() {
-                let mut record = Record::new(Level::Error, Category::Sync, Operation::SYNC_RUN)
-                    .field(Field::Kind("panic"));
-                record = match source {
-                    Source::Account(account) => record.field(Field::Id("account", account.raw())),
-                    Source::Subscription(calendar) => {
-                        record.field(Field::Id("calendar", calendar.raw()))
-                    }
-                };
-                record.emit();
+        drain(&self.schedule, source, trigger, |trigger| match source {
+            Source::Account(account) => self.run_once(account, trigger),
+            Source::Subscription(calendar) => {
+                self.refresh_subscription(calendar, trigger.force_reconcile)
             }
-            match lock(&self.schedule).finish(source) {
-                Some(next) => trigger = next,
-                None => break,
-            }
-        }
+        });
         self.activity(|activity| activity.end_worker());
     }
 
@@ -586,169 +569,55 @@ impl BackgroundSync {
     fn run_once(&self, account: AccountId, trigger: Trigger) {
         let _run = self.run_activity(Source::Account(account));
         let Some(store) = self.store() else { return };
-        let stored = match lock(store).accounts() {
-            Ok(accounts) => accounts.into_iter().find(|a| a.id == account),
-            Err(err) => {
-                Record::new(Level::Warn, Category::Sync, Operation::SYNC_RUN)
-                    .with_error(&err)
-                    .field(Field::Id("account", account.raw()))
-                    .emit();
-                return;
+        match login_for_run(&self.accounts.setup, store, account, trigger) {
+            RunLogin::Ready(stored, credentials) => {
+                self.sync_account(store, &stored, &credentials, trigger);
             }
-        };
-        let Some(stored) = stored else { return };
-        if stored.needs_login {
-            // An authorized run follows a login the core just validated,
-            // so a needs-login mark here can only be stale (left by a
-            // concurrent run's 401): clear it and run. A genuinely bad
-            // password re-marks via this run's own 401.
-            if !trigger.authorized {
-                return;
-            }
-            self.clear_needs_login(store, account);
+            RunLogin::Missing => self.announce(account_calendar_ids(store, account)),
+            RunLogin::Skip => {}
         }
-        let credentials = match self.accounts.setup.password(&stored.account) {
-            Ok(Some(password)) => Credentials {
-                account,
-                base_url: stored.account.base_url.clone(),
-                username: stored.account.username.clone(),
-                password,
-            },
-            // No password to sync with — none stored, or the keyring itself
-            // is unavailable (the core reads both as needs-login too).
-            // Mark it, announce it, and wait for `log_in_again`.
-            Ok(None) | Err(_) => {
-                self.mark_needs_login(store, account);
-                self.announce(account_calendar_ids(store, account));
-                return;
-            }
-        };
-        // Removed while the password was fetched: do not sync (and upload
-        // claimed Pending changes) for an Account that is gone.
-        let still_there = lock(store)
-            .accounts()
-            .map(|accounts| accounts.iter().any(|a| a.id == account))
-            .unwrap_or(false);
-        if !still_there {
+    }
+
+    fn sync_account(
+        &self,
+        store: &Mutex<Store>,
+        stored: &NewAccount,
+        credentials: &Credentials,
+        trigger: Trigger,
+    ) {
+        let account = credentials.account;
+        let setup = &self.accounts.setup;
+        let Some(mut calendars) =
+            refresh_calendar_list(&self.engine, setup, store, stored, credentials)
+        else {
+            self.announce(account_calendar_ids(store, account));
             return;
-        }
-        let mut outcome_accounts = Vec::new();
-        match self.engine.refresh_account(store, &credentials) {
-            Ok(report) => outcome_accounts.push(report),
-            Err(SyncError::Unauthorized) => {
-                let password_changed = matches!(
-                    self.accounts.setup.password(&stored.account),
-                    Ok(Some(current)) if current != credentials.password
-                );
-                if password_changed {
-                    self.clear_needs_login(store, account);
-                }
-                self.announce(account_calendar_ids(store, account));
-                return;
-            }
-            Err(SyncError::Store(err)) => {
-                Record::new(Level::Warn, Category::Sync, Operation::SYNC_RUN)
-                    .with_error(&err)
-                    .field(Field::Id("account", account.raw()))
-                    .emit();
-                self.announce(account_calendar_ids(store, account));
-                return;
-            }
-            Err(err) => {
-                Record::new(Level::Warn, Category::Sync, Operation::SYNC_RUN)
-                    .with_error(&err)
-                    .field(Field::Id("account", account.raw()))
-                    .emit();
-            }
-        }
+        };
         let observer = RunObserver {
             sync: self,
             source: Source::Account(account),
         };
         let (reports, sync_error) = self.engine.sync_account_at(
             store,
-            &credentials,
+            credentials,
             jiff::Timestamp::now(),
             trigger.force_reconcile,
             &observer,
         );
-        let ids = reports.iter().map(|report| report.calendar.raw()).collect();
-        let mut calendars = outcome_accounts
-            .first()
-            .map(|report| report.calendars.clone())
-            .unwrap_or_default();
-        for report in &reports {
-            calendars.extend(report.lifecycle.iter().cloned());
-            if let Some(message) = &report.failed {
-                calendars.push(CalendarChangeView {
-                    calendar_id: report.calendar.raw(),
-                    name: lock(store)
-                        .calendars(account)
-                        .ok()
-                        .and_then(|found| {
-                            found
-                                .into_iter()
-                                .find(|calendar| calendar.id == report.calendar)
-                                .map(|calendar| calendar.display_name)
-                        })
-                        .unwrap_or_else(|| "Calendar".into()),
-                    change: CalendarChange::Failed,
-                    message: Some(message.clone()),
-                });
-            }
-        }
+        calendars.extend(changes_in(store, account, &reports));
         self.emit_outcome(vec![AccountSyncReport {
             account: account.raw(),
             calendars,
         }]);
         // Whatever else failed, what did arrive is told.
         crate::reminders::show_invitation_changes(&self.app, store);
-        match sync_error {
-            None => self.announce(ids),
-            Some(SyncError::Unauthorized) => {
-                // The sync already marked the Account needs login.
-                // But `log_in_again` may have succeeded with a new password
-                // while this run was in flight; clear the stale mark so the
-                // follow-up runs. (An authorized follow-up clears a stale
-                // mark on its own even for the same password — see the
-                // needs-login gate above.)
-                let password_changed = matches!(
-                    self.accounts.setup.password(&stored.account),
-                    Ok(Some(current)) if current != credentials.password
-                );
-                if password_changed {
-                    self.clear_needs_login(store, account);
-                }
-                self.announce(account_calendar_ids(store, account));
-            }
+        self.announce(match sync_error {
+            None => reports.iter().map(|report| report.calendar.raw()).collect(),
             Some(err) => {
-                Record::new(Level::Warn, Category::Sync, Operation::SYNC_RUN)
-                    .with_error(&err)
-                    .field(Field::Id("account", account.raw()))
-                    .emit();
-                self.announce(account_calendar_ids(store, account));
+                handle_failure(setup, store, stored, credentials, &err);
+                account_calendar_ids(store, account)
             }
-        }
-    }
-
-    /// Marks the Account needs-login and says so when even that fails; the
-    /// store marking itself is the core's (`Store::set_needs_login`).
-    fn mark_needs_login(&self, store: &Mutex<Store>, account: AccountId) {
-        if let Err(err) = lock(store).set_needs_login(account, true) {
-            Record::new(Level::Warn, Category::Account, Operation::SYNC_RUN)
-                .with_error(&err)
-                .field(Field::Id("account", account.raw()))
-                .emit();
-        }
-    }
-
-    fn clear_needs_login(&self, store: &Mutex<Store>, account: AccountId) {
-        if let Err(err) = lock(store).set_needs_login(account, false) {
-            Record::new(Level::Warn, Category::Account, Operation::SYNC_RUN)
-                .with_error(&err)
-                .field(Field::Id("account", account.raw()))
-                .emit();
-        }
+        });
     }
 
     /// `calendarChanged` + `pendingChanged` for these Calendars, then
@@ -831,6 +700,178 @@ fn spawn_detached(work: impl FnOnce() + Send + 'static) {
     });
 }
 
+/// Runs one source until no trigger is queued for it any more. A panic in a
+/// run is caught so it cannot strand the source in `running`.
+fn drain(schedule: &Mutex<Schedule>, source: Source, mut trigger: Trigger, run: impl Fn(Trigger)) {
+    loop {
+        if std::panic::catch_unwind(AssertUnwindSafe(|| run(trigger))).is_err() {
+            let record = Record::new(Level::Error, Category::Sync, Operation::SYNC_RUN)
+                .field(Field::Kind("panic"));
+            match source {
+                Source::Account(account) => record.field(Field::Id("account", account.raw())),
+                Source::Subscription(calendar) => {
+                    record.field(Field::Id("calendar", calendar.raw()))
+                }
+            }
+            .emit();
+        }
+        match lock(schedule).finish(source) {
+            Some(next) => trigger = next,
+            None => break,
+        }
+    }
+}
+
+/// What one run of an Account has to log in with.
+enum RunLogin {
+    Ready(NewAccount, Credentials),
+    /// No password to sync with: the Account is marked needs-login.
+    Missing,
+    /// Nothing to do: the Account is gone, or waits for `log_in_again`.
+    Skip,
+}
+
+fn login_for_run(
+    setup: &AccountSetup,
+    store: &Mutex<Store>,
+    account: AccountId,
+    trigger: Trigger,
+) -> RunLogin {
+    let stored = match lock(store).accounts() {
+        Ok(accounts) => accounts.into_iter().find(|a| a.id == account),
+        Err(err) => {
+            warn(Category::Sync, account, &err);
+            return RunLogin::Skip;
+        }
+    };
+    let Some(stored) = stored else {
+        return RunLogin::Skip;
+    };
+    if stored.needs_login {
+        // An authorized run follows a login the core just validated,
+        // so a needs-login mark here can only be stale (left by a
+        // concurrent run's 401): clear it and run. A genuinely bad
+        // password re-marks via this run's own 401.
+        if !trigger.authorized {
+            return RunLogin::Skip;
+        }
+        set_needs_login(store, account, false);
+    }
+    let stored = stored.account;
+    // None stored, or the keyring itself is unavailable (the core reads both
+    // as needs-login too): mark it, and wait for `log_in_again`.
+    let Ok(Some(password)) = setup.password(&stored) else {
+        set_needs_login(store, account, true);
+        return RunLogin::Missing;
+    };
+    // Removed while the password was fetched: do not sync (and upload
+    // claimed Pending changes) for an Account that is gone.
+    let still_there = lock(store)
+        .accounts()
+        .is_ok_and(|accounts| accounts.iter().any(|a| a.id == account));
+    if !still_there {
+        return RunLogin::Skip;
+    }
+    let credentials = Credentials {
+        account,
+        base_url: stored.base_url.clone(),
+        username: stored.username.clone(),
+        password,
+    };
+    RunLogin::Ready(stored, credentials)
+}
+
+/// Reads the Account's Calendar list from the server and returns what changed
+/// in it, or `None` when the run has to end there. After any failure but a
+/// refused login or a broken store, the known Calendars are still synced.
+fn refresh_calendar_list(
+    engine: &Sync,
+    setup: &AccountSetup,
+    store: &Mutex<Store>,
+    stored: &NewAccount,
+    credentials: &Credentials,
+) -> Option<Vec<CalendarChangeView>> {
+    let err = match engine.refresh_account(store, credentials) {
+        Ok(report) => return Some(report.calendars),
+        Err(err) => err,
+    };
+    if let SyncError::Store(err) = err {
+        // The store's own error: its kind says more than the sync's.
+        warn(Category::Sync, credentials.account, &err);
+        return None;
+    }
+    handle_failure(setup, store, stored, credentials, &err);
+    (!matches!(err, SyncError::Unauthorized)).then(Vec::new)
+}
+
+/// Logs what went wrong in a run. A refused login needs no record: the core marked
+/// the Account needs-login. But `log_in_again` may have succeeded with a new
+/// password while this run was in flight; clear the stale mark so the
+/// follow-up runs. (An authorized follow-up clears a stale mark on its own
+/// even for the same password, see [`login_for_run`].)
+fn handle_failure(
+    setup: &AccountSetup,
+    store: &Mutex<Store>,
+    stored: &NewAccount,
+    used: &Credentials,
+    err: &SyncError,
+) {
+    if !matches!(err, SyncError::Unauthorized) {
+        warn(Category::Sync, used.account, err);
+        return;
+    }
+    let password_changed =
+        matches!(setup.password(stored), Ok(Some(current)) if current != used.password);
+    if password_changed {
+        set_needs_login(store, used.account, false);
+    }
+}
+
+/// What a run changed about the Account's Calendars, and which failed.
+fn changes_in(
+    store: &Mutex<Store>,
+    account: AccountId,
+    reports: &[SyncReport],
+) -> Vec<CalendarChangeView> {
+    let mut changes = Vec::new();
+    for report in reports {
+        changes.extend(report.lifecycle.iter().cloned());
+        if let Some(message) = &report.failed {
+            changes.push(CalendarChangeView {
+                calendar_id: report.calendar.raw(),
+                name: lock(store)
+                    .calendars(account)
+                    .ok()
+                    .and_then(|found| {
+                        found
+                            .into_iter()
+                            .find(|calendar| calendar.id == report.calendar)
+                            .map(|calendar| calendar.display_name)
+                    })
+                    .unwrap_or_else(|| "Calendar".into()),
+                change: CalendarChange::Failed,
+                message: Some(message.clone()),
+            });
+        }
+    }
+    changes
+}
+
+/// Marks or clears needs-login and says so when even that fails; the store
+/// marking itself is the core's (`Store::set_needs_login`).
+fn set_needs_login(store: &Mutex<Store>, account: AccountId, needs_login: bool) {
+    if let Err(err) = lock(store).set_needs_login(account, needs_login) {
+        warn(Category::Account, account, &err);
+    }
+}
+
+fn warn(category: Category, account: AccountId, err: &impl Sanitized) {
+    Record::new(Level::Warn, category, Operation::SYNC_RUN)
+        .with_error(err)
+        .field(Field::Id("account", account.raw()))
+        .emit();
+}
+
 fn account_calendar_ids(store: &Mutex<Store>, account: AccountId) -> Vec<i64> {
     lock(store)
         .calendars(account)
@@ -868,12 +909,31 @@ pub fn acknowledge_sync_outcome(background: SharedSync<'_>, id: u64) {
 
 #[cfg(test)]
 mod tests {
-    use tca_core::{
-        store::{AccountId, CalendarId},
-        sync::{AccountSyncReport, CalendarChange, CalendarChangeView},
+    use std::{
+        cell::RefCell,
+        collections::HashMap,
+        io::{Read, Write},
+        net::TcpListener,
+        path::PathBuf,
+        sync::{Arc, Mutex},
     };
 
-    use super::{Activity, PendingOutcomes, Schedule, Source, Trigger, owning_sources};
+    use keyring_core::{CredentialStore, Entry, api::CredentialStoreApi, mock};
+    use tca_core::{
+        account::AccountSetup,
+        logging::{self, Category, Field, Level},
+        mutex::lock,
+        store::{AccountId, CalendarId, NewAccount, Store},
+        sync::{
+            AccountSyncReport, CalendarChange, CalendarChangeView, Credentials, Sync, SyncError,
+            SyncReport,
+        },
+    };
+
+    use super::{
+        Activity, PendingOutcomes, RunLogin, Schedule, Source, Trigger, changes_in, drain,
+        handle_failure, login_for_run, owning_sources, refresh_calendar_list,
+    };
 
     fn account(raw: i64) -> Source {
         Source::Account(AccountId::from_raw(raw))
@@ -1113,5 +1173,362 @@ mod tests {
         );
         activity.end_time_tracking();
         assert!(!activity.snapshot().time_tracking);
+    }
+
+    #[test]
+    fn a_run_that_panics_is_logged_and_does_not_keep_the_source_from_syncing_again() {
+        for (source, id) in [
+            (account(9), Field::Id("account", 9)),
+            (Source::Subscription(calendar(5)), Field::Id("calendar", 5)),
+        ] {
+            let schedule = Mutex::new(Schedule::default());
+            let first = lock(&schedule).begin(source, Trigger::default()).unwrap();
+            // Queued while the first run is still going.
+            let queued = Trigger {
+                force_reconcile: true,
+                ..Trigger::default()
+            };
+            assert_eq!(lock(&schedule).begin(source, queued), None);
+
+            let runs = RefCell::new(Vec::new());
+            let ((), records) = logging::capture(|| {
+                drain(&schedule, source, first, |trigger| {
+                    runs.borrow_mut().push(trigger);
+                    assert!(trigger.force_reconcile, "the first run fails");
+                });
+            });
+            assert_eq!(*runs.borrow(), [first, queued]);
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].fields, [Field::Kind("panic"), id]);
+            assert!(lock(&schedule).begin(source, first).is_some());
+        }
+    }
+
+    const PLAIN: Trigger = Trigger {
+        force_reconcile: false,
+        authorized: false,
+    };
+    const AFTER_LOGIN: Trigger = Trigger {
+        force_reconcile: false,
+        authorized: true,
+    };
+
+    /// One stored Account with the password "current" in its keyring.
+    struct World {
+        _dir: tempfile::TempDir,
+        keyring: Arc<CredentialStore>,
+        setup: AccountSetup,
+        store: Mutex<Store>,
+        account: AccountId,
+        stored: NewAccount,
+    }
+
+    fn world() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let stored = NewAccount {
+            base_url: "https://dav.example.org/".into(),
+            username: "me".into(),
+            email_address: "me@example.org".into(),
+        };
+        let account = store.add_account(&stored).unwrap();
+        let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+        let world = World {
+            _dir: dir,
+            setup: AccountSetup::new(Some(Arc::clone(&keyring)), "tca-test"),
+            keyring,
+            store: Mutex::new(store),
+            account,
+            stored,
+        };
+        world.entry().set_password("current").unwrap();
+        world
+    }
+
+    impl World {
+        fn entry(&self) -> Entry {
+            self.keyring
+                .build("tca-test", "me@https://dav.example.org/", None)
+                .unwrap()
+        }
+
+        fn login(&self, trigger: Trigger) -> RunLogin {
+            login_for_run(&self.setup, &self.store, self.account, trigger)
+        }
+
+        fn needs_login(&self) -> bool {
+            lock(&self.store).accounts().unwrap()[0].needs_login
+        }
+
+        fn mark(&self) {
+            lock(&self.store)
+                .set_needs_login(self.account, true)
+                .unwrap();
+        }
+
+        /// Settles `err` for a run that logged in with `password`.
+        fn settle(&self, password: &str, err: &SyncError) -> Vec<logging::Record> {
+            let used = Credentials {
+                account: self.account,
+                base_url: self.stored.base_url.clone(),
+                username: self.stored.username.clone(),
+                password: password.into(),
+            };
+            let settle = || handle_failure(&self.setup, &self.store, &self.stored, &used, err);
+            logging::capture(settle).1
+        }
+    }
+
+    #[test]
+    fn a_run_logs_in_with_the_accounts_stored_password() {
+        let world = world();
+        let RunLogin::Ready(stored, credentials) = world.login(PLAIN) else {
+            panic!("the run has all it needs");
+        };
+        assert_eq!(stored, world.stored);
+        assert_eq!(credentials.account, world.account);
+        assert_eq!(credentials.base_url, "https://dav.example.org/");
+        assert_eq!(credentials.username, "me");
+        assert_eq!(credentials.password, "current");
+        assert!(!world.needs_login());
+    }
+
+    #[test]
+    fn an_account_that_needs_login_runs_only_after_a_login() {
+        let world = world();
+        world.mark();
+        assert!(matches!(world.login(PLAIN), RunLogin::Skip));
+        assert!(world.needs_login());
+
+        assert!(matches!(world.login(AFTER_LOGIN), RunLogin::Ready(..)));
+        assert!(!world.needs_login());
+    }
+
+    #[test]
+    fn an_account_without_a_readable_password_is_marked_needs_login() {
+        let mut world = world();
+        world.entry().delete_credential().unwrap();
+        assert!(matches!(world.login(PLAIN), RunLogin::Missing));
+        assert!(world.needs_login());
+
+        // Without a keyring, even a fresh login leaves nothing to sync with.
+        world.setup = AccountSetup::new(None, "tca-test");
+        assert!(matches!(world.login(AFTER_LOGIN), RunLogin::Missing));
+        assert!(world.needs_login());
+    }
+
+    #[test]
+    fn a_removed_account_is_not_synced() {
+        let world = world();
+        lock(&world.store).remove_account(world.account).unwrap();
+        assert!(matches!(world.login(AFTER_LOGIN), RunLogin::Skip));
+    }
+
+    /// A keyring that takes long enough for the user to remove the Account.
+    struct SlowKeyring {
+        inner: Arc<CredentialStore>,
+        db: PathBuf,
+        account: AccountId,
+    }
+
+    impl CredentialStoreApi for SlowKeyring {
+        fn vendor(&self) -> String {
+            self.inner.vendor()
+        }
+
+        fn id(&self) -> String {
+            self.inner.id()
+        }
+
+        fn build(
+            &self,
+            service: &str,
+            user: &str,
+            modifiers: Option<&HashMap<&str, &str>>,
+        ) -> keyring_core::Result<Entry> {
+            let mut store = Store::open(&self.db).unwrap();
+            store.remove_account(self.account).unwrap();
+            self.inner.build(service, user, modifiers)
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn an_account_removed_while_its_password_is_read_is_not_synced() {
+        let world = world();
+        let keyring: Arc<CredentialStore> = Arc::new(SlowKeyring {
+            inner: Arc::clone(&world.keyring),
+            db: world._dir.path().join("tca.db"),
+            account: world.account,
+        });
+        let setup = AccountSetup::new(Some(keyring), "tca-test");
+        let login = login_for_run(&setup, &world.store, world.account, PLAIN);
+        assert!(matches!(login, RunLogin::Skip));
+    }
+
+    /// A run's 401 is about the password it used. Once the user has logged
+    /// in with another one, the mark it left must not stop the next run.
+    #[test]
+    fn a_refused_login_stays_marked_unless_the_password_changed_meanwhile() {
+        let world = world();
+        world.mark();
+        assert!(world.settle("current", &SyncError::Unauthorized).is_empty());
+        assert!(world.needs_login());
+
+        assert!(world.settle("old", &SyncError::Unauthorized).is_empty());
+        assert!(!world.needs_login());
+    }
+
+    #[test]
+    fn any_other_failure_is_logged_for_its_account_and_asks_for_no_login() {
+        let world = world();
+        let records = world.settle("old", &SyncError::Rejected(409));
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            (records[0].level, records[0].category),
+            (Level::Warn, Category::Sync)
+        );
+        assert_eq!(
+            records[0].fields,
+            [
+                Field::Kind("rejected"),
+                Field::Status(409),
+                Field::Id("account", world.account.raw()),
+            ]
+        );
+        assert!(!world.needs_login());
+    }
+
+    /// Answers one request with `status`, then stops.
+    fn server_answering(status: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut chunk = [0; 1024];
+            while !seen.ends_with(b"</d:propfind>") {
+                match stream.read(&mut chunk) {
+                    Ok(read) if read > 0 => seen.extend_from_slice(&chunk[..read]),
+                    _ => break,
+                }
+            }
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        });
+        url
+    }
+
+    #[test]
+    fn known_calendars_still_sync_when_their_list_cannot_be_read_but_not_after_a_401() {
+        let world = world();
+        let refreshed = |status| {
+            let credentials = Credentials {
+                account: world.account,
+                base_url: server_answering(status),
+                username: "me".into(),
+                password: "current".into(),
+            };
+            refresh_calendar_list(
+                &Sync::new(),
+                &world.setup,
+                &world.store,
+                &world.stored,
+                &credentials,
+            )
+        };
+        assert_eq!(refreshed("503 Service Unavailable"), Some(Vec::new()));
+        assert!(!world.needs_login());
+        assert_eq!(refreshed("401 Unauthorized"), None);
+        assert!(world.needs_login());
+    }
+
+    /// The store refuses the needs-login mark a 401 leaves.
+    #[test]
+    fn a_broken_store_ends_the_run_and_the_log_says_what_broke() {
+        let world = world();
+        rusqlite::Connection::open(world._dir.path().join("tca.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER broken BEFORE UPDATE ON accounts
+                 BEGIN SELECT RAISE(ABORT, 'broken'); END",
+            )
+            .unwrap();
+        let credentials = Credentials {
+            account: world.account,
+            base_url: server_answering("401 Unauthorized"),
+            username: "me".into(),
+            password: "current".into(),
+        };
+        let (changes, records) = logging::capture(|| {
+            refresh_calendar_list(
+                &Sync::new(),
+                &world.setup,
+                &world.store,
+                &world.stored,
+                &credentials,
+            )
+        });
+        assert_eq!(changes, None);
+        let warned: Vec<_> = records
+            .iter()
+            .filter(|record| record.level == Level::Warn && record.category == Category::Sync)
+            .collect();
+        assert_eq!(warned.len(), 1, "{records:?}");
+        assert_eq!(
+            warned[0].fields,
+            [
+                Field::Kind("store_sqlite"),
+                Field::Id("account", world.account.raw()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_calendar_is_told_by_name_after_what_else_its_sync_changed() {
+        let world = world();
+        let team = lock(&world.store)
+            .add_calendar(world.account, "/cal/team/", "Team")
+            .unwrap();
+        let report = |calendar, failed: Option<&str>, lifecycle| SyncReport {
+            calendar,
+            failed: failed.map(Into::into),
+            lifecycle,
+            fetched: 0,
+            removed: 0,
+            reconciled: false,
+        };
+        let change =
+            |id: CalendarId, name: &str, change, message: Option<&str>| CalendarChangeView {
+                calendar_id: id.raw(),
+                name: name.into(),
+                change,
+                message: message.map(Into::into),
+            };
+        let added = change(calendar(70), "New", CalendarChange::Added, None);
+        let reports = [
+            report(team, Some("busy"), vec![added.clone()]),
+            report(calendar(70), None, Vec::new()),
+            // Removed since: its name is gone with it.
+            report(calendar(71), Some("gone"), Vec::new()),
+        ];
+        assert_eq!(
+            changes_in(&world.store, world.account, &reports),
+            [
+                added,
+                change(team, "Team", CalendarChange::Failed, Some("busy")),
+                change(
+                    calendar(71),
+                    "Calendar",
+                    CalendarChange::Failed,
+                    Some("gone")
+                ),
+            ]
+        );
     }
 }
