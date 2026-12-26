@@ -1161,6 +1161,102 @@ fn a_stale_token_resync_confirms_what_the_full_listing_omits() {
     assert_eq!(state.sync_token.as_deref(), Some("tok2"));
 }
 
+/// What the server says about each resource when tca asks for it, listed or
+/// not, decides whether it is kept, fetched or forgotten.
+#[test]
+fn a_reconcile_settles_every_resource_by_what_the_server_answers() {
+    use std::sync::Arc;
+
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&asked);
+    let server = Http::serve_with(move |exchange| {
+        let line = exchange.request().line().to_owned();
+        let mut words = line.split_whitespace();
+        let (method, path) = (words.next().unwrap(), words.next().unwrap());
+        if method == "GET" {
+            lock(&log).push(path.to_owned());
+        }
+        let raw = exchange.request().raw();
+        Some(match (method, path) {
+            // The probe asks for the ctag, the listing only for ETags.
+            ("PROPFIND", _) if raw.contains("getctag") => Reply::new(207, CTAG_C2),
+            ("PROPFIND", _) => {
+                let listed: String = [
+                    ("/cal/same.ics", "1"),
+                    ("/cal/vanished.ics", "2"),
+                    ("/cal/now-a-task.ics", "2"),
+                    ("/cal/task.ics", "1"),
+                ]
+                .iter()
+                .map(|(href, etag)| {
+                    let etag = format!("<d:getetag>\"{etag}\"</d:getetag>");
+                    dav::response(href, &dav::propstat(&etag, "200 OK"))
+                })
+                .collect();
+                Reply::xml(dav::multistatus(&listed))
+            }
+            ("REPORT", _) => Reply::new(207, partial_report()),
+            ("GET", "/cal/now-a-task.ics" | "/cal/task.ics" | "/cal/hidden-task.ics") => {
+                Reply::new(200, VTODO)
+            }
+            ("GET", "/cal/hidden.ics") => {
+                Reply::new(200, String::from_utf8(event("fresh@tca")).unwrap())
+            }
+            _ => Reply::new(404, ""),
+        })
+    });
+    let (_dir, store, creds, cal) = fake_store(&server.url(), "/cal/");
+    for name in [
+        "same",
+        "vanished",
+        "now-a-task",
+        "hidden",
+        "hidden-task",
+        "gone",
+    ] {
+        lock(&store)
+            .record_server_copy(
+                cal,
+                &format!("/cal/{name}.ics"),
+                Some("\"1\""),
+                &event(&format!("{name}@tca")),
+            )
+            .unwrap();
+    }
+    state_token(&store, cal);
+
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
+
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    assert_eq!((report.fetched, report.removed), (1, 4));
+    let mut left: Vec<String> = lock(&store)
+        .resource_etags(cal)
+        .unwrap()
+        .into_iter()
+        .map(|(href, _)| href)
+        .collect();
+    left.sort();
+    assert_eq!(left, ["/cal/hidden.ics", "/cal/same.ics"]);
+    let hidden = lock(&store).server_copy(cal, "/cal/hidden.ics").unwrap();
+    assert_eq!(hidden.unwrap().raw, event("fresh@tca"));
+    let mut asked = lock(&asked).clone();
+    asked.sort();
+    assert_eq!(
+        asked,
+        [
+            "/cal/gone.ics",
+            "/cal/hidden-task.ics",
+            "/cal/hidden.ics",
+            "/cal/now-a-task.ics",
+            "/cal/task.ics",
+            "/cal/vanished.ics",
+        ],
+        "each once, and the unchanged one not at all"
+    );
+}
+
 #[test]
 fn a_reconcile_leaves_a_tombstoned_resource_dead() {
     let (base, requests) = scripted(vec![
