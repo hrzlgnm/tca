@@ -5308,6 +5308,57 @@ fn moving_a_not_yet_synced_event_can_be_discarded() {
     assert_eq!(f.store.pending_changes().unwrap()[0].kind, "create");
 }
 
+/// The Split still creates the new Series, so discarding its Move must not
+/// queue a second Create for it.
+#[test]
+fn discarding_the_move_of_an_unsynced_split_leaves_the_split_to_create_it() {
+    let mut f = fixture();
+    let other = f
+        .store
+        .add_calendar(f.account, "/dav/calendars/me/other3/", "Other3")
+        .unwrap();
+    let split = contract::update_event(
+        &mut f.store,
+        &id(f.cal, "weekly@tca", Some("20261222T100000Z")),
+        &fields(Some("Later"), None, None),
+        Scope::ThisAndFollowing,
+        "UTC",
+    )
+    .unwrap();
+    let uid = split
+        .upserted
+        .iter()
+        .find(|occurrence| occurrence.title == "Later")
+        .unwrap()
+        .id
+        .uid
+        .clone();
+    let kinds = |f: &Fixture| -> Vec<String> {
+        let changes = f.store.pending_changes().unwrap();
+        changes.into_iter().map(|change| change.kind).collect()
+    };
+    assert_eq!(kinds(&f), ["split"]);
+    let to_other = EventFields {
+        calendar_id: Some(other.raw()),
+        ..fields(None, None, None)
+    };
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, &uid, None),
+        &to_other,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    assert_eq!(kinds(&f), ["split", "move"]);
+
+    let moved = f.store.pending_changes().unwrap()[1].id;
+    contract::discard_pending_change(&mut f.store, moved.raw()).unwrap();
+    assert_eq!(kinds(&f), ["split"]);
+    assert!(f.store.local_event(f.cal, &uid).unwrap().is_some());
+    assert!(f.store.local_event(other, &uid).unwrap().is_none());
+}
+
 #[test]
 fn an_all_drag_of_a_shorter_override_keeps_the_primary_duration() {
     let mut f = fixture();
