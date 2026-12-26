@@ -39,9 +39,18 @@
 
 <section class="language" aria-labelledby="language-title">
   <h2 id="language-title">{m.title}</h2>
-  <ListPicker label={m.title} {choices} bind:value={picked} onchange={save} />
+  <div class="choice">
+    <ListPicker label={m.title} {choices} bind:value={picked} onchange={save} />
+  </div>
   <p class="meta">{m.help}</p>
   {#if pending.error}
     <p class="error" role="alert">{pending.error.message}</p>
   {/if}
 </section>
+
+<style>
+  /* Three short names need no full-width field. */
+  .choice {
+    max-width: 20rem;
+  }
+</style>
