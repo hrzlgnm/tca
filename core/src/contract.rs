@@ -1859,102 +1859,19 @@ fn create(
     if let Some(problem) = new.recurrence.as_ref().and_then(Recurrence::problem) {
         return Err(problem.into());
     }
-    let mut changes = if new.all_day {
-        let start_text = match &new.start {
-            TimeEdit::Wall(text) => text,
-            TimeEdit::Zoned(_) => {
-                return Err(ApiError::validation(
-                    "an All-day Event needs DATE endpoints",
-                ));
-            }
-        };
-        let end_text = match &new.end {
-            TimeEdit::Wall(text) => text,
-            TimeEdit::Zoned(_) => {
-                return Err(ApiError::validation(
-                    "an All-day Event needs DATE endpoints",
-                ));
-            }
-        };
-        let parse_date = |text: &str| {
-            text.parse::<Date>()
-                .ok()
-                .filter(|date| date.to_string() == text)
-                .ok_or_else(|| ApiError::validation(format!("{text:?} is not a YYYY-MM-DD date")))
-        };
-        let start = parse_date(start_text)?;
-        let end = parse_date(end_text)?;
-        if end <= start {
-            return Err(ApiError::validation(
-                "an All-day Event's end must be after its start",
-            ));
-        }
-        Changes {
-            summary: Some(new.title.trim().to_owned()),
-            location: new.location.clone(),
-            description: new
-                .description
-                .as_deref()
-                .map(|description| description.trim().to_owned()),
-            categories: categories_of(new.categories.as_deref())?,
-            class: new.class,
-            // A new Event is busy unless told otherwise, and busy is
-            // written without a TRANSP line.
-            transparency: new.transparency.filter(|it| it.is_free()),
-            times: None,
-            reminders: new.reminders.clone(),
-            recurrence: new
-                .recurrence
-                .clone()
-                .map(|rule| RecurrenceChange::Set { rule }),
-            ..Changes::default()
-        }
-    } else {
-        changes_of(
-            &EventFields {
-                calendar_id: None,
-                title: Some(new.title.clone()),
-                location: new.location.clone(),
-                description: new.description.clone(),
-                categories: new.categories.clone(),
-                class: new.class,
-                transparency: new.transparency.filter(|it| it.is_free()),
-                start: Some(new.start.clone()),
-                end: Some(new.end.clone()),
-                reminders: new.reminders.clone(),
-                all_day: None,
-                recurrence: new
-                    .recurrence
-                    .clone()
-                    .map(|rule| RecurrenceChange::Set { rule }),
-                attendees: None,
-            },
-            &display,
-            false,
-        )?
+    let days = new.all_day.then(|| all_day_span(new)).transpose()?;
+    let mut changes = match days {
+        Some(_) => all_day_changes(new)?,
+        None => timed_changes(new, &display)?,
     };
-    // The repeat's end is a date on the Event's own clock: refused here,
-    // as validation, before composing (the seam refuses it too, but that
-    // error would read as internal).
-    if let Some(RecurrenceEnd::Until { date }) = new.recurrence.as_ref().map(|rule| &rule.end) {
-        let start_day = if new.all_day {
-            match &new.start {
-                TimeEdit::Wall(text) => Some(text.clone()),
-                TimeEdit::Zoned(_) => None,
-            }
-        } else {
-            changes
-                .times
-                .and_then(|(start, _)| Timestamp::from_second(start).ok())
-                .map(|at| at.to_zoned_datetime(display.clone()).date().to_string())
-        };
-        if start_day.is_some_and(|start_day| *date < start_day) {
-            return Err(
-                ApiError::validation("the repeat can't end before it starts")
-                    .with_field(ErrorField::Until),
-            );
-        }
-    }
+    let start_day = match days {
+        Some((start, _)) => Some(start.to_owned()),
+        None => changes
+            .times
+            .and_then(|(start, _)| Timestamp::from_second(start).ok())
+            .map(|at| at.to_zoned_datetime(display.clone()).date().to_string()),
+    };
+    refuse_early_end(new, start_day.as_deref())?;
     let calendar = store
         .all_calendars()?
         .into_iter()
@@ -1973,18 +1890,10 @@ fn create(
     let name = fresh_name();
     let uid = format!("{name}@tca");
     let href = format!("{}/{name}.ics", calendar.href.trim_end_matches('/'));
-    let raw = if new.all_day {
-        let start = match &new.start {
-            TimeEdit::Wall(text) => text.as_str(),
-            TimeEdit::Zoned(_) => unreachable!("all-day endpoints validated above"),
-        };
-        let end = match &new.end {
-            TimeEdit::Wall(text) => text.as_str(),
-            TimeEdit::Zoned(_) => unreachable!("all-day endpoints validated above"),
-        };
-        EventResource::compose_all_day(&uid, Timestamp::now().as_second(), &changes, start, end)
-    } else {
-        EventResource::compose(&uid, Timestamp::now().as_second(), &changes, display_zone)
+    let stamp = Timestamp::now().as_second();
+    let raw = match days {
+        Some((start, end)) => EventResource::compose_all_day(&uid, stamp, &changes, start, end),
+        None => EventResource::compose(&uid, stamp, &changes, display_zone),
     }
     .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?;
     let change = pending::queue_create(store, calendar.id, &href, &raw).map_err(pending_error)?;
@@ -2012,6 +1921,95 @@ fn create(
         removed: vec![],
         undo: None,
     })
+}
+
+/// The first day of a new All-day Event and the day after its last.
+fn all_day_span(new: &NewEvent) -> Result<(&str, &str), ApiError> {
+    let (TimeEdit::Wall(start), TimeEdit::Wall(end)) = (&new.start, &new.end) else {
+        return Err(ApiError::validation(
+            "an All-day Event needs DATE endpoints",
+        ));
+    };
+    let parse_date = |text: &str| {
+        text.parse::<Date>()
+            .ok()
+            .filter(|date| date.to_string() == text)
+            .ok_or_else(|| ApiError::validation(format!("{text:?} is not a YYYY-MM-DD date")))
+    };
+    let (first, after) = (parse_date(start)?, parse_date(end)?);
+    if after <= first {
+        return Err(ApiError::validation(
+            "an All-day Event's end must be after its start",
+        ));
+    }
+    Ok((start, end))
+}
+
+/// What a new All-day Event says besides its days.
+fn all_day_changes(new: &NewEvent) -> Result<Changes, ApiError> {
+    Ok(Changes {
+        summary: Some(new.title.trim().to_owned()),
+        location: new.location.clone(),
+        description: new
+            .description
+            .as_deref()
+            .map(|description| description.trim().to_owned()),
+        categories: categories_of(new.categories.as_deref())?,
+        class: new.class,
+        // A new Event is busy unless told otherwise, and busy is
+        // written without a TRANSP line.
+        transparency: new.transparency.filter(|it| it.is_free()),
+        times: None,
+        reminders: new.reminders.clone(),
+        recurrence: new
+            .recurrence
+            .clone()
+            .map(|rule| RecurrenceChange::Set { rule }),
+        ..Changes::default()
+    })
+}
+
+/// What a new timed Event says, its times included.
+fn timed_changes(new: &NewEvent, display: &TimeZone) -> Result<Changes, ApiError> {
+    changes_of(
+        &EventFields {
+            calendar_id: None,
+            title: Some(new.title.clone()),
+            location: new.location.clone(),
+            description: new.description.clone(),
+            categories: new.categories.clone(),
+            class: new.class,
+            transparency: new.transparency.filter(|it| it.is_free()),
+            start: Some(new.start.clone()),
+            end: Some(new.end.clone()),
+            reminders: new.reminders.clone(),
+            all_day: None,
+            recurrence: new
+                .recurrence
+                .clone()
+                .map(|rule| RecurrenceChange::Set { rule }),
+            attendees: None,
+        },
+        display,
+        false,
+    )
+}
+
+/// Refuses a repeat that ends before `start_day`, the Event's first day on
+/// its own clock: here, as validation, before composing (the seam refuses it
+/// too, but that error would read as internal).
+fn refuse_early_end(new: &NewEvent, start_day: Option<&str>) -> Result<(), ApiError> {
+    let until = match new.recurrence.as_ref().map(|rule| &rule.end) {
+        Some(RecurrenceEnd::Until { date }) => date.as_str(),
+        _ => return Ok(()),
+    };
+    if start_day.is_some_and(|start_day| until < start_day) {
+        return Err(
+            ApiError::validation("the repeat can't end before it starts")
+                .with_field(ErrorField::Until),
+        );
+    }
+    Ok(())
 }
 
 /// Reads an `.ics` file and answers what it would import, writing nothing:

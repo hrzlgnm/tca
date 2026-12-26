@@ -12,6 +12,5 @@ allow = [
     "Intent::from_stored",
     "discard_change_inner",
     # Contract and Undo
-    "create",
     "reverse",
 ]
