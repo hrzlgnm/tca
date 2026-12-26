@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.6.1](https://github.com/hrzlgnm/tca/compare/v0.6.0...v0.6.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **calendar:** move a Series' end by civil time like its Occurrences ([#744](https://github.com/hrzlgnm/tca/issues/744)) ([981934b](https://github.com/hrzlgnm/tca/commit/981934bcc39cdb540dbf9ce6574f09d11a8f9ade))
+* **reminders:** keep Reminders when the Reminder window moves ([#740](https://github.com/hrzlgnm/tca/issues/740)) ([0a7c420](https://github.com/hrzlgnm/tca/commit/0a7c420263505a12093b5924f06760c571a93b2b))
+* **sync:** say what really happened when a Calendar can't be read ([#725](https://github.com/hrzlgnm/tca/issues/725)) ([6f0463d](https://github.com/hrzlgnm/tca/commit/6f0463ddb372650ab947e7798097aa658f20d1e2))
+
+
+### Dependencies
+
+* lock file maintenance ([#743](https://github.com/hrzlgnm/tca/issues/743)) ([a616952](https://github.com/hrzlgnm/tca/commit/a6169528a4b2608c881e38d9e57e0f3eaa9b54b7))
+* update hrzlgnm/actions action to v2.17.0 ([#745](https://github.com/hrzlgnm/tca/issues/745)) ([4a2585e](https://github.com/hrzlgnm/tca/commit/4a2585e8273b8e5c3f52aaa74e047b53e86ae0e1))
+* update taiki-e/install-action action to v2.91.10 ([#742](https://github.com/hrzlgnm/tca/issues/742)) ([58d26de](https://github.com/hrzlgnm/tca/commit/58d26de564c8ca012f18e7c53ef2913b4d404700))
+
+
+### Code Refactoring
+
+* **calendar:** split how a new Event is checked and composed ([#735](https://github.com/hrzlgnm/tca/issues/735)) ([4317fda](https://github.com/hrzlgnm/tca/commit/4317fdafa7525dca2329b2c6e67645b9be1356a0))
+* **calendar:** split how a repeat rule is told in words ([#727](https://github.com/hrzlgnm/tca/issues/727)) ([a529694](https://github.com/hrzlgnm/tca/commit/a529694bec42677a8fe377e235f9fa61613c79e3))
+* **calendar:** split how a Series edit reaches its Overrides ([#729](https://github.com/hrzlgnm/tca/issues/729)) ([fa50f68](https://github.com/hrzlgnm/tca/commit/fa50f68eaa9a60e3098d2989552a4b31c1c18ac7))
+* **calendar:** split how one Occurrence gets its Override ([#731](https://github.com/hrzlgnm/tca/issues/731)) ([95ddd1b](https://github.com/hrzlgnm/tca/commit/95ddd1bb88c6ed826a467753016a57cb728ecb39))
+* **core:** split how a Pending change is discarded ([#737](https://github.com/hrzlgnm/tca/issues/737)) ([eee8646](https://github.com/hrzlgnm/tca/commit/eee86463d4e7862b262240bc7ed3ffef92d58b13))
+* **core:** split how a stored change is read ([#736](https://github.com/hrzlgnm/tca/issues/736)) ([dc845eb](https://github.com/hrzlgnm/tca/commit/dc845eb2d8931f91c6bcbdcdee306e9dbb2670bd))
+* **core:** split how an Undo takes a change back ([#738](https://github.com/hrzlgnm/tca/issues/738)) ([a211666](https://github.com/hrzlgnm/tca/commit/a211666deece0d8cea7a7153468bf033f9fea406))
+* **reminders:** split how due Reminders are found ([#734](https://github.com/hrzlgnm/tca/issues/734)) ([b3449f1](https://github.com/hrzlgnm/tca/commit/b3449f12b08b52265906e86897c0bc982b8e31f3))
+* **reminders:** split how stored Reminder firings are read ([#733](https://github.com/hrzlgnm/tca/issues/733)) ([f673323](https://github.com/hrzlgnm/tca/commit/f673323bb1cbb52ffa744783d2611791eb36b4c5))
+* **sync:** decide background runs and Reminder notifications without the app ([#717](https://github.com/hrzlgnm/tca/issues/717)) ([bb24fe9](https://github.com/hrzlgnm/tca/commit/bb24fe96ad7f4fbf4fb498383fd99c37fe401cd7))
+* **sync:** split how a reconcile settles each resource ([#732](https://github.com/hrzlgnm/tca/issues/732)) ([34c05ae](https://github.com/hrzlgnm/tca/commit/34c05ae8a56e88492944a3116406deb7cc2e9ab8))
+* **sync:** split the push of a delete into its phases ([#718](https://github.com/hrzlgnm/tca/issues/718)) ([6c840f4](https://github.com/hrzlgnm/tca/commit/6c840f4cdd88521405787646a5dafe97d757f0ec))
+* **sync:** split the push of a Move into its phases ([#723](https://github.com/hrzlgnm/tca/issues/723)) ([476249e](https://github.com/hrzlgnm/tca/commit/476249e1db1cf0c14722b54981d87e7a0c29aee2))
+* **sync:** split the push of a rejoined Series into its phases ([#719](https://github.com/hrzlgnm/tca/issues/719)) ([57f51a2](https://github.com/hrzlgnm/tca/commit/57f51a2708e423b8703151f6f46a38f1d4d96c9d))
+* **sync:** split the push of a Split into its phases ([#722](https://github.com/hrzlgnm/tca/issues/722)) ([609d1fa](https://github.com/hrzlgnm/tca/commit/609d1fa5b48fb21167e62e0588474c1f9808e537))
+* **sync:** split the push of an edit into its phases ([#720](https://github.com/hrzlgnm/tca/issues/720)) ([348a1e3](https://github.com/hrzlgnm/tca/commit/348a1e31ebcbc998ccb3fab5a4b934c4597421e1))
+
+
+### Tests
+
+* cover error and label mappings where users and logs see them ([#714](https://github.com/hrzlgnm/tca/issues/714)) ([572b23e](https://github.com/hrzlgnm/tca/commit/572b23e628cec65547921e314867cd7ad08506e8))
+* cover the failure paths of sync, replay, Replies and bookings ([#716](https://github.com/hrzlgnm/tca/issues/716)) ([0253334](https://github.com/hrzlgnm/tca/commit/025333488b9f2feed9bf67d5d5d61fdd8543d3c3))
+
 ## [0.6.0](https://github.com/hrzlgnm/tca/compare/v0.5.1...v0.6.0) (2026-12-25)
 
 
