@@ -24,13 +24,34 @@ export interface QuickDraft {
   calendarId: number | null
 }
 
-const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
-/** A weekday's name or its usual short forms: `Sunset` is no Sunday. */
-const WEEKDAY =
-  'mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?'
+/** The days, Monday first, by their English and German names and usual short
+ * forms: `Sunset` is no Sunday. */
+const WEEKDAYS = [
+  'mon(?:day)?|montag',
+  'tue(?:s(?:day)?)?|dienstag',
+  'wed(?:nesday)?|mittwoch',
+  'thu(?:rs(?:day)?)?|donnerstag',
+  'fri(?:day)?|freitag',
+  'sat(?:urday)?|samstag|sonnabend',
+  'sun(?:day)?|sonntag',
+]
+const RELATIVE_DAYS: Record<string, number> = {
+  today: 0,
+  heute: 0,
+  tomorrow: 1,
+  morgen: 1,
+  übermorgen: 2,
+}
+const DAY = [...Object.keys(RELATIVE_DAYS), ...WEEKDAYS].join('|')
+const SHORT_WEEKDAYS = ['mo', 'di', 'mi', 'do', 'fr', 'sa', 'so']
+/** `Do` and `So` are English words too, so a two-letter German day counts
+ * only after `am` or right before a time, and never in `to do`. */
+const SHORT_DAY = String.raw`\s(to\s+)?(?:am\s+(${SHORT_WEEKDAYS.join('|')})\.?(?=\s)|(${SHORT_WEEKDAYS.join('|')})\.?(?=\s+(?:(?:um|von)\s+)?\d))`
 /** The longest Event quick create makes, in minutes. */
 const MAX_MINUTES = 366 * 24 * 60
-const TIME = String.raw`(\d{1,2})(?::(\d{2}))?\s*(am|pm)?`
+const TIME = String.raw`(\d{1,2})(?::(\d{2}))?\s*(?:(am|pm)|uhr)?`
+/** The word a time may follow. */
+const AT = String.raw`(?:(?:at|um|von)\s+)?`
 
 /** Hours and minutes as minutes since midnight, or `null` when they
  * name no time of day. */
@@ -72,24 +93,35 @@ export function parseQuick(
   })
 
   let day = today
-  const dated = take(new RegExp(String.raw`\s(today|tomorrow|${WEEKDAY})(?=\s)`, 'i'), (match) => {
-    const word = match[1].toLowerCase()
-    if (word === 'tomorrow') day = addDays(today, 1)
-    else if (word !== 'today') {
-      day = addDays(today, (WEEKDAYS.indexOf(word.slice(0, 3)) - weekday(today) + 7) % 7)
-    }
-  })
+  const toWeekday = (index: number) => void (day = addDays(today, (index - weekday(today) + 7) % 7))
+  const dated =
+    take(
+      new RegExp(String.raw`\s(?:am\s+(?=\S+tag\s|mittwoch|sonnabend))?(${DAY})(?=\s)`, 'i'),
+      (match) => {
+        const word = match[1].toLowerCase()
+        const ahead = RELATIVE_DAYS[word]
+        if (ahead !== undefined) day = addDays(today, ahead)
+        else toWeekday(WEEKDAYS.findIndex((names) => new RegExp(`^(?:${names})$`).test(word)))
+      },
+    ) ||
+    take(new RegExp(SHORT_DAY, 'i'), (match) => {
+      if (match[1]) return false
+      toWeekday(SHORT_WEEKDAYS.indexOf((match[2] ?? match[3]).toLowerCase()))
+    })
 
   // The duration first: its number (`for 2 hours`) is no start time.
   let lasting: number | null = null
-  take(/\sfor\s+(\d+(?:\.\d+)?)\s*(h|hours?|m|min|minutes?)(?=\s)/i, (match) => {
-    lasting = +match[1] * (match[2].toLowerCase().startsWith('h') ? 60 : 1)
-  })
+  take(
+    /\s(?:for|für)\s+(\d+(?:[.,]\d+)?)\s*(h|hours?|std\.?|stunden?|m|min\.?|minutes?|minuten?)(?=\s)/i,
+    (match) => {
+      lasting = +match[1].replace(',', '.') * (/^(?:h|st)/i.test(match[2]) ? 60 : 1)
+    },
+  )
   if (lasting !== null && !(lasting > 0 && lasting <= MAX_MINUTES)) return null
 
   let start = 9 * 60
   let end: number | null = null
-  const range = new RegExp(String.raw`\s(?:at\s+)?${TIME}\s*(?:-|–|to)\s*${TIME}(?=\s)`, 'i')
+  const range = new RegExp(String.raw`\s${AT}${TIME}\s*(?:-|–|to|bis)\s*${TIME}(?=\s)`, 'i')
   // Shaped like a range but not one (`13 - 99`): no Event, rather than
   // reading its first number as a start time.
   const ranged = range.test(rest)
@@ -107,7 +139,7 @@ export function parseQuick(
   })
   if (ranged && !timed) return null
   if (!timed) {
-    timed = take(new RegExp(String.raw`\s(?:at\s+)?${TIME}(?=\s)`, 'i'), (match) => {
+    timed = take(new RegExp(String.raw`\s${AT}${TIME}(?=\s)`, 'i'), (match) => {
       const from = minutesOf(match[1], match[2], match[3])
       if (from === null) return false
       start = from

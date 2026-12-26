@@ -5,16 +5,10 @@
 
 import { mdiLock, mdiShieldLock } from '@mdi/js'
 import type { EventClass } from '../contract'
+import { t } from '../i18n/i18n.svelte'
 
 /** Every class, in the order the form offers them. */
 export const EVENT_CLASSES: EventClass[] = ['public', 'private', 'confidential']
-
-/** The word each class shows. */
-export const CLASS_LABEL: Record<EventClass, string> = {
-  public: 'Public',
-  private: 'Private',
-  confidential: 'Confidential',
-}
 
 /** The icon each class shows on its card; none for a public Event. */
 export const CLASS_ICON: Record<EventClass, string | null> = {
@@ -25,4 +19,4 @@ export const CLASS_ICON: Record<EventClass, string | null> = {
 
 /** The word a card marks a non-public Event with; null for a public one. */
 export const classMark = (eventClass: EventClass): string | null =>
-  eventClass === 'public' ? null : CLASS_LABEL[eventClass]
+  eventClass === 'public' ? null : t().calendar.classes[eventClass]

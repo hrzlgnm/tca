@@ -3,47 +3,19 @@
 
 // Attendees as the popover writes and reads them.
 
-import type {
-  AttendeeInput,
-  AttendeeRole,
-  AttendeeView,
-  DeliveryState,
-  Partstat,
-} from '../contract'
-
-const PARTSTAT_LABEL: Record<Partstat, string> = {
-  accepted: 'accepted',
-  declined: 'declined',
-  tentative: 'maybe',
-  delegated: 'delegated',
-  needsAction: 'no answer yet',
-  unknown: '',
-}
-
-/** What the server says about an Invitation on its way. */
-const DELIVERY_LABEL: Record<DeliveryState, string> = {
-  pending: 'sending',
-  sent: 'sent',
-  delivered: 'delivered',
-  failed: 'not delivered',
-}
-
-/** How someone takes part, where it is not the plain "required". */
-export const ROLE_LABEL: Record<AttendeeRole, string> = {
-  chair: 'chair',
-  required: '',
-  optional: 'optional',
-  informed: 'for information',
-}
+import type { AttendeeInput, AttendeeView } from '../contract'
+import { t } from '../i18n/i18n.svelte'
 
 /** An attendee's answer and delivery in one line, no role: the editor
  * shows the role it edits beside it. */
 export const attendeeStateSummary = ({ partstat, delivery }: AttendeeView) =>
-  [PARTSTAT_LABEL[partstat], delivery ? DELIVERY_LABEL[delivery] : ''].filter(Boolean).join(', ')
+  [t().calendar.partstat[partstat], delivery ? t().calendar.delivery[delivery] : '']
+    .filter(Boolean)
+    .join(', ')
 
 /** An attendee's role, answer and delivery in one line. */
 export const attendeeSummary = (attendee: AttendeeView) =>
-  [ROLE_LABEL[attendee.role], attendeeStateSummary(attendee)].filter(Boolean).join(', ')
+  [t().calendar.roles[attendee.role], attendeeStateSummary(attendee)].filter(Boolean).join(', ')
 
 export const sameAddress = (one: string, other: string) => asciiLower(one) === asciiLower(other)
 const asciiLower = (text: string) => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase())

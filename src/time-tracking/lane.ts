@@ -7,6 +7,7 @@
 
 import type { TargetHoursView, TimeEntryView } from '../contract'
 import { addDays, wallClock, zonedInstant, type Column, type IsoDate } from '../shared/layout'
+import { t } from '../i18n/i18n.svelte'
 
 /** The lane's share of a day that has Time entries, on its right. */
 export const LANE_SHARE = 0.36
@@ -195,13 +196,10 @@ export const dayTotals = (entries: TimeEntryView[], days: IsoDate[], zone: strin
     ),
   )
 
-/** A length of time as `2h 30m`, `45m` or `3h`. */
+/** A length of time as `2h 30m`, `45m` or `3h`; in German `2 h 30 min`. */
 export function duration(ms: number): string {
   const minutes = Math.round(ms / 60_000)
-  const hours = Math.floor(minutes / 60)
-  const rest = minutes % 60
-  if (!hours) return `${rest}m`
-  return rest ? `${hours}h ${rest}m` : `${hours}h`
+  return t().tracking.duration(Math.floor(minutes / 60), minutes % 60)
 }
 
 /** What `week` has booked, of its Target hours when any of its dates has
@@ -215,9 +213,10 @@ export function weekSummary(
 ): { text: string; label: string } {
   const sum = (lengths: number[]) => lengths.reduce((total, ms) => total + ms, 0)
   const booked = duration(sum(dayTotals(entries, week, zone)))
-  if (!targets.length) return { text: booked, label: `Tracked this week: ${booked}` }
-  const text = `${booked} of ${duration(sum(targets.map(({ ms }) => ms)))}`
-  return { text, label: `Tracked this week: ${text} target` }
+  const m = t().tracking
+  if (!targets.length) return { text: booked, label: m.trackedWeek(booked) }
+  const text = m.ofTarget(booked, duration(sum(targets.map(({ ms }) => ms))))
+  return { text, label: m.trackedWeekOfTarget(text) }
 }
 
 /** `ms` as the ISO instant the lane and Clockodo use. */

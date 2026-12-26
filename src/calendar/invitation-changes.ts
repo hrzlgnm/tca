@@ -5,15 +5,10 @@
 
 import type { InvitationChange, Moment, TimeSpan } from '../contract'
 import { addDays, wallAt } from '../shared/layout'
+import { formatDay, t } from '../i18n/i18n.svelte'
 
 const dayText = (day: string) =>
-  new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', {
-    timeZone: 'UTC',
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  })
+  formatDay(day, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
 
 const dayOf = (moment: Moment, zone: string) =>
   typeof moment === 'string' ? moment : wallAt(moment.instantUtc, zone).slice(0, 10)
@@ -34,7 +29,9 @@ export function spanText({ start, end }: TimeSpan, zone: string): string {
 /** What changed, to go before the values; nothing for a one-off Event. */
 export function partText({ part, before }: InvitationChange, zone: string): string {
   if (part === 'event') return ''
-  return part === 'series' ? 'Series: ' : `Occurrence of ${dayText(dayOf(before.start, zone))}: `
+  return part === 'series'
+    ? t().calendar.changes.series
+    : t().calendar.changes.occurrence(dayText(dayOf(before.start, zone)))
 }
 
-export const placeText = (place: string | null | undefined) => place ?? 'no place'
+export const placeText = (place: string | null | undefined) => place ?? t().calendar.changes.noPlace

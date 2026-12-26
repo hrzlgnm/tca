@@ -1,6 +1,8 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
+import { t } from '../i18n/i18n.svelte'
+
 // The Reminder offsets the app offers and how they read, shared by the
 // Event editor and the Accounts Calendar Reminder pickers.
 
@@ -29,10 +31,6 @@ export function allDayReminderParts(minutes: number): { daysBefore: number; time
   return { daysBefore, time: hhmm(daysBefore * 1440 - minutes) }
 }
 
-/** What the custom All-day fields take, for a refusal to say. */
-export const ALL_DAY_REMINDER_REFUSAL =
-  'Enter a whole number of days before (0 or more) and a 24-hour time like 18:00'
-
 /** The offset the custom All-day fields hold, or `null` unless they are a
  * whole number of days before, 0 or more, and a 24-hour `HH:MM` time. */
 export function parseAllDayReminder(days: string, time: string): number | null {
@@ -46,16 +44,17 @@ export function parseAllDayReminder(days: string, time: string): number | null {
 /** What a Reminder `minutes` from the start reads as. An All-day Event
  * starts at midnight, so its offsets are offered by day and clock time. */
 export function reminderOffsetLabel(minutes: number, allDay: boolean): string {
+  const m = t().reminders
   if (allDay) {
     const { daysBefore: days, time: at } = allDayReminderParts(minutes)
-    if (days === 0) return `On the day, ${at}`
-    if (days === 7) return `1 week before, ${at}`
-    if (days > 0) return `${days} ${days === 1 ? 'day' : 'days'} before, ${at}`
-    return `${-days} ${days === -1 ? 'day' : 'days'} after start, ${at}`
+    if (days === 0) return m.onTheDay(at)
+    if (days === 7) return m.weekBefore(at)
+    if (days > 0) return m.daysBefore(days, at)
+    return m.daysAfter(-days, at)
   }
-  if (minutes === 0) return 'At start'
-  if (minutes < 0) return `${-minutes} min after start`
-  if (minutes === 60) return '1 h'
-  if (minutes === 1440) return '1 day'
-  return `${minutes} min`
+  if (minutes === 0) return m.atStart
+  if (minutes < 0) return m.minutesAfter(-minutes)
+  if (minutes === 60) return m.hours(1)
+  if (minutes === 1440) return m.days(1)
+  return m.minutes(minutes)
 }

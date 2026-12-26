@@ -89,11 +89,11 @@ export function weekRuleOf(source: WeekInfoSource | null | undefined): WeekRule 
   }
 }
 
-/** The WebView locale’s week rule (`navigator.language`, region included).
+/** The active locale’s week rule (region included).
  * WebKitGTK may expose only the older `weekInfo` accessor; both are tried. */
 export function localeWeekRule(): WeekRule {
   try {
-    return weekRuleOf(new Intl.Locale(navigator.language) as unknown as WeekInfoSource)
+    return weekRuleOf(new Intl.Locale(locale()) as unknown as WeekInfoSource)
   } catch {
     return FALLBACK_WEEK_RULE
   }
@@ -124,6 +124,7 @@ export function resolveWeekRule(localeRule: WeekRule, choice: WeekStartChoice): 
 }
 
 import type { WallTime } from '../contract'
+import { locale } from '../i18n/i18n.svelte'
 export type { WallTime }
 
 /** The wall time `minutes` after `day`'s midnight; past 24 hours it runs

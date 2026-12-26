@@ -1,10 +1,13 @@
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   // Reminder sounds (#554): whether Reminder notifications ask the desktop
   // for a sound. A local preference of this installation, never Calendar
   // data; the notification server owns playback and theming.
   import { onMount } from 'svelte'
   import { commands } from '../contract'
   import { createPending } from '../shared/pending.svelte'
+
+  const m = $derived(t().preferences.sound)
 
   let { working = $bindable(false) }: { working?: boolean } = $props()
 
@@ -73,13 +76,13 @@
       } finally {
         saving = null
       }
-      pending.notice = wanted ? 'Reminder sounds are on.' : 'Reminder sounds are off.'
+      pending.notice = wanted ? m.on : m.off
     })
   }
 </script>
 
 <section class="reminder-sound" aria-labelledby="reminder-sound-title">
-  <h2 id="reminder-sound-title">Reminders</h2>
+  <h2 id="reminder-sound-title">{m.title}</h2>
   <label class="row">
     <input
       type="checkbox"
@@ -88,11 +91,10 @@
       aria-disabled={!ready || pending.busy}
       onchange={toggle}
     />
-    Play a sound for Reminders
+    {m.play}
   </label>
   <p class="meta">
-    Reminders ask the desktop for its alarm sound; the desktop's notification settings decide
-    whether and how it plays.
+    {m.help}
   </p>
   {#if pending.error}
     <p class="error" role="alert">{pending.error.message}</p>

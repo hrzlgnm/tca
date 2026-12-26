@@ -1,9 +1,14 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-// The week view follows the locale's first day; tests run under a
-// Monday-first locale unless they store a week-start choice of their own.
+import { afterEach } from 'vitest'
+import { ENGLISH, showLanguage } from './i18n/i18n.svelte'
+
+// Tests run in English under en-GB, whatever the host speaks; one that
+// switches the language leaves the next none of it.
 Object.defineProperty(navigator, 'language', { value: 'en-GB', configurable: true })
+Object.defineProperty(navigator, 'languages', { value: ['en-GB'], configurable: true })
+afterEach(() => showLanguage(ENGLISH))
 
 // jsdom has no Web Animations API, which Svelte's transitions run on: an
 // animation that finishes at once keeps them working in tests.

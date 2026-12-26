@@ -41,7 +41,7 @@ const owned: [Domain, RegExp][] = [
 
 /** Core types both domains may use. */
 const sharedTypes =
-  /^(ActionKind|ApiError|ErrorField|ErrorKind|Moment|Obstacle|Refusal|SpellingSuggestion|SyncActivity|SyncOutcome|SyncOutcomeEvent|SyncStatus|SyncStatusChangedEvent|TimeSpan|UndoAction|UndoOutcome|UndoResult|UndoState|UndoStateChangedEvent|ZonedTime)$/
+  /^(ActionKind|ApiError|ErrorField|ErrorKind|LanguageChangedEvent|LanguagePreference|LanguageState|Moment|Obstacle|Refusal|SpellingSuggestion|SyncActivity|SyncOutcome|SyncOutcomeEvent|SyncStatus|SyncStatusChangedEvent|TimeSpan|UndoAction|UndoOutcome|UndoResult|UndoState|UndoStateChangedEvent|ZonedTime)$/
 
 type Node = { type: string; [key: string]: unknown }
 

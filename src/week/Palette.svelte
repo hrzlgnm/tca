@@ -25,6 +25,7 @@
 </script>
 
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   import { cubicOut } from 'svelte/easing'
   import { fade, fly } from 'svelte/transition'
   import { motion } from '../shared/motion'
@@ -33,19 +34,17 @@
     commands,
     create,
     query = $bindable(''),
-    noun = 'command',
+    wording = t().week.palette.commands,
     resetKey,
-    placeholder = 'Type a command, or an Event like “Lunch fri 13-14 @Café”',
     onclose,
   }: {
     commands: Command[]
-    /** What one row is ("command", "Reminder"): the dialog, input, list
-     *  and empty row are named after it for assistive technology. */
-    noun?: string
+    /** What the dialog, its input, its list and the empty row are called,
+     *  and the input's placeholder. */
+    wording?: Record<'title' | 'label' | 'matching' | 'none' | 'placeholder', string>
     /** Changed when the view replaces the list from outside (a tapped
      *  summary): the first row is chosen again. */
     resetKey?: unknown
-    placeholder?: string
     /** What is typed; bound, so the view can preview it. */
     query?: string
     /** The command creating what `query` describes, if it reads as one. */
@@ -53,7 +52,6 @@
     onclose: () => void
   } = $props()
 
-  const Noun = $derived(noun.charAt(0).toUpperCase() + noun.slice(1))
   let chosen = $state(0)
   // A command typed out in full runs, even when it also reads as an
   // Event ("Edit “Friday planning”" names a day).
@@ -156,7 +154,7 @@
 <div
   class="palette"
   role="dialog"
-  aria-label={`${Noun}s`}
+  aria-label={wording.title}
   onintrostart={refocus}
   transition:fly={{ x: '-50%', y: -8, duration: motion(160), easing: cubicOut }}
 >
@@ -167,16 +165,16 @@
     oninput={() => (chosen = 0)}
     {onkeydown}
     role="combobox"
-    aria-label={Noun}
+    aria-label={wording.label}
     aria-expanded="true"
     aria-controls="palette-matches"
     aria-activedescendant={matches[chosen] ? `palette-${chosen}` : undefined}
-    {placeholder}
+    placeholder={wording.placeholder}
     autocomplete="off"
   />
   <!-- No key on the rows: a label is not an identity (two Calendars can
        share a name), and every command is rebuilt on each change anyway. -->
-  <ul id="palette-matches" role="listbox" aria-label={`Matching ${noun}s`}>
+  <ul id="palette-matches" role="listbox" aria-label={wording.matching}>
     {#each matches as command, i}
       <li
         id="palette-{i}"
@@ -204,7 +202,7 @@
   <!-- Outside the listbox, which holds only options; announced as it
        appears. -->
   <p class="empty" role="status">
-    {#if !matches.length}No matching {noun}{/if}
+    {#if !matches.length}{wording.none}{/if}
   </p>
 </div>
 

@@ -2,12 +2,13 @@
 <!-- SPDX-License-Identifier: MIT -->
 
 <script lang="ts">
+  import { t } from './i18n/i18n.svelte'
   import Spinner from './Spinner.svelte'
 
   /** What is being read: the Accounts tab reads Accounts alone, while
    * startup also waits on the Time tracker and the initial Reminder
    * catch-up. */
-  let { label = 'Loading accounts…' }: { label?: string } = $props()
+  let { label = t().app.loadingAccounts }: { label?: string } = $props()
 </script>
 
 <p class="loading" role="status">

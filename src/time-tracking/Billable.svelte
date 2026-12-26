@@ -4,11 +4,12 @@
 <!-- The billable marker beside a Time entry's duration: named for assistive
      technology, the icon itself decorative. -->
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   import { mdiCashMultiple } from '@mdi/js'
   import Icon from '../Icon.svelte'
 </script>
 
-<span class="billable" role="img" aria-label="Billable">
+<span class="billable" role="img" aria-label={t().tracking.billable}>
   <span class="sep" aria-hidden="true">·</span>
   <Icon path={mdiCashMultiple} size={16} />
 </span>

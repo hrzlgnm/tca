@@ -4,6 +4,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, expect, test } from 'vitest'
 import { fakeCore, type FakeCore } from '../testing/fake-core'
+import { showLanguage } from '../i18n/i18n.svelte'
 import TimeCustomerSettings from './TimeCustomerSettings.svelte'
 
 /** The fake serving the current test, closed after it. */
@@ -528,4 +529,18 @@ test('booking default choices keep the exact values the selects used', async () 
   await waitFor(() =>
     expect(calls).toContainEqual(['clear_customer_booking_service_default', { customerId: 1 }]),
   )
+})
+
+test('Customer settings read in German, Customer names as they are', async () => {
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  core = fakeCore({
+    get_customer_booking_preferences: () => [preferenceFor('Acme', 1)],
+    get_clockodo_pickers: pickersFor(1, 'Acme'),
+  })
+  render(TimeCustomerSettings, colorProps)
+  expect(
+    await screen.findByRole('checkbox', { name: 'Acme in der Buchungsauswahl ausblenden' }),
+  ).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'Kunden' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Blutorange für Acme' })).toBeTruthy()
 })

@@ -1,8 +1,11 @@
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   // The Account setup form: look the server up, then log in with an app
   // password. Locked while a lookup or add runs.
   import { tick } from 'svelte'
   import type { AccountAccess } from './access.svelte'
+
+  const m = $derived(t().accounts.setup)
 
   let { access }: { access: AccountAccess } = $props()
   const error = $derived(access.pending.error)
@@ -37,19 +40,19 @@
   <!-- Locked while a request runs, so a late reply can't pair with edited fields. -->
   <fieldset disabled={access.pending.busy}>
     <label>
-      Add calendar via email or server
+      {m.address}
       <input
         id="account-address"
         bind:this={address}
         bind:value={access.setup.address}
         oninput={() => access.onAddress()}
         autocomplete="email"
-        placeholder="you@example.org"
+        placeholder={m.addressExample}
         required
       />
     </label>
     <label>
-      User name
+      {m.userName}
       <input
         bind:value={access.setup.username}
         oninput={() => {
@@ -66,11 +69,11 @@
         bind:checked={access.setup.showAdvanced}
         onchange={() => access.forgetServer()}
       />
-      Advanced
+      {m.advanced}
     </label>
     {#if access.setup.showAdvanced}
       <label>
-        Advanced: server URL
+        {m.serverUrl}
         <input
           bind:this={advanced}
           bind:value={access.setup.advancedUrl}
@@ -82,9 +85,9 @@
     {/if}
 
     {#if access.resolvedUrl}
-      <p class="resolved" role="status">Server: <code>{access.resolvedUrl}</code></p>
+      <p class="resolved" role="status">{m.server} <code>{access.resolvedUrl}</code></p>
       <label>
-        App password
+        {m.appPassword}
         <input
           bind:this={password}
           bind:value={access.setup.password}
@@ -93,9 +96,9 @@
           required
         />
       </label>
-      <button type="submit" disabled={access.pending.busy}>Add Account</button>
+      <button type="submit" disabled={access.pending.busy}>{m.add}</button>
     {:else}
-      <button type="submit" disabled={access.pending.busy}>Continue</button>
+      <button type="submit" disabled={access.pending.busy}>{m.continue}</button>
     {/if}
   </fieldset>
 

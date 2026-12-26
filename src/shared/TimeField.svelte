@@ -5,6 +5,7 @@
      hours and quarter-hour minutes. A time carried in off the grid keeps
      its minute offered, so opening the form does not rewrite it. -->
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   import Popover from './Popover.svelte'
 
   let {
@@ -63,13 +64,13 @@
   {#if open}
     <Popover
       anchor={trigger ?? null}
-      label={`${label} time`}
+      label={t().common.timeOf(label)}
       width={188}
       onclose={() => (open = false)}
       onkeydown={onMenuKey}
     >
       <div class="menu">
-        <div class="grid" role="group" aria-label="Hours">
+        <div class="grid" role="group" aria-label={t().common.hours}>
           {#each hours as each (each)}
             <button
               type="button"
@@ -82,7 +83,7 @@
           {/each}
         </div>
         <div class="rule" aria-hidden="true"></div>
-        <div class="grid" role="group" aria-label="Minutes">
+        <div class="grid" role="group" aria-label={t().common.minutes}>
           {#each minutes as each (each)}
             <button
               type="button"

@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { locale, t } from '../i18n/i18n.svelte'
   // Categories: a colour per Category, saved at once. A Category's run is
   // keyed by its lowercase name, and its failure shows in its row.
   import { commands, CALENDAR_COLORS, type CategoryColorView } from '../contract'
   import { isPreset } from '../shared/colors'
   import { createPending } from '../shared/pending.svelte'
+
+  const m = $derived(t().preferences.categories)
 
   /** `known` are the Categories on stored Events, `colors` the configured
    * ones, which a pick updates at once. `working` is set while a save runs. */
@@ -32,7 +35,7 @@
     for (const name of [...known, ...colors.map((one) => one.name)]) {
       if (!names.some((seen) => seen.toLowerCase() === name.toLowerCase())) names.push(name)
     }
-    return names.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+    return names.sort((a, b) => a.localeCompare(b, locale(), { sensitivity: 'base' }))
   })
   const colorOf = $derived(new Map(colors.map((one) => [one.name.toLowerCase(), one.color])))
   // A Category without a colour still needs a value for the native picker.
@@ -76,7 +79,7 @@
 </script>
 
 <section class="categories" aria-labelledby="categories-title">
-  <h2 id="categories-title">Categories</h2>
+  <h2 id="categories-title">{m.title}</h2>
   {#if names.length}
     <ul>
       {#each names as category (category.toLowerCase())}
@@ -84,13 +87,13 @@
         {const failure = $derived(pending.failure(key))}
         <li class="category">
           <span class="cname">{category}</span>
-          <div class="swatches" role="group" aria-label={`Colour of ${category}`}>
+          <div class="swatches" role="group" aria-label={t().common.colorOf(category)}>
             {#each CALENDAR_COLORS as swatch (swatch.hex)}
               <button
                 type="button"
                 style="--swatch:{swatch.hex}"
-                aria-label={`Use colour ${swatch.name} for ${category}`}
-                title={swatch.name}
+                aria-label={t().common.useColor(t().common.colors[swatch.name], category)}
+                title={t().common.colors[swatch.name]}
                 aria-pressed={colorOf.get(key) === swatch.hex}
                 aria-disabled={pending.running(key)}
                 onclick={() => pick(category, swatch.hex)}
@@ -99,8 +102,8 @@
             <input
               type="color"
               class={['custom', { active: colorOf.has(key) && !isPreset(colorOf.get(key)) }]}
-              aria-label={`Custom colour for ${category}`}
-              title="Custom colour"
+              aria-label={t().common.customColorFor(category)}
+              title={t().common.customColor}
               value={colorOf.get(key) ?? NEUTRAL_COLOR}
               aria-current={colorOf.has(key) && !isPreset(colorOf.get(key)) ? 'true' : undefined}
               aria-disabled={pending.running(key)}
@@ -109,12 +112,12 @@
             <button
               type="button"
               class="none"
-              aria-label={`No colour for ${category}`}
+              aria-label={m.noColor(category)}
               aria-pressed={!colorOf.has(key)}
               aria-disabled={pending.running(key)}
               onclick={() => pick(category, null)}
             >
-              None
+              {m.none}
             </button>
           </div>
           {#if failure}
@@ -124,6 +127,6 @@
       {/each}
     </ul>
   {:else}
-    <p class="meta">Categories on your Events, and any you give a colour here, are listed here.</p>
+    <p class="meta">{m.empty}</p>
   {/if}
 </section>

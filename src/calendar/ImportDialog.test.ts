@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { ImportReport } from '../contract'
 import { aCalendar, fakeCore, type FakeCore } from '../testing/fake-core'
+import { showLanguage } from '../i18n/i18n.svelte'
 import ImportDialog from './ImportDialog.svelte'
 
 /** The fake serving the current test, closed after it. */
@@ -237,4 +238,25 @@ test('a recovered preview replaces the error', async () => {
   await shown.rerender({ zone: 'Europe/Berlin' })
   expect(await screen.findByText('Lunch')).toBeTruthy()
   expect(screen.queryByText('not a calendar')).toBeNull()
+})
+
+test('the import reads in German, its Events as they are', async () => {
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  serve()
+  render(ImportDialog, {
+    beside: null,
+    file: { name: 'feier.ics', bytes: [1], problem: null },
+    calendars,
+    defaultCalendarId: 1,
+    zone: 'UTC',
+    onclose: () => {},
+  })
+  expect(await screen.findByText('Lunch')).toBeTruthy()
+  expect(screen.getByRole('dialog', { name: 'feier.ics importieren' })).toBeTruthy()
+  expect(screen.getByText('Termin ohne Titel')).toBeTruthy()
+  expect(screen.getByText('18.12.2026 13:00 – 18.12.2026 14:00')).toBeTruthy()
+  // The core words why: that stays English.
+  expect(screen.getByText("a task can't be imported")).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Importieren' }))
+  expect(await screen.findByRole('heading', { name: 'Importiert' })).toBeTruthy()
 })

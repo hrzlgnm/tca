@@ -1,16 +1,14 @@
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   // Subscriptions (#366): public calendars followed by URL. A URL is
   // checked before anything is saved; each row keeps its own failure.
   import { tick } from 'svelte'
-  import {
-    commands,
-    type CalendarView,
-    type SubscriptionPreview,
-    SUBSCRIPTION_KIND_LABELS,
-  } from '../contract'
+  import { commands, type CalendarView, type SubscriptionPreview } from '../contract'
   import CalendarRow from './CalendarRow.svelte'
   import type { Calendars } from './calendars.svelte'
   import { createPending } from '../shared/pending.svelte'
+
+  const m = $derived(t().accounts.subscriptions)
 
   /** `subscribed` are the subscribed Calendars, drawn as rows of the
    * Calendars feature with this feature's own controls last. `working` is
@@ -59,7 +57,7 @@
     formRun(async () => {
       if (!preview) return
       const added = await commands.addSubscription(url, name.trim() || null)
-      pending.notice = `Subscribed to ${added.name}.`
+      pending.notice = m.subscribed(added.name)
       url = name = ''
       preview = null
       await refresh()
@@ -75,9 +73,7 @@
 
   async function unsubscribe(calendar: CalendarView) {
     if (pending.running(calendar.id)) return
-    const ok = window.confirm(
-      `Remove ${calendar.name}? Its Events go; booked Time tracking stays in Clockodo.`,
-    )
+    const ok = window.confirm(m.confirmRemove(calendar.name))
     if (!ok) return
     await pending.runFor(calendar.id, async () => {
       await commands.removeSubscription(calendar.id)
@@ -106,30 +102,29 @@
     {#if subscription?.lastError && !calendar.disabled}
       <button
         type="button"
-        aria-label={`Retry ${calendar.name}`}
+        aria-label={m.retry(calendar.name)}
         aria-disabled={pending.running(calendar.id)}
         onclick={() => retry(calendar)}
       >
-        Retry
+        {t().common.retry}
       </button>
     {/if}
     <button
       type="button"
       class="quiet"
-      aria-label={`Remove ${calendar.name}`}
+      aria-label={t().accounts.remove(calendar.name)}
       aria-disabled={pending.running(calendar.id)}
       onclick={() => unsubscribe(calendar)}
     >
-      Remove
+      {t().common.remove}
     </button>
   </div>
 {/snippet}
 
 <section class="subscriptions" aria-labelledby="subscriptions-title">
-  <h2 id="subscriptions-title">Subscriptions</h2>
+  <h2 id="subscriptions-title">{m.title}</h2>
   <p class="meta">
-    Public calendars followed by URL, such as holidays or a team feed: read-only, refreshed in the
-    background, with no login.
+    {m.help}
   </p>
   {#if subscribed.length}
     <ul class="calendars">
@@ -149,7 +144,7 @@
   >
     <fieldset disabled={pending.busy}>
       <label>
-        Calendar URL
+        {m.url}
         <input
           id="subscription-url"
           bind:value={url}
@@ -158,25 +153,22 @@
           inputmode="url"
           autocomplete="off"
           spellcheck="false"
-          placeholder="https://example.org/calendar.ics or webcal://…"
+          placeholder={m.urlExample}
           required
         />
       </label>
       <label>
-        Name (optional)
-        <input bind:value={name} placeholder="The calendar's own name" />
+        {m.name}
+        <input bind:value={name} placeholder={m.nameExample} />
       </label>
       {#if preview}
         <p class="resolved" role="status">
-          Found: {SUBSCRIPTION_KIND_LABELS[preview.kind]}
-          <strong>{preview.name}</strong>{preview.events === null
-            ? ''
-            : `, ${preview.events} ${preview.events === 1 ? 'Event' : 'Events'}`}. It will be
-          read-only.
+          {m.found(t().common.subscriptionKinds[preview.kind])}
+          <strong>{preview.name}</strong>{m.foundEvents(preview.events ?? null)}
         </p>
-        <button type="submit">Subscribe</button>
+        <button type="submit">{m.subscribe}</button>
       {:else}
-        <button type="submit">Check</button>
+        <button type="submit">{m.check}</button>
       {/if}
     </fieldset>
     {#if pending.error}

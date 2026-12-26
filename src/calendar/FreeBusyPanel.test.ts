@@ -8,6 +8,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import { afterEach, expect, test } from 'vitest'
 import type { FreeBusyView } from '../contract'
 import { fakeCore, type FakeCore } from '../testing/fake-core'
+import { showLanguage } from '../i18n/i18n.svelte'
 import FreeBusyPanel from './FreeBusyPanel.svelte'
 
 let core: FakeCore | undefined
@@ -226,4 +227,12 @@ test('a busy block over a fall-back keeps its written wall extent', async () => 
   )
   const row = await screen.findByRole('group', { name: /^Ann/ })
   expect(row.getAttribute('aria-label')).toContain('busy 01:45–03:15')
+})
+
+test('the finder reads in German when German is active', async () => {
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  await finder(view())
+  expect(await screen.findByRole('group', { name: /^Du \(deine eigenen Termine\)/ })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Nächste freie Zeit' }))
+  expect(await screen.findByText(/^Freie Zeit: /)).toBeTruthy()
 })

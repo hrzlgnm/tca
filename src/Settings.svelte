@@ -9,6 +9,7 @@
 </script>
 
 <script lang="ts">
+  import { t } from './i18n/i18n.svelte'
   import { untrack } from 'svelte'
   import Accounts, { type AccountsFocus } from './Accounts.svelte'
   import LearnedContacts from './preferences/LearnedContacts.svelte'
@@ -23,11 +24,7 @@
     working = $bindable(false),
   }: { tab?: SettingsTab; focus?: AccountsFocus | null; working?: boolean } = $props()
 
-  const TABS: { id: SettingsTab; label: string }[] = [
-    { id: 'preferences', label: 'Preferences' },
-    { id: 'accounts', label: 'Accounts' },
-    { id: 'contacts', label: 'Learned contacts' },
-  ]
+  const TABS: SettingsTab[] = ['preferences', 'accounts', 'contacts']
 
   let open = $state(untrack(() => tab))
   let landing = $state(untrack(() => focus))
@@ -51,7 +48,7 @@
 
   /** The ARIA tabs pattern: arrows wrap around, Home and End jump. */
   function onkeydown(event: KeyboardEvent) {
-    const at = TABS.findIndex((one) => one.id === open)
+    const at = TABS.indexOf(open)
     const to = {
       ArrowRight: (at + 1) % TABS.length,
       ArrowLeft: (at + TABS.length - 1) % TABS.length,
@@ -61,13 +58,13 @@
     if (to === undefined) return
     event.preventDefault()
     if (working) return
-    select(TABS[to].id)
+    select(TABS[to])
     buttons[to]?.focus()
   }
 </script>
 
-<div class="tabs" role="tablist" aria-label="Settings">
-  {#each TABS as { id, label }, at (id)}
+<div class="tabs" role="tablist" aria-label={t().app.settings}>
+  {#each TABS as id, at (id)}
     <button
       type="button"
       role="tab"
@@ -80,7 +77,7 @@
       onclick={() => select(id)}
       {onkeydown}
     >
-      {label}
+      {t().app.tabs[id]}
     </button>
   {/each}
 </div>

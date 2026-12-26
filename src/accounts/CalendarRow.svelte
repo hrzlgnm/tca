@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { locale, t } from '../i18n/i18n.svelte'
   // One Calendar's row: its badges, source and every setting the
   // Calendars feature saves. `children` is the section's own part, drawn
   // last (a Subscription's Retry and Remove).
@@ -13,9 +14,11 @@
     TIMED_REMINDER_OFFSETS,
     reminderOffsetLabel,
   } from '../calendar/reminder-offsets'
-  import { CALENDAR_COLORS, SUBSCRIPTION_KIND_LABELS, type CalendarView } from '../contract'
+  import { CALENDAR_COLORS, type CalendarView } from '../contract'
   import { refusedReminder, type Calendars } from './calendars.svelte'
   import { isPreset } from '../shared/colors'
+
+  const m = $derived(t().accounts.calendar)
 
   let {
     calendar,
@@ -27,40 +30,41 @@
   const failureId = $derived(`calendar-failure-${calendar.id}`)
   const refused = $derived(refusedReminder(failure))
 
-  const timedReminderChoices: Choice<string>[] = [
-    { value: 'off', label: 'Off' },
+  const timedReminderChoices: Choice<string>[] = $derived([
+    { value: 'off', label: m.off },
     ...TIMED_REMINDER_OFFSETS.map((minutes) => ({
       value: String(minutes),
       label: reminderOffsetLabel(minutes, false),
     })),
-    { value: 'custom', label: 'Custom…' },
-  ]
-  const allDayReminderChoices: Choice<string>[] = [
-    { value: 'off', label: 'Off' },
+    { value: 'custom', label: m.custom },
+  ])
+  const allDayReminderChoices: Choice<string>[] = $derived([
+    { value: 'off', label: m.off },
     ...ALL_DAY_REMINDER_OFFSETS.map((minutes) => ({
       value: String(minutes),
       label: reminderOffsetLabel(minutes, true),
     })),
-    { value: 'custom', label: 'Custom…' },
-  ]
+    { value: 'custom', label: m.custom },
+  ])
 
   /** What a Default Reminder offset reads as, in plain words. */
   function reminderSummary(value: string): string {
     const text = value.trim()
-    if (text === '') return 'No default'
+    if (text === '') return m.noDefault
     const minutes = Number(text)
-    if (!Number.isInteger(minutes)) return 'Whole minutes only'
-    if (minutes === 0) return 'At start'
+    if (!Number.isInteger(minutes)) return m.wholeMinutes
+    if (minutes === 0) return t().reminders.atStart
     let rest = Math.abs(minutes)
     const days = Math.floor(rest / 1440)
     rest %= 1440
     const hours = Math.floor(rest / 60)
     rest %= 60
     const parts: string[] = []
-    if (days) parts.push(`${days} day${days === 1 ? '' : 's'}`)
-    if (hours) parts.push(`${hours} h`)
-    if (rest) parts.push(`${rest} min`)
-    return `${parts.join(' ')} ${minutes > 0 ? 'before' : 'after'} start`
+    if (days) parts.push(t().reminders.days(days))
+    if (hours) parts.push(t().reminders.hours(hours))
+    if (rest) parts.push(t().reminders.minutes(rest))
+    const duration = parts.join(' ')
+    return minutes > 0 ? t().reminders.beforeStart(duration) : t().reminders.afterStart(duration)
   }
 
   async function clearDefaultReminder() {
@@ -85,10 +89,12 @@
 
   /** When a Subscription last refreshed, in plain words. */
   function refreshedText(at: string | null | undefined): string {
-    if (!at) return 'Not refreshed yet'
+    if (!at) return m.neverRefreshed
     const when = new Date(at)
-    if (Number.isNaN(when.getTime())) return 'Not refreshed yet'
-    return `Refreshed ${when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`
+    if (Number.isNaN(when.getTime())) return m.neverRefreshed
+    return m.refreshed(
+      when.toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short', hourCycle: 'h23' }),
+    )
   }
 </script>
 
@@ -97,19 +103,22 @@
     <span class="cname">{calendar.name}</span>
     {#if calendar.serverName !== calendar.name}
       <span class="meta">
-        {calendar.subscription ? 'Published name' : 'Server name'}: {calendar.serverName}
+        {calendar.subscription
+          ? m.publishedName(calendar.serverName)
+          : m.serverName(calendar.serverName)}
       </span>
     {/if}
-    {#if calendar.gone}<span class="badge">Gone</span>{/if}
-    {#if calendar.disabled}<span class="badge">Disabled</span>{/if}
-    {#if calendar.hidden}<span class="badge">Hidden</span>{/if}
+    {#if calendar.gone}<span class="badge">{m.gone}</span>{/if}
+    {#if calendar.disabled}<span class="badge">{m.disabled}</span>{/if}
+    {#if calendar.hidden}<span class="badge">{m.hidden}</span>{/if}
     {#if calendar.readOnly}<span class="badge">
-        <span aria-hidden="true"><Icon path={mdiEye} /></span> Read-only
+        <span aria-hidden="true"><Icon path={mdiEye} /></span>
+        {m.readOnly}
       </span>{/if}
   </div>
   {#if calendar.subscription}
     <div class="meta">
-      {SUBSCRIPTION_KIND_LABELS[calendar.subscription.kind]}
+      {t().common.subscriptionKinds[calendar.subscription.kind]}
       · {hostOf(calendar.subscription.url)} · {refreshedText(calendar.subscription.lastRefresh)}
     </div>
   {/if}
@@ -119,18 +128,18 @@
         <input
           type="checkbox"
           checked={!calendar.disabled}
-          aria-label={`Enable ${calendar.name}`}
+          aria-label={m.enable(calendar.name)}
           onchange={(event) => calendars.toggleEnabled(calendar, event.currentTarget)}
         />
-        Enabled
+        {m.enabled}
       </label>
       <form class="row" onsubmit={(e) => (e.preventDefault(), calendars.saveDisplayName(calendar))}>
         <input
-          aria-label={`Display name for ${calendar.name}`}
+          aria-label={m.displayName(calendar.name)}
           placeholder={calendar.serverName}
           bind:value={calendars.displayNames[calendar.id]}
         />
-        <button type="submit">Save</button>
+        <button type="submit">{t().common.save}</button>
       </form>
     </div>
     {#if calendar.readOnly && calendars.reminderDrafts[calendar.id]}
@@ -142,16 +151,16 @@
         onsubmit={(e) => (e.preventDefault(), calendars.saveCalendarReminder(calendar))}
       >
         <div class="reminder-kind">
-          <span>Timed</span>
+          <span>{m.timed}</span>
           <ListPicker
-            label={`Reminder for timed Events in ${calendar.name}`}
+            label={m.timedReminder(calendar.name)}
             choices={timedReminderChoices}
             bind:value={reminder.timed}
           />
           {#if reminder.timed === 'custom'}
             <input
               type="number"
-              aria-label={`Custom minutes for timed Events in ${calendar.name}`}
+              aria-label={m.timedCustom(calendar.name)}
               aria-invalid={refused === 'timed'}
               aria-describedby={refused === 'timed' ? failureId : undefined}
               value={reminder.timedCustom}
@@ -160,16 +169,16 @@
           {/if}
         </div>
         <div class="reminder-kind">
-          <span>All-day</span>
+          <span>{m.allDay}</span>
           <ListPicker
-            label={`Reminder for All-day Events in ${calendar.name}`}
+            label={m.allDayReminder(calendar.name)}
             choices={allDayReminderChoices}
             bind:value={reminder.allDay}
           />
           {#if reminder.allDay === 'custom'}
             <AllDayReminderFields
-              daysLabel={`Custom reminder days before for All-day Events in ${calendar.name}`}
-              timeLabel={`Custom reminder time for All-day Events in ${calendar.name}`}
+              daysLabel={m.allDayCustomDays(calendar.name)}
+              timeLabel={m.allDayCustomTime(calendar.name)}
               errorId={refused === 'allDay' ? failureId : undefined}
               bind:days={reminder.allDayDays}
               bind:time={reminder.allDayTime}
@@ -179,13 +188,13 @@
         <label class="row">
           <input
             type="checkbox"
-            aria-label={`Silence the source's Reminders for ${calendar.name}`}
+            aria-label={m.silenceFor(calendar.name)}
             bind:checked={reminder.silenced}
           />
-          Silence the source's Reminders
+          {m.silence}
         </label>
-        <button type="submit" aria-label={`Save Reminders for ${calendar.name}`}>
-          Save reminders
+        <button type="submit" aria-label={m.saveRemindersFor(calendar.name)}>
+          {m.saveReminders}
         </button>
       </form>
     {/if}
@@ -198,9 +207,9 @@
           <input
             id={`default-reminder-${calendar.id}`}
             type="number"
-            aria-label={`Default Reminder for ${calendar.name}`}
+            aria-label={m.defaultReminder(calendar.name)}
             aria-describedby={`default-reminder-summary-${calendar.id}`}
-            placeholder="No default"
+            placeholder={m.noDefault}
             value={calendars.defaultReminders[calendar.id] ?? ''}
             oninput={(event) =>
               (calendars.defaultReminders[calendar.id] = event.currentTarget.value)}
@@ -208,16 +217,16 @@
           <span id={`default-reminder-summary-${calendar.id}`}>
             {reminderSummary(calendars.defaultReminders[calendar.id] ?? '')}
           </span>
-          <button type="submit" aria-label={`Save Default Reminder for ${calendar.name}`}>
-            Save reminder
+          <button type="submit" aria-label={m.saveDefaultReminder(calendar.name)}>
+            {m.saveReminder}
           </button>
           {#if calendar.defaultReminder !== null}
             <button
               type="button"
-              aria-label={`Clear Default Reminder for ${calendar.name}`}
+              aria-label={m.clearDefaultReminder(calendar.name)}
               onclick={clearDefaultReminder}
             >
-              Clear
+              {m.clear}
             </button>
           {/if}
         </form>
@@ -228,7 +237,7 @@
           name="default-calendar"
           checked={calendar.isDefault}
           aria-disabled={calendars.pending.working}
-          aria-label={`Default for new Events: ${calendar.name}`}
+          aria-label={m.isDefaultFor(calendar.name)}
           onclick={(event) => {
             // Stay focusable and keep arrow-key movement alive:
             // cancel the activation instead of disabling it.
@@ -236,26 +245,26 @@
             else calendars.makeDefault(calendar)
           }}
         />
-        Default for new Events
+        {m.isDefault}
       </label>
     {:else}
       <label class="row">
         <input
           type="checkbox"
           checked={!calendar.hidden}
-          aria-label={`Show ${calendar.name} in the week`}
+          aria-label={m.show(calendar.name)}
           onchange={(event) => calendars.toggleHidden(calendar, event.currentTarget)}
         />
-        Shown in the week
+        {m.shown}
       </label>
     {/if}
-    <div class="swatches" role="group" aria-label={`Colour of ${calendar.name}`}>
+    <div class="swatches" role="group" aria-label={t().common.colorOf(calendar.name)}>
       {#each CALENDAR_COLORS as swatch (swatch.hex)}
         <button
           type="button"
           style="--swatch:{swatch.hex}"
-          aria-label={`Use colour ${swatch.name} for ${calendar.name}`}
-          title={swatch.name}
+          aria-label={t().common.useColor(t().common.colors[swatch.name], calendar.name)}
+          title={t().common.colors[swatch.name]}
           aria-pressed={calendar.color === swatch.hex}
           aria-disabled={calendars.pending.running(calendar.id)}
           onclick={() => calendars.pickColor(calendar, swatch.hex)}
@@ -264,8 +273,8 @@
       <input
         type="color"
         class={['custom', { active: !isPreset(calendar.color) }]}
-        aria-label={`Custom colour for ${calendar.name}`}
-        title="Custom colour"
+        aria-label={t().common.customColorFor(calendar.name)}
+        title={t().common.customColor}
         value={calendar.color}
         aria-current={!isPreset(calendar.color) ? 'true' : undefined}
         aria-disabled={calendars.pending.running(calendar.id)}

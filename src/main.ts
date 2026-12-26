@@ -7,6 +7,7 @@ import './fields.css'
 import App from './App.svelte'
 import { forwardLog } from './contract'
 import { installDragGuard } from './drag-guard'
+import { followLanguage } from './i18n/i18n.svelte'
 import { preloadDictionaries } from './spell/check'
 import { restoreTheme } from './theme'
 
@@ -22,4 +23,5 @@ window.addEventListener('error', forwardUnhandled)
 if ('requestIdleCallback' in window) requestIdleCallback(() => preloadDictionaries())
 else setTimeout(preloadDictionaries, 200)
 
-export default mount(App, { target: document.body })
+// The language first, so that nothing flashes up in another one.
+void followLanguage().then(() => mount(App, { target: document.body }))

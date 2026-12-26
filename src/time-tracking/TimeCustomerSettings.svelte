@@ -2,6 +2,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   import { onMount } from 'svelte'
   import {
     commands,
@@ -21,6 +22,8 @@
   import ListPicker from '../shared/ListPicker.svelte'
   import type { Choice } from '../shared/choice'
   import Spinner from '../Spinner.svelte'
+
+  const m = $derived(t().tracking.customers)
 
   interface CustomerRow extends CustomerBookingPreference {
     available: boolean
@@ -134,7 +137,7 @@
       .catch((err) => {
         if (current !== reads) return
         preferencesLoaded = false
-        error = `Could not load saved booking preferences: ${apiError(err).message}`
+        error = m.loadFailed(apiError(err).message)
       })
       .finally(() => {
         if (current === reads) preferencesLoading = false
@@ -219,15 +222,15 @@
 
   function projectChoices(row: CustomerRow): Choice<string>[] {
     const choices: Choice<string>[] = [
-      { value: 'unset', label: 'No default' },
-      { value: 'no-project', label: 'No project' },
+      { value: 'unset', label: m.noDefault },
+      { value: 'no-project', label: t().tracking.noProject },
     ]
     if (row.projectDefaultSet && row.projectId !== null && !hasProject(row)) {
       choices.push({
         value: `project:${row.projectId}`,
         label: row.awaitingPickers
-          ? `Saved: ${row.project ?? 'Project'}`
-          : `Unavailable: ${row.project ?? 'saved Project'}`,
+          ? m.saved(row.project ?? m.project)
+          : m.unavailable(row.project ?? m.savedProject),
       })
     }
     for (const project of (pickers?.projects ?? []).filter(
@@ -239,13 +242,13 @@
   }
 
   function serviceChoices(row: CustomerRow): Choice<string>[] {
-    const choices: Choice<string>[] = [{ value: 'unset', label: 'No default' }]
+    const choices: Choice<string>[] = [{ value: 'unset', label: m.noDefault }]
     if (row.serviceId !== null && !hasService(row)) {
       choices.push({
         value: `service:${row.serviceId}`,
         label: row.awaitingPickers
-          ? `Saved: ${row.service ?? 'Service'}`
-          : `Unavailable: ${row.service ?? 'saved Service'}`,
+          ? m.saved(row.service ?? m.service)
+          : m.unavailable(row.service ?? m.savedService),
       })
     }
     for (const service of pickers?.services ?? []) {
@@ -306,49 +309,43 @@
     )
   const hasService = (row: CustomerRow) =>
     !!pickers?.services.some((service) => service.id === row.serviceId)
-  const colorName = (code: number | null) => timeCustomerColorName(code) ?? 'No color'
+  const colorName = (code: number | null) => timeCustomerColorName(code) ?? m.noColor
 </script>
 
 <section class="customer-settings" aria-labelledby="customer-settings-title">
-  <h3 id="customer-settings-title">Customers</h3>
+  <h3 id="customer-settings-title">{m.title}</h3>
   <p class="hint">
-    Colors and booking choices are stored on this device for this Clockodo login. Project and
-    Service assignments are checked again when booking.
+    {m.help}
   </p>
   {#if preferencesLoading || colorsLoading || savingColor}
     <p class="loading" role="status">
       <Spinner size="0.9rem" />
-      {savingColor
-        ? 'Saving customer color…'
-        : colorsLoading
-          ? 'Loading customer colors…'
-          : 'Loading customer choices…'}
+      {savingColor ? m.savingColor : colorsLoading ? m.loadingColors : m.loadingChoices}
     </p>
   {/if}
   {#if pickersPending && !preferencesLoading && !colorsLoading && !savingColor && savingCustomer === null}
     <p class="loading" role="status">
       <Spinner size="0.9rem" />
-      Loading current Clockodo choices…
+      {m.loadingPickers}
     </p>
   {/if}
   {#if !customerColors.length && !colorsLoading && !colorStatusError}
-    <p class="hint">Customer color choices appear after the first Time-entry refresh.</p>
+    <p class="hint">{m.colorsLater}</p>
   {/if}
   {#if pickerError}
     <p class="error" role="alert">
-      Could not load current Clockodo choices: {pickerError}. Existing defaults can still be
-      cleared.
+      {m.pickersFailed(pickerError)}
     </p>
-    <button type="button" class="retry" onclick={() => void refresh()}>Retry picker choices</button>
+    <button type="button" class="retry" onclick={() => void refresh()}>{m.retryPickers}</button>
   {/if}
   {#if error}
     <p class="error" role="alert">{error}</p>
     {#if !preferencesLoaded}
-      <button type="button" class="retry" onclick={() => void refresh()}>Retry settings</button>
+      <button type="button" class="retry" onclick={() => void refresh()}>{m.retrySettings}</button>
     {/if}
   {/if}
   {#if savingCustomer !== null}
-    <p class="hint" role="status">Saving customer booking preference…</p>
+    <p class="hint" role="status">{m.savingPreference}</p>
   {/if}
 
   {#if rows.length}
@@ -357,12 +354,12 @@
         <fieldset class="customer">
           <legend>{row.customer}</legend>
           {#if !row.available && !row.awaitingPickers}
-            <p class="hint">This Customer is no longer in Clockodo’s bookable list.</p>
+            <p class="hint">{m.notBookable}</p>
           {/if}
           <label class="hidden-from-picker">
             <input
               type="checkbox"
-              aria-label="Hide {row.customer} from booking picker"
+              aria-label={m.hideFor(row.customer)}
               checked={row.hiddenFromPicker}
               disabled={!preferencesLoaded ||
                 (!row.available && !row.configured) ||
@@ -380,13 +377,11 @@
                 )
               }}
             />
-            Hide from booking picker
+            {m.hide}
           </label>
           <details class="customer-choices" open={!row.hiddenFromPicker}>
             <summary>
-              {row.hiddenFromPicker
-                ? 'Show color and booking choices'
-                : 'Color and booking choices'}
+              {row.hiddenFromPicker ? m.showChoices : m.choices}
             </summary>
             {#if row.color}
               <div class="customer-color">
@@ -396,24 +391,26 @@
                   style:background={timeCustomerColorHex(row.color.colorCode) ?? 'var(--muted)'}
                 ></span>
                 <span class="customer-name">
-                  <span>Customer color</span>
+                  <span>{m.color}</span>
                   <small>
-                    Current: {row.color.overrideColor != null
-                      ? `tca override · ${colorName(row.color.overrideColor)}`
-                      : row.color.clockodoColor != null
-                        ? `Clockodo · ${colorName(row.color.clockodoColor)}`
-                        : 'No Clockodo color'}
+                    {m.current(
+                      row.color.overrideColor != null
+                        ? m.override(colorName(row.color.overrideColor))
+                        : row.color.clockodoColor != null
+                          ? `Clockodo · ${colorName(row.color.clockodoColor)}`
+                          : m.noClockodoColor,
+                    )}
                   </small>
                 </span>
-                <div class="color-options" role="group" aria-label="Colors for {row.customer}">
+                <div class="color-options" role="group" aria-label={m.colorsFor(row.customer)}>
                   {#each TIME_CUSTOMER_COLORS as color (color.code)}
                     <button
                       type="button"
                       class="color-option"
                       style="--color: {color.hex}"
-                      aria-label="{color.name} for {row.customer}"
+                      aria-label={m.colorFor(colorName(color.code), row.customer)}
                       aria-pressed={row.color.overrideColor === color.code}
-                      title={color.name}
+                      title={colorName(color.code)}
                       disabled={colorBusy ||
                         colorsLoading ||
                         !!colorStatusError ||
@@ -423,8 +420,8 @@
                   {/each}
                   <input
                     type="color"
-                    aria-label="Custom color for {row.customer}"
-                    title="Custom color"
+                    aria-label={m.customFor(row.customer)}
+                    title={m.custom}
                     value={timeCustomerColorHex(row.color.colorCode) ?? '#808080'}
                     disabled={colorBusy ||
                       colorsLoading ||
@@ -439,7 +436,7 @@
                   <button
                     type="button"
                     class="reset-color"
-                    aria-label="Use Clockodo's color for {row.customer}"
+                    aria-label={m.useClockodoFor(row.customer)}
                     disabled={colorBusy ||
                       colorsLoading ||
                       !!colorStatusError ||
@@ -447,7 +444,7 @@
                       row.color.overrideColor === null}
                     onclick={() => void onChooseCustomerColor(row.customerId, null)}
                   >
-                    Use Clockodo's color
+                    {m.useClockodo}
                   </button>
                 </div>
               </div>
@@ -455,9 +452,9 @@
 
             <div class="booking-defaults">
               <div class="booking-field">
-                <span>Default Project</span>
+                <span>{m.defaultProject}</span>
                 <ListPicker
-                  label="Default Project for {row.customer}"
+                  label={m.defaultProjectFor(row.customer)}
                   choices={projectChoices(row)}
                   bind:value={projectDrafts[row.customerId]}
                   disabled={bookingDisabled(row)}
@@ -468,21 +465,21 @@
                 <button
                   type="button"
                   class="clear"
-                  aria-label="Clear Project default for {row.customer}"
+                  aria-label={m.clearProjectFor(row.customer)}
                   disabled={savingCustomer !== null || preferencesLoading || pickersLoading}
                   onclick={() =>
                     save(row.customerId, () =>
                       commands.clearCustomerBookingProjectDefault(row.customerId),
                     )}
                 >
-                  Clear Project default
+                  {m.clearProject}
                 </button>
               {/if}
 
               <div class="booking-field">
-                <span>Default Service</span>
+                <span>{m.defaultService}</span>
                 <ListPicker
-                  label="Default Service for {row.customer}"
+                  label={m.defaultServiceFor(row.customer)}
                   choices={serviceChoices(row)}
                   bind:value={serviceDrafts[row.customerId]}
                   disabled={bookingDisabled(row)}
@@ -493,14 +490,14 @@
                 <button
                   type="button"
                   class="clear"
-                  aria-label="Clear Service default for {row.customer}"
+                  aria-label={m.clearServiceFor(row.customer)}
                   disabled={savingCustomer !== null || preferencesLoading || pickersLoading}
                   onclick={() =>
                     save(row.customerId, () =>
                       commands.clearCustomerBookingServiceDefault(row.customerId),
                     )}
                 >
-                  Clear Service default
+                  {m.clearService}
                 </button>
               {/if}
             </div>
@@ -509,7 +506,7 @@
       {/each}
     </div>
   {:else if !preferencesLoading && !pickersLoading && !pickerError}
-    <p class="hint">No bookable Customers are available.</p>
+    <p class="hint">{m.none}</p>
   {/if}
 </section>
 

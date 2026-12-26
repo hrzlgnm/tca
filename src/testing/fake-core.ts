@@ -195,6 +195,7 @@ const defaults = (): FakeOverrides => ({
   quit: null,
   get_autostart: false,
   get_reminder_sound: true,
+  get_language: { preference: 'system', locale: 'en-GB' },
   get_category_colors: [],
   list_known_categories: [],
   list_attendee_suggestions: [],

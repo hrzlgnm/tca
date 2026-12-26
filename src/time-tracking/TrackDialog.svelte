@@ -13,6 +13,7 @@
      service is available (#127) the service step collapses on forward
      arrival and that service is preselected, shown in the confirm. -->
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   import { tick, untrack } from 'svelte'
   import {
     commands,
@@ -49,7 +50,6 @@
     allowedServices,
     choiceOfEntry,
     coveredEntries,
-    coveredEntryWord,
     entryLabel,
     entryReadOnlyReason,
     overlapText,
@@ -66,6 +66,8 @@
     type Step,
     type TrackTarget,
   } from './track'
+
+  const m = $derived(t().tracking.entry)
 
   let {
     anchor,
@@ -342,9 +344,9 @@
     // An entry that may not change where it is says so itself (`reason`);
     // any other span, moved or copied, is checked where it lands.
     if (!(entryTarget?.apply === 'update' && entryTarget.reason)) {
-      if (tracker?.needsLogin) return 'Clockodo needs login: reconnect before booking.'
+      if (tracker?.needsLogin) return m.needsLoginToBook
       const lock = tracker?.editLock
-      if (lock && day && day < lock) return `Entries before ${lock} are locked by the edit lock.`
+      if (lock && day && day < lock) return `${m.lockedBefore(lock)}.`
     }
     if (!times) return null
     // Work never lands on a non-working Absence (#128), the same rule as
@@ -356,7 +358,10 @@
         ? blockingAbsence(absences, entryTarget.entry.start, entryTarget.entry.end, zone)
         : null
     return landsOn && landsOn.id !== alreadyOn?.id
-      ? `Cannot book work on ${absenceSpanText(landsOn)}: ${absenceTypeLabel(landsOn.absenceType)}`
+      ? t().tracking.absences.blocksWork(
+          absenceSpanText(landsOn),
+          absenceTypeLabel(landsOn.absenceType),
+        )
       : null
   })
   /** Whether the span was ever refused: the confirm view then shows its
@@ -467,7 +472,7 @@
         })
         .catch((err) => {
           listFailures = { ...listFailures, preferences: true }
-          preferenceError = `Customer booking preferences could not be loaded: ${apiError(err).message}`
+          preferenceError = m.preferencesFailed(apiError(err).message)
         })
     }
   }
@@ -718,14 +723,14 @@
     !userPicked && !!(suggestion ?? lastUsed ?? entryChoice) && !changing,
   )
   /** Where a suggestion came from: the Event's Leading Category. */
-  const mappingNote = `Mapping from Category ${category}`
+  const mappingNote = $derived(m.mapping(category ?? ''))
   /** The confirm line's note under the choice: why this service, if the
    * suggestion or last-used choice named a different one. */
   const confirmNote = $derived.by(() => {
     if (suggestion) {
-      return serviceId !== suggestion.choice.serviceId ? 'Only available service' : mappingNote
+      return serviceId !== suggestion.choice.serviceId ? m.onlyService : mappingNote
     }
-    if (lastUsed && serviceId !== lastUsed.serviceId) return 'Only available service'
+    if (lastUsed && serviceId !== lastUsed.serviceId) return m.onlyService
     return null
   })
 
@@ -751,7 +756,7 @@
         : step === 'project'
           ? [
               ...pickers.projects.filter((one) => one.customerId === customerId),
-              { id: null, name: 'No project' },
+              { id: null, name: t().tracking.noProject },
             ]
           : step === 'subproject'
             ? pickers.subprojects.filter((one) => one.projectId === projectId)
@@ -861,9 +866,7 @@
     if (project) {
       projectId = project.id
     } else {
-      notePreference(
-        `Saved Project ${preference.project ?? 'unknown'} is unavailable; choose a Project.`,
-      )
+      notePreference(m.projectUnavailable(preference.project ?? null))
     }
   }
 
@@ -897,9 +900,7 @@
       serviceId = service.id
       billable = defaultBillable()
     } else {
-      notePreference(
-        `Saved Service ${preference.service ?? 'unknown'} is unavailable for this Customer, Project and Subproject.`,
-      )
+      notePreference(m.serviceUnavailable(preference.service ?? null))
     }
   }
 
@@ -1223,7 +1224,7 @@
 
 {#snippet deleteEntryButton()}
   {#if entryTarget?.apply === 'update'}
-    <button type="button" class="delete" onclick={remove}>Delete</button>
+    <button type="button" class="delete" onclick={remove}>{t().common.delete}</button>
   {/if}
 {/snippet}
 
@@ -1231,8 +1232,8 @@
      Retry, or the next open, never a loop (#243). -->
 {#snippet retryButton()}
   {#if listsFailed}
-    <button type="button" onclick={() => onclose()}>Close</button>
-    <button type="button" onclick={retryLists}>Retry</button>
+    <button type="button" onclick={() => onclose()}>{t().common.close}</button>
+    <button type="button" onclick={retryLists}>{t().common.retry}</button>
   {/if}
 {/snippet}
 
@@ -1240,13 +1241,13 @@
   <!-- The label does not wrap the field: the spelling attachment puts the AI
        button beside it, and a button inside a label would join its name. -->
   <div class="description">
-    <label for="track-description">Description</label>
+    <label for="track-description">{m.description}</label>
     <textarea
       id="track-description"
       rows={3}
       bind:this={descriptionInput}
       bind:value={text}
-      placeholder="What did you work on?"
+      placeholder={m.descriptionExample}
       {@attach focusIfIdle}
       {@attach spellcheck}></textarea>
   </div>
@@ -1265,9 +1266,9 @@
           bind:checked={deleteCovered}
           disabled={busy}
         />
-        Delete {shownCovered.length} covered Time {coveredEntryWord(shownCovered.length)}
+        {m.deleteCovered(shownCovered.length)}
       </label>
-      <ul aria-label="Covered Time entries">
+      <ul aria-label={m.covered}>
         {#each shownCovered as one (one.id)}
           <li>
             {duration(Date.parse(one.end) - Date.parse(one.start))} · {clock(one.start)}–{clock(
@@ -1287,32 +1288,32 @@
   <div class="when">
     <input
       type="date"
-      aria-label="Day"
+      aria-label={m.day}
       value={day}
       oninput={(event) => setDay(event.currentTarget.value)}
     />
-    <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
+    <TimeField label={m.start} bind:value={from} onpick={(v) => pickedTime('start', v)} />
     {#if mapped}
-      <input type="date" aria-label="End date" bind:value={toDay} min={day} />
+      <input type="date" aria-label={m.endDate} bind:value={toDay} min={day} />
     {/if}
-    <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
+    <TimeField label={m.end} bind:value={to} onpick={(v) => pickedTime('end', v)} />
     <span class="muted length">{duration(length)}</span>
   </div>
   <label class="billable">
     <input type="checkbox" bind:checked={billable} onchange={() => (billablePicked = true)} />
-    Billable <kbd>Alt B</kbd>
+    {t().tracking.billable} <kbd>Alt B</kbd>
   </label>
 {/snippet}
 
 <Popover
   {anchor}
   label={mapped
-    ? 'Track in Clockodo'
+    ? m.track
     : entryTarget
       ? entryTarget.apply === 'update'
-        ? 'Edit a Time entry in Clockodo'
-        : 'Copy a Time entry in Clockodo'
-      : 'Book a Time entry in Clockodo'}
+        ? m.edit
+        : m.copy
+      : m.book}
   width={380}
   {onclose}
 >
@@ -1320,11 +1321,12 @@
   <div class="track" bind:this={trackElement} {onkeydown} tabindex="-1" {@attach focusIfEmpty}>
     {#if entryTarget?.reason && entryTarget.apply === 'update'}
       <p class="path">
-        {entryTarget.entry.customer} › <b>{entryTarget.entry.project ?? 'No project'}</b> ›
+        {entryTarget.entry.customer} › <b>{entryTarget.entry.project ?? t().tracking.noProject}</b>
+        ›
         <b>{entryTarget.entry.service}</b>
       </p>
       <p class="muted">
-        {wallAt(entryTarget.entry.start, zone).slice(0, 10)} · {clock(
+        {t().common.numericDate(wallAt(entryTarget.entry.start, zone).slice(0, 10))} · {clock(
           entryTarget.entry.start,
         )}–{clock(entryTarget.entry.end)}{#if entryTarget.entry.billable}
           <Billable />{/if}
@@ -1332,12 +1334,12 @@
       </p>
       <p class="warn" role="note">{entryTarget.reason}</p>
       <div class="actions">
-        <button type="button" onclick={() => onclose()}>Close</button>
+        <button type="button" onclick={() => onclose()}>{t().common.close}</button>
       </div>
     {:else if confirmOnly && (suggestion || lastUsed || entryChoice)}
       {#if names.customer && names.service}
         <p class="path">
-          {names.customer} › <b>{names.project ?? 'No project'}</b>{#if names.subproject}
+          {names.customer} › <b>{names.project ?? t().tracking.noProject}</b>{#if names.subproject}
             › {names.subproject}{/if} › <b>{names.service}</b>
         </p>
         <p class="muted">
@@ -1350,18 +1352,18 @@
           {@render whenFields()}
         {/if}
       {:else}
-        {#if !listsFailed && !refusal}<p class="muted" role="status">Asking Clockodo…</p>{/if}
+        {#if !listsFailed && !refusal}<p class="muted" role="status">{m.asking}</p>{/if}
         {@render whenFields()}
       {/if}
       <!-- An entry being edited opens on its text, editable at once (#519):
            the description's own focus attachment claims the opening focus. -->
       {@render descriptionField()}
       {#if !pickers && !listsFailed && names.customer && names.service}
-        <p class="muted" role="status">Waiting for Clockodo’s choices before booking…</p>
+        <p class="muted" role="status">{m.waiting}</p>
       {/if}
       {#if confirmNote}<p class="muted">{confirmNote}</p>{/if}
       {#if entryTarget?.reason && entryTarget.apply === 'create'}<p class="warn" role="note">
-          {entryTarget.reason} Copying it here will be refused.
+          {m.copyRefused(entryTarget.reason)}
         </p>{/if}
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
       {@render coveredField()}
@@ -1369,11 +1371,11 @@
         {@render deleteEntryButton()}
         {@render retryButton()}
         {#if pickers}
-          <button type="button" onclick={change}>Change…<kbd>c</kbd></button>
+          <button type="button" onclick={change}>{m.change}<kbd>c</kbd></button>
         {/if}
         {#if pickers}
           <button type="button" class="book" disabled={!bookable || !choice} onclick={book}>
-            {entryTarget?.apply === 'update' ? 'Save' : 'Book'}<kbd>Enter</kbd>
+            {entryTarget?.apply === 'update' ? t().common.save : m.bookAction}<kbd>Enter</kbd>
           </button>
         {/if}
       </div>
@@ -1387,14 +1389,15 @@
             disabled={i > stepAt}
             onclick={() => jump(i)}
           >
-            {i < stepAt ? (name ?? (each === 'project' ? 'No project' : each)) : each}
+            {i < stepAt
+              ? (name ?? (each === 'project' ? t().tracking.noProject : m.steps[each]))
+              : m.steps[each]}
           </button>
         {/each}
       </div>
       {#if hiddenRememberedCustomer && !showHiddenCustomers}
         <p class="warn" role="note">
-          The remembered Customer {hiddenRememberedName} is hidden from the booking picker. Choose another
-          Customer or unhide it in Time tracker settings.
+          {m.hiddenRemembered(hiddenRememberedName)}
         </p>
       {/if}
       {#each preferenceNotices as notice (notice)}
@@ -1412,31 +1415,30 @@
               disabled={hiddenLoading}
               onchange={(event) => checkShowHiddenCustomers(event.currentTarget)}
             />
-            Show hidden Customers
+            {m.showHidden}
           </label>
         {/if}
         <input
           bind:value={query}
           bind:this={searchInput}
-          placeholder="Search {step}…"
-          aria-label="Search {step}"
+          placeholder="{m.search(m.steps[step])}…"
+          aria-label={m.search(m.steps[step])}
           {@attach focus}
         />
         <ul>
           {#each options as option, i (option.id ?? 'none')}
             <li>
               <button type="button" class={{ first: i === 0 }} onclick={() => pick(option.id)}>
-                {option.name}{#if option.hidden}<span> · hidden</span>{/if}
+                {option.name}{#if option.hidden}<span> · {m.hidden}</span>{/if}
               </button>
             </li>
           {:else}
             {#if noService}
               <li class="muted">
-                No service is available for this choice — assign one in Clockodo or pick another
-                customer.
+                {m.noService}
               </li>
             {:else}
-              <li class="muted">Nothing matches</li>
+              <li class="muted">{m.noMatch}</li>
             {/if}
           {/each}
         </ul>
@@ -1445,24 +1447,24 @@
         {@render whenFields()}
         {#if suggestion}
           <p class="muted">
-            {changed ? 'Updates the stored mapping' : mappingNote}
+            {changed ? m.updatesMapping : mappingNote}
           </p>
         {/if}
         {#if entryTarget?.reason && entryTarget.apply === 'create'}<p class="warn" role="note">
-            {entryTarget.reason} Copying it here will be refused.
+            {m.copyRefused(entryTarget.reason)}
           </p>{/if}
         {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
         {@render coveredField()}
         <div class="actions">
           {@render deleteEntryButton()}
           <button type="button" class="book" disabled={!bookable} onclick={book}>
-            {entryTarget?.apply === 'update' ? 'Save' : 'Book'}<kbd>Enter</kbd>
+            {entryTarget?.apply === 'update' ? t().common.save : m.bookAction}<kbd>Enter</kbd>
           </button>
         </div>
       {/if}
     {:else}
       {@render descriptionField()}
-      {#if !listsFailed && !refusal}<p class="muted" role="status">Asking Clockodo…</p>{/if}
+      {#if !listsFailed && !refusal}<p class="muted" role="status">{m.asking}</p>{/if}
       {@render whenFields()}
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
       {@render coveredField()}
@@ -1470,7 +1472,7 @@
         {@render deleteEntryButton()}
         {@render retryButton()}
         {#if tracker?.needsLogin && !listsFailed}
-          <button type="button" onclick={() => onclose()}>Close</button>
+          <button type="button" onclick={() => onclose()}>{t().common.close}</button>
         {/if}
       </div>
     {/if}

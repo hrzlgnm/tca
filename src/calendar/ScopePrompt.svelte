@@ -8,17 +8,14 @@
 <script lang="ts" module>
   import type { Scope } from '../contract'
 
-  export const SCOPES: { scope: Scope; label: string }[] = [
-    { scope: 'thisOne', label: 'This one' },
-    { scope: 'thisAndFollowing', label: 'This and following' },
-    { scope: 'all', label: 'All' },
-  ]
+  export const SCOPES: Scope[] = ['thisOne', 'thisAndFollowing', 'all']
 
   /** Every scope the core applies (decision #8). */
   export const AVAILABLE: Scope[] = ['thisOne', 'thisAndFollowing', 'all']
 </script>
 
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   import { untrack } from 'svelte'
   let {
     title,
@@ -34,13 +31,13 @@
 
   // Only the offered scopes render, numbered as offered: on a Series'
   // first Occurrence there is no "this and following" to number past.
-  const shown = SCOPES.filter(({ scope }) => available.includes(scope))
+  const shown = SCOPES.filter((scope) => available.includes(scope))
   let chosen = $state(untrack(() => 0))
   function next(i: number, by: 1 | -1) {
     return (i + by + shown.length) % shown.length
   }
   function pick(i: number) {
-    if (shown[i]) onpick(shown[i].scope)
+    if (shown[i]) onpick(shown[i])
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -69,7 +66,7 @@
   {@attach focus}
 >
   <div class="title">{title}</div>
-  {#each shown as { scope, label }, i (scope)}
+  {#each shown as scope, i (scope)}
     <div
       id="scope-{i}"
       role="option"
@@ -80,10 +77,14 @@
       onclick={() => pick(i)}
       onkeydown={() => {}}
     >
-      <span>{label}</span><kbd>{i + 1}</kbd>
+      <span>{t().calendar.scopes[scope]}</span><kbd>{i + 1}</kbd>
     </div>
   {/each}
-  <div class="keys"><kbd>Enter</kbd> apply · <kbd>Esc</kbd> take back</div>
+  <div class="keys">
+    <kbd>Enter</kbd>
+    {t().calendar.scopeKeys.apply} · <kbd>Esc</kbd>
+    {t().calendar.scopeKeys.back}
+  </div>
 </div>
 
 <style>

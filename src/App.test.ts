@@ -4,6 +4,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import App from './App.svelte'
+import { showLanguage } from './i18n/i18n.svelte'
 import { aCalendar, fakeCore, type FakeCore, type FakeOverrides } from './testing/fake-core'
 
 const account = {
@@ -715,4 +716,14 @@ test('Accounts stay open while the Time tracker is connecting', async () => {
 
   answer({ email: 'ada@example.org', userName: 'Ada', needsLogin: false })
   await vi.waitFor(() => expect(back.disabled).toBe(false))
+})
+
+test('first-run setup reads in German when German is active', async () => {
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  serve([])
+  render(App)
+  expect(await screen.findByRole('button', { name: 'Wochenansicht öffnen' })).toBeTruthy()
+  expect(screen.getByText('Clockodo allein genügt: Der Kalender ist optional.')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Weiter' })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: 'Verbinden' })).toBeTruthy()
 })

@@ -4,9 +4,12 @@
 <!-- One learned contact: its name and email address, edited in place
      and saved together, or deleted. -->
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   import { tick } from 'svelte'
   import { commands, type LearnedContactView } from '../contract'
   import type { Pending } from '../shared/pending.svelte'
+
+  const m = $derived(t().preferences.contacts)
 
   let {
     contact,
@@ -32,7 +35,7 @@
   const failure = $derived(pending.failure(id))
 
   // The same address may be a contact of several Calendars.
-  const label = $derived(`${contact.email} in ${contact.calendarName}`)
+  const label = $derived(m.contactIn(contact.email, contact.calendarName))
 
   async function run(step: () => Promise<void>) {
     if (pending.running(id)) return
@@ -57,9 +60,7 @@
     })
 
   async function remove() {
-    const ok = window.confirm(
-      `Delete ${label}? It comes back only if you invite this address again.`,
-    )
+    const ok = window.confirm(m.confirmDelete(label))
     if (!ok) return
     await run(async () => {
       await commands.deleteLearnedContact(contact.calendarId, contact.email)
@@ -72,10 +73,10 @@
   <form onsubmit={(event) => (event.preventDefault(), save())}>
     <fieldset disabled={pending.running(id)}>
       <label>
-        Name
+        {m.name}
         <input
           type="text"
-          aria-label={`Name of ${label}`}
+          aria-label={m.nameOf(label)}
           autocomplete="off"
           spellcheck="false"
           value={name}
@@ -83,11 +84,11 @@
         />
       </label>
       <label>
-        Email address
+        {m.email}
         <input
           type="text"
           inputmode="email"
-          aria-label={`Email address of ${label}`}
+          aria-label={m.emailOf(label)}
           autocomplete="off"
           autocapitalize="off"
           spellcheck="false"
@@ -95,11 +96,11 @@
           oninput={(event) => (emailDraft = event.currentTarget.value)}
         />
       </label>
-      <button type="submit" aria-label={`Save ${label}`}>Save</button>
-      <button type="button" class="quiet delete" aria-label={`Delete ${label}`} onclick={remove}>
-        Delete
+      <button type="submit" aria-label={m.save(label)}>{t().common.save}</button>
+      <button type="button" class="quiet delete" aria-label={m.delete(label)} onclick={remove}>
+        {t().common.delete}
       </button>
-      {#if contact.edited}<span class="badge">Edited</span>{/if}
+      {#if contact.edited}<span class="badge">{m.edited}</span>{/if}
     </fieldset>
   </form>
   {#if failure}<p class="error" role="alert">{failure.message}</p>{/if}

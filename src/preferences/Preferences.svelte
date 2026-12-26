@@ -1,12 +1,14 @@
 <!-- Copyright 2026 hrzlgnm -->
 <!-- SPDX-License-Identifier: MIT -->
 
-<!-- What belongs to this installation rather than to an Account: Category
-     colours, Known words and the Reminder sound. -->
+<!-- What belongs to this installation rather than to an Account: the
+     language, Category colours, Known words and the Reminder sound. -->
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   import { onMount } from 'svelte'
   import Categories from './Categories.svelte'
   import KnownWords from './KnownWords.svelte'
+  import LanguageChoice from './LanguageChoice.svelte'
   import ReminderSound from './ReminderSound.svelte'
   import '../shared/settings-section.css'
   import {
@@ -28,8 +30,9 @@
   let categoriesWorking = $state(false)
   let knownWordsWorking = $state(false)
   let reminderSoundWorking = $state(false)
+  let languageWorking = $state(false)
   $effect(() => {
-    working = categoriesWorking || knownWordsWorking || reminderSoundWorking
+    working = languageWorking || categoriesWorking || knownWordsWorking || reminderSoundWorking
   })
 
   // Reads can finish out of order; only the newest may set the list.
@@ -63,11 +66,13 @@
 </script>
 
 <section class="settings-section compact" aria-labelledby="preferences-title">
-  <h1 id="preferences-title">Preferences</h1>
+  <h1 id="preferences-title">{t().preferences.title}</h1>
 
   {#if readError}
     <p class="error" role="alert">{readError.message}</p>
   {/if}
+
+  <LanguageChoice bind:working={languageWorking} />
 
   <ReminderSound bind:working={reminderSoundWorking} />
 

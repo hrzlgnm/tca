@@ -9,6 +9,7 @@
 // only edits the input's value and fires its normal input event.
 
 import { mdiCreation } from '@mdi/js'
+import { tick, untrack } from 'svelte'
 import type { Attachment } from 'svelte/attachments'
 import { commands, type SpellingSuggestion } from '../contract'
 import {
@@ -22,6 +23,7 @@ import {
   suggestFor,
 } from './check'
 import { isKnownWord, onKnownWordsChange, rememberKnownWord } from './known'
+import { onLanguageChange, t } from '../i18n/i18n.svelte'
 
 interface Flag {
   /** Character (code point) indices, like the core's. */
@@ -160,7 +162,6 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   const menu = document.createElement('ul')
   menu.className = 'spell-menu'
   menu.setAttribute('role', 'listbox')
-  menu.setAttribute('aria-label', 'Spelling suggestions')
   menu.id = `spell-menu-${++optionIds}`
   menu.hidden = true
   input.setAttribute('aria-haspopup', 'listbox')
@@ -181,7 +182,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   }
 
   // Session state: dismissals last as long as this field's attachment.
-  const name = fieldName(input)
+  let name = ''
   const dismissed = new Set<string>()
   /** The model's flags for the current text, or null while it has none. */
   let fromModel: Flag[] | null = null
@@ -328,7 +329,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     const suggestions = opened.suggestions ?? []
     const options = [
       ...suggestions.map((suggestion) => ({ label: suggestion, ignore: false })),
-      { label: 'Ignore', ignore: true },
+      { label: t().spelling.ignore, ignore: true },
     ]
     menu.replaceChildren(
       ...options.map((option, index) => {
@@ -490,8 +491,8 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
 
   /** The button's name in words: which field it checks, and what it is doing. */
   function aiLabel(busy: boolean): string {
-    const action = busy ? 'Checking' : 'Check'
-    return name ? `${action} ${name} spelling with AI` : `${action} spelling with AI`
+    const m = t().spelling
+    return busy ? m.checkingWithAi(name) : m.checkWithAi(name)
   }
 
   /** Shows the button's state in words, not just in looks: which field it
@@ -594,6 +595,18 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     close()
     render()
   })
+  /** Rewords what is drawn here: not by effect, which would rebuild the field. */
+  function relabel(): void {
+    name = fieldName(input)
+    menu.setAttribute('aria-label', t().spelling.suggestions)
+    updateAi()
+    if (opened) renderMenu()
+  }
+  untrack(relabel)
+  const stopLanguage = onLanguageChange(
+    // Once the field's own label has changed too.
+    () => void tick().then(() => destroyed || relabel()),
+  )
   input.addEventListener('input', onInput)
   input.addEventListener('scroll', onScroll)
   input.addEventListener('click', onClick)
@@ -604,6 +617,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   return () => {
     destroyed = true
     stopKnownWords()
+    stopLanguage()
     input.removeEventListener('input', onInput)
     input.removeEventListener('scroll', onScroll)
     input.removeEventListener('click', onClick)

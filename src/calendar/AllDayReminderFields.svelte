@@ -5,6 +5,9 @@
      time, shared by the Event editor and the Accounts Calendar Reminder row.
      It holds string drafts; `parseAllDayReminder` makes them an offset. -->
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
+
+  const m = $derived(t().reminders)
   let {
     days = $bindable(),
     time = $bindable(),
@@ -39,7 +42,7 @@
     aria-describedby={errorId}
     {onkeydown}
   />
-  <span aria-hidden="true">{Number(days) === 1 ? 'day' : 'days'} before, at</span>
+  <span aria-hidden="true">{m.daysBeforeAt(Number(days))}</span>
   <!-- Text, not `type="time"`: WebKitGTK shows that one in the locale's
        clock, so with AM/PM under en_US, and `lang` does not change it.
        Nor `TimeField`, whose quarter-hour menu cannot take any minute.
@@ -47,7 +50,7 @@
   <input
     class="time"
     type="text"
-    placeholder="HH:MM"
+    placeholder={m.clockFormat}
     autocomplete="off"
     aria-label={timeLabel}
     aria-invalid={errorId !== undefined}
@@ -55,7 +58,7 @@
     bind:value={time}
     {onkeydown}
   />
-  <span id={hintId} hidden>24-hour time, HH:MM</span>
+  <span id={hintId} hidden>{m.clockHint}</span>
 </span>
 
 <style>
