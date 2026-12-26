@@ -1207,6 +1207,146 @@ fn a_description_is_stored_as_v3_and_read_back() {
     );
 }
 
+/// Every kind of change survives the Store. One whose payload misses
+/// something it can't do without is unreadable, never half-read.
+#[test]
+fn every_intent_is_read_back_whole_or_not_at_all() {
+    use tca_core::ical::{Changes, Edit, Patch};
+    use tca_core::intent::{Back, Intent, SplitPhase};
+    let parse = |raw: &str| EventResource::parse(raw.as_bytes()).unwrap();
+    let patch = Patch::between(
+        &parse(STANDUP),
+        &parse(&STANDUP.replace("SUMMARY:Standup", "SUMMARY:Daily")),
+    );
+    assert_ne!(patch, Patch::default());
+    let retitled = || Changes {
+        summary: Some("Daily".into()),
+        ..Changes::default()
+    };
+    let split = |phase, changes| Intent::Split {
+        at: "20270126T090000".into(),
+        uid: "tail@tca".into(),
+        href: "/cal/tail.ics".into(),
+        phase,
+        changes,
+    };
+    let moved = |phase, changes, back| Intent::Move {
+        calendar_id: 7,
+        href: "/other/standup.ics".into(),
+        uid: "standup@tca".into(),
+        phase,
+        base_etag: Some("\"1\"".into()),
+        await_create: true,
+        changes,
+        back,
+    };
+    let back = Back {
+        expected: "BEGIN:VCALENDAR".into(),
+        patch: patch.clone(),
+    };
+    let rejoin = |split| Intent::Rejoin {
+        uid: "standup@tca".into(),
+        expected: "BEGIN:VCALENDAR".into(),
+        patch: patch.clone(),
+        href: "/cal/tail.ics".into(),
+        tail: "BEGIN:VCALENDAR".into(),
+        split,
+    };
+    let delete = |flag: usize| Intent::Delete {
+        force: flag == 0,
+        await_create: flag == 1,
+        theirs: flag == 2,
+        base_etag: Some("\"1\"".into()),
+        expected: Some("BEGIN:VCALENDAR".into()),
+    };
+    // Each with the fields it can't be read without.
+    let intents: Vec<(Intent, &[&str])> = vec![
+        (
+            Intent::Create {
+                uid: "standup@tca".into(),
+                claimed: true,
+            },
+            &[],
+        ),
+        (Intent::Edit(Edit::SetSummary("Daily".into())), &["summary"]),
+        (Intent::Edit(Edit::Update(retitled())), &[]),
+        (
+            Intent::Edit(Edit::Occurrence {
+                recurrence_id: "20270126T090000".into(),
+                changes: retitled(),
+            }),
+            &["recurrence_id"],
+        ),
+        (
+            Intent::Edit(Edit::SetPartstat {
+                attendee: "mailto:me@example.com".into(),
+                partstat: "ACCEPTED".into(),
+                recurrence_id: "20270126T090000".into(),
+                resend: true,
+                uid: "invite@tca".into(),
+            }),
+            &["attendee", "partstat"],
+        ),
+        (delete(0), &[]),
+        (delete(1), &[]),
+        (delete(2), &[]),
+        (
+            Intent::Restore {
+                uid: "standup@tca".into(),
+                patch: patch.clone(),
+            },
+            &["uid", "patch"],
+        ),
+        (rejoin(false), &["uid", "expected", "patch", "href", "tail"]),
+        (rejoin(true), &["uid", "expected", "patch", "href", "tail"]),
+        (
+            Intent::Exclude {
+                recurrence_id: "20270126T090000".into(),
+            },
+            &["recurrence_id"],
+        ),
+        (
+            Intent::Truncate {
+                at: "20270126T090000".into(),
+            },
+            &["at"],
+        ),
+        (split(SplitPhase::None, None), &["at", "uid", "href"]),
+        (split(SplitPhase::Attempted, Some(retitled())), &["at"]),
+        (split(SplitPhase::Confirmed, None), &["at"]),
+        (
+            moved(SplitPhase::None, None, None),
+            &["calendar_id", "href", "uid"],
+        ),
+        (moved(SplitPhase::Attempted, Some(retitled()), None), &[]),
+        (moved(SplitPhase::Confirmed, None, Some(back)), &[]),
+    ];
+    for (intent, required) in intents {
+        let (kind, payload) = intent.to_stored();
+        assert_eq!(
+            Intent::from_stored(kind, &payload),
+            Some(intent),
+            "{payload}"
+        );
+        for field in required {
+            let mut without = payload.clone();
+            without.as_object_mut().unwrap().remove(*field).unwrap();
+            assert_eq!(
+                Intent::from_stored(kind, &without),
+                None,
+                "{kind} without {field}"
+            );
+        }
+        let mut newer = payload.clone();
+        newer["v"] = json!(9);
+        assert_eq!(Intent::from_stored(kind, &newer), None, "{kind} v9");
+    }
+    assert_eq!(Intent::from_stored("unheard-of", &json!({"v": 1})), None);
+    let (kind, mut payload) = moved(SplitPhase::None, None, None).to_stored();
+    payload["back"] = json!("no Undo at all");
+    assert_eq!(Intent::from_stored(kind, &payload), None);
+}
+
 #[test]
 fn a_class_is_stored_as_v5_and_read_back() {
     use tca_core::ical::{Changes, Edit, EventClass};
