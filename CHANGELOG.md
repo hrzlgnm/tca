@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.2](https://github.com/hrzlgnm/tca/compare/v0.6.1...v0.6.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **tray:** show "tca (dev)" as the tray tooltip for dev builds ([#747](https://github.com/hrzlgnm/tca/issues/747)) ([af18376](https://github.com/hrzlgnm/tca/commit/af18376fc741a3b3532325fdbbfa915b7658b534))
+
+
+### Dependencies
+
+* lock file maintenance ([#749](https://github.com/hrzlgnm/tca/issues/749)) ([d0ffca2](https://github.com/hrzlgnm/tca/commit/d0ffca23b8f8b0557f539eee1b9261eb0f318aac))
+
 ## [0.6.1](https://github.com/hrzlgnm/tca/compare/v0.6.0...v0.6.1) (2026-12-26)
 
 
