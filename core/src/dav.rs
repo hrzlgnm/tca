@@ -44,6 +44,8 @@ pub(crate) enum DavError {
     /// The server forbade the write (403): the Calendar is read-only, or a
     /// trashed href refuses the second delete. The replay decides.
     Forbidden,
+    /// The server refused to let tca read the Calendar (403).
+    ReadForbidden,
     /// A create found the href taken (412, or SOGo's 405).
     AlreadyExists,
     /// The resource is gone (404).
@@ -64,18 +66,19 @@ impl fmt::Display for DavError {
         match self {
             Self::Unauthorized => f.write_str("the server refused the login"),
             Self::StaleSyncToken => {
-                f.write_str("the server rejected the sync token; a full reconcile follows")
+                f.write_str("the server refused to list the Calendar's changes")
             }
             Self::PreconditionFailed => {
                 f.write_str("the server copy changed meanwhile; replay onto the fresh copy")
             }
             Self::SyncUnsupported => {
-                f.write_str("the server has no sync-collection; reconciling instead")
+                f.write_str("the server has no sync-collection")
             }
             Self::AlreadyExists => f.write_str("the server already has a resource there"),
             Self::Forbidden => f.write_str(
                 "the server forbade the write: read-only, or a trashed href refusing its second delete",
             ),
+            Self::ReadForbidden => f.write_str("the server does not let tca read the Calendar"),
             Self::NotFound => f.write_str("the server no longer has the resource"),
             Self::Rejected(status) => write!(f, "the server rejected the write ({status})"),
             Self::BadRedirect(to) => write!(f, "redirected to {to}, which is not allowed"),
@@ -418,7 +421,7 @@ pub(crate) fn calendar_probe(
     match response.status() {
         StatusCode::MULTI_STATUS => probe_in(&response.text()?),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
-        StatusCode::FORBIDDEN => Err(DavError::Forbidden),
+        StatusCode::FORBIDDEN => Err(DavError::ReadForbidden),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
         status => Err(DavError::Unexpected(format!(
             "the server answered {status}"
@@ -523,7 +526,7 @@ pub(crate) fn fetch_feed(
         }
         StatusCode::NOT_MODIFIED => Ok(FeedAnswer::NotModified),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
-        StatusCode::FORBIDDEN => Err(DavError::Forbidden),
+        StatusCode::FORBIDDEN => Err(DavError::ReadForbidden),
         StatusCode::NOT_FOUND | StatusCode::GONE => Err(DavError::NotFound),
         status => Err(DavError::Unexpected(format!(
             "the server answered {status}"
@@ -582,7 +585,7 @@ pub(crate) fn subscription_probe(client: &Client, url: &Url) -> Result<DavCollec
             Ok(DavCollection::NotOneCalendar)
         }
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
-        StatusCode::FORBIDDEN => Err(DavError::Forbidden),
+        StatusCode::FORBIDDEN => Err(DavError::ReadForbidden),
         _ => Ok(DavCollection::NotDav),
     }
 }
@@ -1252,7 +1255,7 @@ impl Sanitized for DavError {
             Self::StaleSyncToken => "stale_sync_token",
             Self::PreconditionFailed => "precondition_failed",
             Self::SyncUnsupported => "sync_unsupported",
-            Self::Forbidden => "forbidden",
+            Self::Forbidden | Self::ReadForbidden => "forbidden",
             Self::AlreadyExists => "already_exists",
             Self::NotFound => "not_found",
             Self::Rejected(_) => "rejected",
@@ -1265,7 +1268,7 @@ impl Sanitized for DavError {
     fn status(&self) -> Option<u16> {
         match self {
             Self::Unauthorized => Some(401),
-            Self::StaleSyncToken | Self::Forbidden => Some(403),
+            Self::StaleSyncToken | Self::Forbidden | Self::ReadForbidden => Some(403),
             Self::PreconditionFailed => Some(412),
             Self::NotFound => Some(404),
             Self::Rejected(status) => Some(*status),

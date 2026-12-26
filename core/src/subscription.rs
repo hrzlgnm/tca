@@ -454,7 +454,7 @@ impl Subscriptions {
                 Err(SnapshotError::NotCalendar(_)) => describe(content_type.as_deref()),
             },
             Ok(FeedAnswer::NotModified) => "an empty answer".to_owned(),
-            Err(DavError::Unauthorized | DavError::Forbidden) => {
+            Err(DavError::Unauthorized | DavError::ReadForbidden) => {
                 refused = true;
                 String::new()
             }
@@ -465,7 +465,7 @@ impl Subscriptions {
         match dav::subscription_probe(&self.client, url) {
             Ok(DavCollection::Calendar { name }) => Ok(Found::CalDav { name }),
             Ok(DavCollection::NotOneCalendar) => Err(SubscriptionError::NotOneCalendar { host }),
-            Err(DavError::Unauthorized | DavError::Forbidden) => {
+            Err(DavError::Unauthorized | DavError::ReadForbidden) => {
                 Err(SubscriptionError::NeedsLogin { host })
             }
             Ok(DavCollection::NotDav) | Err(_) if refused => {
@@ -625,7 +625,7 @@ fn host_of(url: &Url) -> String {
 fn dav_failure(host: &str, err: DavError) -> SubscriptionError {
     let host = host.to_owned();
     match err {
-        DavError::Unauthorized | DavError::Forbidden => SubscriptionError::NeedsLogin { host },
+        DavError::Unauthorized | DavError::ReadForbidden => SubscriptionError::NeedsLogin { host },
         DavError::NotFound => SubscriptionError::Unreachable {
             host,
             why: "the calendar is no longer there (404)".into(),
@@ -650,7 +650,9 @@ fn dav_failure(host: &str, err: DavError) -> SubscriptionError {
 fn sync_failure(host: &str, err: SyncError) -> SubscriptionError {
     let host = host.to_owned();
     match err {
-        SyncError::Unauthorized | SyncError::Forbidden => SubscriptionError::NeedsLogin { host },
+        SyncError::Unauthorized | SyncError::ReadForbidden => {
+            SubscriptionError::NeedsLogin { host }
+        }
         SyncError::NotFound => SubscriptionError::Unreachable {
             host,
             why: "the calendar is no longer there (404)".into(),

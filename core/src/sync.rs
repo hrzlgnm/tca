@@ -183,6 +183,8 @@ pub enum SyncError {
     /// The server forbade the write (403): the Calendar is read-only, or a
     /// trashed href refuses the second delete. The replay decides.
     Forbidden,
+    /// The server refused to let tca read the Calendar (403).
+    ReadForbidden,
     /// The resource is gone (404).
     NotFound,
     /// The server refused the write with another client-error status.
@@ -209,6 +211,7 @@ impl fmt::Display for SyncError {
             Self::Forbidden => f.write_str(
                 "the server forbade the write: read-only, or a trashed href refusing its second delete",
             ),
+            Self::ReadForbidden => f.write_str("the server does not let tca read the Calendar"),
             Self::NotFound => f.write_str("the server no longer has the resource"),
             Self::Rejected(status) => write!(f, "the server rejected the write ({status})"),
             Self::Setup(what) => write!(f, "cannot sync: {what}"),
@@ -234,6 +237,7 @@ impl From<DavError> for SyncError {
             DavError::PreconditionFailed => Self::PreconditionFailed,
             DavError::AlreadyExists => Self::AlreadyExists,
             DavError::Forbidden => Self::Forbidden,
+            DavError::ReadForbidden => Self::ReadForbidden,
             DavError::NotFound => Self::NotFound,
             DavError::Rejected(status) => Self::Rejected(status),
             other => Self::Server(other.to_string()),
@@ -1616,7 +1620,7 @@ impl Sanitized for SyncError {
             Self::Unauthorized => "unauthorized",
             Self::PreconditionFailed => "precondition_failed",
             Self::AlreadyExists => "already_exists",
-            Self::Forbidden => "forbidden",
+            Self::Forbidden | Self::ReadForbidden => "forbidden",
             Self::NotFound => "not_found",
             Self::Rejected(_) => "rejected",
             Self::Setup(_) => "setup",
@@ -1630,7 +1634,7 @@ impl Sanitized for SyncError {
         match self {
             Self::Unauthorized => Some(401),
             Self::PreconditionFailed => Some(412),
-            Self::Forbidden => Some(403),
+            Self::Forbidden | Self::ReadForbidden => Some(403),
             Self::NotFound => Some(404),
             Self::Rejected(status) => Some(*status),
             _ => None,

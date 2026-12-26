@@ -1791,7 +1791,8 @@ fn classify(err: SyncError) -> Result<OutcomeKind, SyncError> {
         SyncError::Rejected(status) => OutcomeKind::Conflict(pending::rejected(status)),
         SyncError::AlreadyExists => OutcomeKind::Conflict(pending::rejected(412)),
         SyncError::PreconditionFailed | SyncError::NotFound => OutcomeKind::RetryLater,
-        SyncError::Server(_) => OutcomeKind::RetryLater,
+        // A refused read says nothing about whether the Calendar takes writes.
+        SyncError::ReadForbidden | SyncError::Server(_) => OutcomeKind::RetryLater,
     })
 }
 
