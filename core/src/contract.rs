@@ -750,19 +750,37 @@ pub fn reminder_still_planned(
         return Ok(false);
     };
     let display = display_zone(zone_name)?;
-    Ok(local
+    Ok(plans_at(
+        &local,
+        recurrence_id,
+        trigger,
+        &display,
+        stored.reminder_in_effect(),
+    ))
+}
+
+/// Whether the Event's own Reminders, or `reminder` of its Calendar, plan
+/// one for this Occurrence at `trigger`.
+fn plans_at(
+    local: &LocalEvent,
+    recurrence_id: &str,
+    trigger: Timestamp,
+    display: &TimeZone,
+    reminder: CalendarReminder,
+) -> bool {
+    local
         .event
         .reminders_with_calendar(
             trigger..trigger + SignedDuration::from_secs(1),
-            &display,
-            stored.reminder_in_effect(),
+            display,
+            reminder,
         )
         .iter()
-        .any(|planned| planned.recurrence_id.as_deref().unwrap_or("") == recurrence_id))
+        .any(|planned| planned.recurrence_id.as_deref().unwrap_or("") == recurrence_id)
 }
 
 /// What one pass over a [`ReminderSource`] asks for.
-struct Due {
+struct DuePass {
     from: Timestamp,
     to: Timestamp,
     /// An Event that ended by then is over and reminds of nothing.
@@ -929,7 +947,7 @@ impl ReminderSource {
         to: Timestamp,
         ended_by: Timestamp,
     ) -> Result<Vec<ReminderView>, ApiError> {
-        let due = Due {
+        let pass = DuePass {
             from,
             // The snapshot only holds what was read: never plan past its
             // end, however the caller rounds the window.
@@ -942,21 +960,21 @@ impl ReminderSource {
         // and settling it settles them all.
         let mut found = OneCopyEach::new(&self.calendars);
         for action in &self.actions {
-            if let Some((key, view)) = self.due_snooze(action, &due) {
+            if let Some((key, view)) = self.due_snooze(action, &pass) {
                 found.keep(key, view);
             }
         }
         match &self.projected {
             Some(projected) => {
                 for firing in projected {
-                    if let Some((key, view)) = self.due_firing(firing, &due) {
+                    if let Some((key, view)) = self.due_firing(firing, &pass) {
                         found.keep(key, view);
                     }
                 }
             }
             None => {
                 for local in &self.events {
-                    self.expand_due(local, &due, &mut found);
+                    self.expand_due(local, &pass, &mut found);
                 }
             }
         }
@@ -991,7 +1009,7 @@ impl ReminderSource {
     fn due_snooze(
         &self,
         action: &StoredReminderAction,
-        due: &Due,
+        pass: &DuePass,
     ) -> Option<(ReminderKey, ReminderView)> {
         if action.action != "snooze" {
             return None;
@@ -1007,19 +1025,31 @@ impl ReminderSource {
             return None;
         }
         let until = action.snooze_until?;
-        if until < due.from.as_second() || second_at_or_after(until, due.to) {
+        if until < pass.from.as_second() || second_at_or_after(until, pass.to) {
             return None;
         }
-        let calendar = due.calendars.get(&action.calendar)?;
+        let calendar = pass.calendars.get(&action.calendar)?;
         let local = self
             .events
             .iter()
             .find(|local| local.calendar == action.calendar && local.event.uid() == action.uid)?;
         let recurrence_id = action.recurrence_id.as_str();
-        if !self.still_planned(local, action, calendar) || !calendar.wants(local, recurrence_id) {
+        let trigger = Timestamp::from_second(action.trigger_at).ok()?;
+        // A Snooze is an action on a Reminder: a trigger the current
+        // policy no longer plans (its source silenced, its Calendar
+        // Reminder changed) must not notify again. The action row stays,
+        // so it also stays quiet.
+        if !plans_at(
+            local,
+            recurrence_id,
+            trigger,
+            &self.display,
+            calendar.reminder,
+        ) || !calendar.wants(local, recurrence_id)
+        {
             return None;
         }
-        let span = reminder_span(local, recurrence_id, &self.display, due.from, due.to);
+        let span = reminder_span(local, recurrence_id, &self.display, pass.from, pass.to);
         let end = match span {
             Some((_, end)) => Some(end),
             None => local
@@ -1027,7 +1057,7 @@ impl ReminderSource {
                 .times()
                 .and_then(|(_, end)| Timestamp::from_second(end).ok()),
         };
-        if end.is_some_and(|end| end <= due.ended_by) {
+        if end.is_some_and(|end| end <= pass.ended_by) {
             return None;
         }
         let key = (
@@ -1038,44 +1068,20 @@ impl ReminderSource {
         Some((key, action_view(local, action, span)))
     }
 
-    /// A Snooze is an action on a Reminder: a trigger the current
-    /// policy no longer plans (its source silenced, its Calendar
-    /// Reminder changed) must not notify again. The action row stays,
-    /// so it also stays quiet.
-    fn still_planned(
-        &self,
-        local: &LocalEvent,
-        action: &StoredReminderAction,
-        calendar: &Reminding,
-    ) -> bool {
-        Timestamp::from_second(action.trigger_at).is_ok_and(|trigger| {
-            local
-                .event
-                .reminders_with_calendar(
-                    trigger..trigger + SignedDuration::from_secs(1),
-                    &self.display,
-                    calendar.reminder,
-                )
-                .iter()
-                .any(|planned| {
-                    planned.recurrence_id.as_deref().unwrap_or("") == action.recurrence_id
-                })
-        })
-    }
-
     /// The Reminder of a projected firing, when it is due.
     fn due_firing(
         &self,
         firing: &StoredReminderFiring,
-        due: &Due,
+        pass: &DuePass,
     ) -> Option<(ReminderKey, ReminderView)> {
         // The projection was queried for the source's whole window; this
         // pass may ask for a narrower one.
-        if firing.trigger_at < due.from.as_second() || second_at_or_after(firing.trigger_at, due.to)
+        if firing.trigger_at < pass.from.as_second()
+            || second_at_or_after(firing.trigger_at, pass.to)
         {
             return None;
         }
-        let calendar = due.calendars.get(&firing.calendar)?;
+        let calendar = pass.calendars.get(&firing.calendar)?;
         let local = self
             .events
             .iter()
@@ -1088,11 +1094,11 @@ impl ReminderSource {
                 &firing.uid,
                 recurrence_id,
                 firing.trigger_at,
-                due.to,
+                pass.to,
             )
             || firing
                 .end_at
-                .is_some_and(|end| end <= due.ended_by.as_second())
+                .is_some_and(|end| end <= pass.ended_by.as_second())
         {
             return None;
         }
@@ -1113,14 +1119,15 @@ impl ReminderSource {
     }
 
     /// Finds an Event's due Reminders by expanding it.
-    fn expand_due(&self, local: &LocalEvent, due: &Due, found: &mut OneCopyEach) {
-        let Some(calendar) = due.calendars.get(&local.calendar) else {
+    fn expand_due(&self, local: &LocalEvent, pass: &DuePass, found: &mut OneCopyEach) {
+        let Some(calendar) = pass.calendars.get(&local.calendar) else {
             return;
         };
-        let reminders =
-            local
-                .event
-                .reminders_with_calendar(due.from..due.to, &self.display, calendar.reminder);
+        let reminders = local.event.reminders_with_calendar(
+            pass.from..pass.to,
+            &self.display,
+            calendar.reminder,
+        );
         for reminder in reminders {
             let uid = local.event.uid();
             let recurrence_id = reminder.recurrence_id.as_deref().unwrap_or("");
@@ -1128,15 +1135,15 @@ impl ReminderSource {
             // A settled Reminder (shown, dismissed) needs no span: the
             // expansion below may walk the whole Series.
             if !calendar.wants(local, recurrence_id)
-                || held_back(&self.actions, uid, recurrence_id, trigger_at, due.to)
+                || held_back(&self.actions, uid, recurrence_id, trigger_at, pass.to)
             {
                 continue;
             }
             // One expansion per Reminder: `reminder_span` may walk the
             // whole Series, so asking it once and reusing the answer
             // keeps a long plan from expanding the same Event five times.
-            let span = reminder_span(local, recurrence_id, &self.display, due.from, due.to);
-            if span.is_some_and(|(_, end)| end <= due.ended_by) {
+            let span = reminder_span(local, recurrence_id, &self.display, pass.from, pass.to);
+            if span.is_some_and(|(_, end)| end <= pass.ended_by) {
                 continue;
             }
             let view = ReminderView {

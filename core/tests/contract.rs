@@ -6599,7 +6599,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
 #[test]
 fn a_reminder_nobody_needs_stays_quiet_however_it_is_found() {
     for start in [from_now(120), from_now(400 * 24 * 60)] {
-        let f = fixture();
+        let mut f = fixture();
         let trigger = minutes(start, -10);
         let snoozed_to = minutes(start, 5);
         let after_the_end = minutes(start, 90);
@@ -6657,6 +6657,7 @@ fn a_reminder_nobody_needs_stays_quiet_however_it_is_found() {
         for (uid, _) in &events {
             snooze(uid, snoozed_to);
         }
+        // The Snooze took the place of the Dismiss.
         dismiss();
         assert!(found(trigger).is_empty(), "{start}: Snoozed past it");
         assert_eq!(found(snoozed_to), ["their-decline", "wanted"], "{start}");
@@ -6667,6 +6668,44 @@ fn a_reminder_nobody_needs_stays_quiet_however_it_is_found() {
 
         contract::set_calendar_disabled(&f.store, f.cal.raw(), true).unwrap();
         assert!(found(snoozed_to).is_empty(), "{start}: disabled");
+        contract::set_calendar_disabled(&f.store, f.cal.raw(), false).unwrap();
+        assert_eq!(found(snoozed_to), ["their-decline"], "{start}: enabled");
+
+        f.store.mark_calendar_gone(f.cal).unwrap();
+        assert!(
+            around(&f, snoozed_to, "UTC").is_empty(),
+            "{start}: Gone from the server"
+        );
+    }
+}
+
+/// A pass finds the Reminders in its own window, and none beyond the window
+/// its source was read for.
+#[test]
+fn a_pass_keeps_to_its_window_and_to_what_was_read() {
+    for start in [from_now(120), from_now(400 * 24 * 60)] {
+        let f = fixture();
+        for (uid, before) in [("first", 30), ("second", 20), ("third", 10)] {
+            record(
+                &f,
+                &format!("/dav/calendars/me/work/{uid}.ics"),
+                &alarm_event(uid, start, before, ""),
+            );
+        }
+        let source = contract::ReminderSource::read(
+            &f.store,
+            &due_instant(minutes(start, -35)),
+            &due_instant(minutes(start, -15)),
+            "UTC",
+        )
+        .unwrap();
+        let found = |from: i64, to: i64| -> Vec<String> {
+            let found = source.due_in(minutes(start, from), minutes(start, to));
+            found.unwrap().into_iter().map(|one| one.uid).collect()
+        };
+        assert_eq!(found(-35, -25), ["first"], "{start}");
+        assert_eq!(found(-25, -15), ["second"], "{start}");
+        assert_eq!(found(-25, 0), ["second"], "{start}: read up to -15 only");
     }
 }
 
