@@ -13,5 +13,4 @@ allow = [
     "discard_change_inner",
     # Contract and Undo
     "create",
-    "reverse",
 ]
