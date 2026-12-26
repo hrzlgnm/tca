@@ -74,6 +74,14 @@ fn store_with(raw: &[u8], href: &str) -> (tempfile::TempDir, Store, CalendarId) 
     (dir, store, cal)
 }
 
+/// Another Calendar in the same Account as [`store_with`]'s.
+fn add_other_calendar(store: &Store) -> CalendarId {
+    let account = store.accounts().unwrap()[0].id;
+    store
+        .add_calendar(account, "/dav/calendars/me/other/", "Other")
+        .unwrap()
+}
+
 fn target(cal: CalendarId, href: &str) -> Target {
     Target {
         calendar: cal,
@@ -472,6 +480,72 @@ fn a_confirmed_split_in_a_gone_calendar_can_be_retired() {
             .is_none()
     );
     assert!(store.pending_changes().unwrap().is_empty());
+}
+
+/// The Move's create may have landed, so only finishing it settles where the
+/// Event is. Once the source Calendar is Gone it can't be finished.
+#[test]
+fn a_move_being_sent_can_be_retired_only_when_its_calendar_is_gone() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let other = add_other_calendar(&store);
+    let href = "/dav/calendars/me/other/standup.ics";
+    let change = pending::queue_move(
+        &mut store,
+        &target(cal, STANDUP_HREF),
+        other,
+        href,
+        STANDUP.as_bytes(),
+        STANDUP.as_bytes(),
+        None,
+    )
+    .unwrap();
+    let mut sent = store.pending_changes().unwrap()[0].intent.clone();
+    sent["phase"] = json!("attempted");
+    store.set_intent(change, &sent).unwrap();
+
+    pending::discard_change(&mut store, change).unwrap_err();
+    assert!(store.server_copy(other, href).unwrap().is_some());
+
+    store.mark_calendar_gone(cal).unwrap();
+    pending::discard_change(&mut store, change).unwrap();
+    assert!(store.server_copy(other, href).unwrap().is_none());
+    assert!(store.pending_changes().unwrap().is_empty());
+}
+
+/// The Create of the moved Event is still under way: discarding the Move
+/// must not queue another one.
+#[test]
+fn discarding_the_move_of_an_event_being_created_keeps_its_one_create() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let other = add_other_calendar(&store);
+    let href = "/dav/calendars/me/work/fresh.ics";
+    let fresh = STANDUP.replace("standup@tca", "fresh@tca");
+    let create = pending::queue_create(&mut store, cal, href, fresh.as_bytes()).unwrap();
+    store
+        .set_intent(
+            create,
+            &json!({"v": 1, "uid": "fresh@tca", "claimed": true}),
+        )
+        .unwrap();
+    let change = pending::queue_move(
+        &mut store,
+        &target(cal, href),
+        other,
+        "/dav/calendars/me/other/fresh.ics",
+        fresh.as_bytes(),
+        fresh.as_bytes(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(store.pending_changes().unwrap().len(), 2);
+
+    pending::discard_change(&mut store, change).unwrap();
+
+    let left = store.pending_changes().unwrap();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].id, create);
+    assert!(store.local_event(cal, "fresh@tca").unwrap().is_some());
+    assert!(store.local_event(other, "fresh@tca").unwrap().is_none());
 }
 
 #[test]
