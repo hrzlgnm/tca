@@ -9,8 +9,6 @@
 # An entry matches the function's name in every file.
 allow = [
     # Pending changes and their storage
-    "Intent::from_stored",
     # Contract and Undo
-    "create",
     "reverse",
 ]

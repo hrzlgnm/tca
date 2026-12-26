@@ -2415,6 +2415,97 @@ fn a_utc_until_bound_in_the_repeated_dst_hour_shifts_as_an_instant() {
 }
 
 #[test]
+fn an_all_edit_that_keeps_the_start_leaves_a_utc_end_as_written() {
+    // Only the end moves here, so the Series' end does not: a bound in
+    // the second pass of the repeated hour stays 06:30Z rather than
+    // being written back at the first pass, 05:30Z.
+    let wrap = |body: &str| {
+        EventResource::parse(
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    let mut event = wrap(
+        "BEGIN:VEVENT\r\nUID:k@tca\r\nDTSTAMP:20261001T000000Z\r\n\
+         DTSTART;TZID=America/New_York:20261018T013000\r\nDTEND;TZID=America/New_York:20261018T023000\r\n\
+         RRULE:FREQ=WEEKLY;UNTIL=20261101T063000Z\r\nSUMMARY:Weekly\r\n\
+         END:VEVENT\r\n",
+    );
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    event
+        .try_apply(&Edit::Update(Changes {
+            times: Some((at("2026-10-18T05:30:00Z"), at("2026-10-18T07:30:00Z"))),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    assert!(text.contains("UNTIL=20261101T063000Z"), "{text}");
+    assert!(!text.contains("UNTIL=20261101T053000Z"), "{text}");
+}
+
+#[test]
+fn an_all_shift_across_a_clock_change_keeps_the_last_occurrence_at_a_utc_end() {
+    // Berlin springs forward Sun 2027-03-28. A daily 10:00 Series from
+    // Mar 27 ends on its 15th Occurrence, Apr 10 10:00 CEST (08:00Z).
+    // Moved a day later, the Occurrences move by civil time to Mar 28
+    // .. Apr 11, all at 10:00; the elapsed shift is an hour shorter, and
+    // an end moved by it (07:00Z) drops Apr 11.
+    let wrap = |body: &str| {
+        EventResource::parse(
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    let mut event = wrap(
+        "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20270301T000000Z\r\n\
+         DTSTART;TZID=Europe/Berlin:20270327T100000\r\nDTEND;TZID=Europe/Berlin:20270327T110000\r\n\
+         RRULE:FREQ=DAILY;UNTIL=20270410T080000Z\r\nSUMMARY:Daily\r\nEND:VEVENT\r\n",
+    );
+    let window = ts("2027-03-01T00:00Z")..ts("2027-05-01T00:00Z");
+    assert_eq!(event.occurrences(window.clone(), &zone("UTC")).len(), 15);
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    event
+        .try_apply(&Edit::Update(Changes {
+            times: Some((at("2027-03-28T08:00:00Z"), at("2027-03-28T09:00:00Z"))),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    assert!(text.contains("UNTIL=20270411T080000Z"), "{text}");
+    assert_eq!(event.occurrences(window, &zone("UTC")).len(), 15, "{text}");
+}
+
+#[test]
+fn an_all_shift_across_a_clock_change_keeps_the_last_occurrence_at_a_local_end() {
+    // The same Series with its end written in Berlin time: it moves by
+    // civil time too, to 10:00 on Apr 11, not to 09:00 as elapsed
+    // arithmetic gives.
+    let wrap = |body: &str| {
+        EventResource::parse(
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    let mut event = wrap(
+        "BEGIN:VEVENT\r\nUID:l@tca\r\nDTSTAMP:20270301T000000Z\r\n\
+         DTSTART;TZID=Europe/Berlin:20270327T100000\r\nDTEND;TZID=Europe/Berlin:20270327T110000\r\n\
+         RRULE:FREQ=DAILY;UNTIL=20270410T100000\r\nSUMMARY:Daily\r\nEND:VEVENT\r\n",
+    );
+    let window = ts("2027-03-01T00:00Z")..ts("2027-05-01T00:00Z");
+    assert_eq!(event.occurrences(window.clone(), &zone("UTC")).len(), 15);
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    event
+        .try_apply(&Edit::Update(Changes {
+            times: Some((at("2027-03-28T08:00:00Z"), at("2027-03-28T09:00:00Z"))),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    assert!(text.contains("UNTIL=20270411T100000"), "{text}");
+    assert_eq!(event.occurrences(window, &zone("UTC")).len(), 15, "{text}");
+}
+
+#[test]
 fn the_first_occurrence_of_a_zoned_series_is_its_dtstart_identity() {
     let berlin = fixture("weekly-timed-series.ics");
     assert!(berlin.is_first_occurrence(Some("20270105T100000")));
@@ -2448,6 +2539,131 @@ fn a_this_one_edit_refuses_an_occurrence_the_rule_no_longer_generates() {
         })
         .unwrap_err();
     assert_eq!(err, EditError::OccurrenceGone);
+}
+
+/// Retitles the Occurrence `recurrence_id` of the one VEVENT `body` holds,
+/// with `changes` besides. Checks that a refused edit leaves it as it was.
+fn retitle_occurrence(
+    body: &str,
+    recurrence_id: &str,
+    changes: Changes,
+) -> Result<String, EditError> {
+    let mut event = resource(&format!(
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n{body}\
+         SUMMARY:Series\r\nEND:VEVENT\r\n"
+    ));
+    let before = event.to_bytes();
+    let edited = event.try_apply(&Edit::Occurrence {
+        recurrence_id: recurrence_id.into(),
+        changes: Changes {
+            summary: Some("Only this".into()),
+            ..changes
+        },
+    });
+    if edited.is_err() {
+        assert_eq!(event.to_bytes(), before, "a refused edit changes nothing");
+    }
+    edited.map(|()| String::from_utf8(event.to_bytes()).unwrap())
+}
+
+#[test]
+fn a_this_one_edit_refuses_an_occurrence_that_no_longer_stands() {
+    let timed = "DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n";
+    // Excluded meanwhile.
+    assert_eq!(
+        retitle_occurrence(
+            &format!("{timed}RRULE:FREQ=WEEKLY\r\nEXDATE:20261222T100000Z\r\n"),
+            "20261222T100000",
+            Changes::default(),
+        ),
+        Err(EditError::OccurrenceGone)
+    );
+    // The Event no longer repeats.
+    assert_eq!(
+        retitle_occurrence(timed, "20261215T100000", Changes::default()),
+        Err(EditError::OccurrenceGone)
+    );
+}
+
+#[test]
+fn a_this_one_edit_refuses_times_it_cannot_place() {
+    let weekly = "DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+                  RRULE:FREQ=WEEKLY\r\n";
+    // All-day times for one Occurrence of a timed Series.
+    let day = "2026-12-22T00:00:00Z"
+        .parse::<Timestamp>()
+        .unwrap()
+        .as_second();
+    assert_eq!(
+        retitle_occurrence(
+            weekly,
+            "20261222T100000",
+            Changes {
+                times: Some((day, day + 86_400)),
+                all_day: true,
+                ..Changes::default()
+            },
+        ),
+        Err(EditError::NotTimed)
+    );
+    // A Series on a zone tca doesn't know.
+    assert_eq!(
+        retitle_occurrence(
+            "DTSTART;TZID=Unknown/Zone:20261215T100000\r\n\
+             DTEND;TZID=Unknown/Zone:20261215T110000\r\nRRULE:FREQ=WEEKLY\r\n",
+            "20261222T100000",
+            Changes::default(),
+        ),
+        Err(EditError::NotTimed)
+    );
+    // An identity that names no time.
+    assert_eq!(
+        retitle_occurrence(weekly, "nonsense", Changes::default()),
+        Err(EditError::NotTimed)
+    );
+}
+
+/// Berlin repeats 02:00 on 25 October 2026. An end in the second pass can't
+/// be written on that clock, so it is written in UTC.
+#[test]
+fn a_this_one_edit_of_a_period_writes_an_end_its_zone_cannot_say_in_utc() {
+    let text = retitle_occurrence(
+        "DTSTART;TZID=Europe/Berlin:20261011T100000\r\nDURATION:PT1H\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=2\r\n\
+         RDATE;VALUE=PERIOD:20261024T220000Z/20261025T013000Z\r\n",
+        "20261025T000000",
+        Changes::default(),
+    )
+    .unwrap();
+    assert!(text.contains("\r\nDTEND:20261025T013000Z\r\n"), "{text}");
+}
+
+/// The period says when its Occurrence ends, not the Series' DURATION.
+#[test]
+fn a_this_one_edit_of_a_period_replaces_the_duration_with_its_end() {
+    let text = retitle_occurrence(
+        "DTSTART;TZID=Europe/Berlin:20261215T100000\r\nDURATION:PT1H\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=2\r\n\
+         RDATE;VALUE=PERIOD;TZID=Europe/Berlin:20261228T100000/20261228T130000\r\n\
+         EXDATE;TZID=Europe/Berlin:20261222T100000\r\n",
+        "20261228T100000",
+        Changes::default(),
+    )
+    .unwrap();
+    let (_, own) = text.split_once("END:VEVENT").unwrap();
+    assert!(
+        own.contains("RECURRENCE-ID;TZID=Europe/Berlin:20261228T100000\r\n"),
+        "{text}"
+    );
+    assert!(
+        own.contains("DTEND;TZID=Europe/Berlin:20261228T130000\r\n"),
+        "{text}"
+    );
+    // One Occurrence doesn't repeat: nothing of the Series' recurrence is
+    // copied to it.
+    for line in ["DURATION", "RRULE", "RDATE", "EXDATE"] {
+        assert!(!own.contains(line), "{line} in {text}");
+    }
 }
 
 #[test]
@@ -2578,6 +2794,187 @@ fn resource(body: &str) -> EventResource {
         format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
     )
     .unwrap()
+}
+
+/// Moves the whole Series `body` holds to `start`..`end`.
+fn move_series(body: &str, start: &str, end: &str, all_day: bool) -> Result<String, EditError> {
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    let mut event = resource(&format!(
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n{body}\
+         SUMMARY:Moved\r\nEND:VEVENT\r\n"
+    ));
+    event.try_apply(&Edit::Update(Changes {
+        times: Some((at(start), at(end))),
+        all_day,
+        ..Changes::default()
+    }))?;
+    Ok(String::from_utf8(event.to_bytes()).unwrap())
+}
+
+#[test]
+fn moving_a_series_to_another_day_moves_the_weekdays_of_its_rule() {
+    let moved = |rule: &str, day: &str| {
+        move_series(
+            &format!("DTSTART:20270105T100000Z\r\nDTEND:20270105T110000Z\r\nRRULE:{rule}\r\n"),
+            &format!("{day}T10:00:00Z"),
+            &format!("{day}T11:00:00Z"),
+            false,
+        )
+    };
+    // Tuesday to Wednesday: Sunday wraps to Monday, and the parts around
+    // the weekdays stay.
+    let text = moved("FREQ=WEEKLY;BYDAY=TU,SU;COUNT=6", "2027-01-06").unwrap();
+    assert!(
+        text.contains("RRULE:FREQ=WEEKLY;BYDAY=WE,MO;COUNT=6\r\n"),
+        "{text}"
+    );
+    // Tuesday back to Monday, with the weekdays last in the rule.
+    let text = moved("FREQ=WEEKLY;BYDAY=TU,MO", "2027-01-04").unwrap();
+    assert!(text.contains("RRULE:FREQ=WEEKLY;BYDAY=MO,SU\r\n"), "{text}");
+    // A weekday tca can't read can't be moved.
+    assert_eq!(
+        moved("FREQ=WEEKLY;BYDAY=XX", "2027-01-06"),
+        Err(EditError::UnsupportedRuleShift)
+    );
+}
+
+#[test]
+fn moving_a_series_moves_the_end_of_its_rule_in_the_form_it_was_written() {
+    // A UTC end on a zoned Series, with a part after it.
+    let text = move_series(
+        "DTSTART;TZID=Europe/Berlin:20270105T100000\r\n\
+         DTEND;TZID=Europe/Berlin:20270105T110000\r\n\
+         RRULE:FREQ=WEEKLY;UNTIL=20270202T090000Z;INTERVAL=2\r\n",
+        "2027-01-05T10:00:00Z",
+        "2027-01-05T11:00:00Z",
+        false,
+    )
+    .unwrap();
+    assert!(
+        text.contains("RRULE:FREQ=WEEKLY;UNTIL=20270202T100000Z;INTERVAL=2\r\n"),
+        "{text}"
+    );
+    // A local end on a floating Series.
+    let text = move_series(
+        "DTSTART:20270105T100000\r\nDTEND:20270105T110000\r\n\
+         RRULE:FREQ=WEEKLY;UNTIL=20270202T100000\r\n",
+        "2027-01-05T11:00:00Z",
+        "2027-01-05T12:00:00Z",
+        false,
+    )
+    .unwrap();
+    assert!(
+        text.contains("RRULE:FREQ=WEEKLY;UNTIL=20270202T110000\r\n"),
+        "{text}"
+    );
+    // A date on an all-day Series.
+    let text = move_series(
+        "DTSTART;VALUE=DATE:20270105\r\nDTEND;VALUE=DATE:20270106\r\n\
+         RRULE:FREQ=WEEKLY;UNTIL=20270202;BYDAY=TU\r\n",
+        "2027-01-06T00:00:00Z",
+        "2027-01-07T00:00:00Z",
+        true,
+    )
+    .unwrap();
+    assert!(
+        text.contains("RRULE:FREQ=WEEKLY;UNTIL=20270203;BYDAY=WE\r\n"),
+        "{text}"
+    );
+    // A date on a timed Series, as some clients write it.
+    let text = move_series(
+        "DTSTART:20270105T100000Z\r\nDTEND:20270105T110000Z\r\n\
+         RRULE:FREQ=WEEKLY;UNTIL=20270202\r\n",
+        "2027-01-06T10:00:00Z",
+        "2027-01-06T11:00:00Z",
+        false,
+    )
+    .unwrap();
+    assert!(
+        text.contains("RRULE:FREQ=WEEKLY;UNTIL=20270203\r\n"),
+        "{text}"
+    );
+}
+
+/// New York repeats 01:00 on 7 November 2027. The second pass can't be
+/// written on that clock, so it is written in UTC on a line of its own.
+#[test]
+fn an_exdate_its_zone_cannot_say_after_a_move_gets_its_own_utc_line() {
+    let moved = |exdates: &str| {
+        move_series(
+            &format!(
+                "DTSTART;TZID=Europe/Berlin:20271101T060000\r\n\
+                 DTEND;TZID=Europe/Berlin:20271101T063000\r\nRRULE:FREQ=DAILY\r\n\
+                 EXDATE;TZID=America/New_York:{exdates}\r\n"
+            ),
+            "2027-11-01T07:00:00Z",
+            "2027-11-01T07:30:00Z",
+            false,
+        )
+        .unwrap()
+    };
+    let exdates = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| line.starts_with("EXDATE"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(
+        exdates(&moved("20271107T000000,20271109T000000")),
+        [
+            "EXDATE;TZID=America/New_York:20271109T020000",
+            "EXDATE:20271107T060000Z",
+        ]
+    );
+    // Nothing left on the zoned line: it goes, and only that line.
+    let text = moved("20271107T000000");
+    assert_eq!(exdates(&text), ["EXDATE:20271107T060000Z"]);
+    assert!(text.contains("RRULE:FREQ=DAILY\r\n"), "{text}");
+    assert!(text.contains("SUMMARY:Moved\r\n"), "{text}");
+}
+
+#[test]
+fn a_series_text_change_reaches_the_overrides_that_repeat_the_old_text() {
+    let edited = |location: &str, description: &str| {
+        let mut event = resource(
+            "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:20270105T100000Z\r\nDTEND:20270105T110000Z\r\nRRULE:FREQ=WEEKLY\r\n\
+             LOCATION:Room 1\r\nDESCRIPTION:Old\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             RECURRENCE-ID:20270112T100000Z\r\n\
+             DTSTART:20270112T120000Z\r\nDTEND:20270112T130000Z\r\n\
+             LOCATION:Room 1\r\nDESCRIPTION:Old\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             RECURRENCE-ID:20270119T100000Z\r\n\
+             DTSTART:20270119T120000Z\r\nDTEND:20270119T130000Z\r\n\
+             LOCATION:Elsewhere\r\nDESCRIPTION:Own\r\nEND:VEVENT\r\n",
+        );
+        event
+            .try_apply(&Edit::Update(Changes {
+                location: Some(location.into()),
+                description: Some(description.into()),
+                ..Changes::default()
+            }))
+            .unwrap();
+        String::from_utf8(event.to_bytes())
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("LOCATION") || line.starts_with("DESCRIPTION"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        edited("Room 2", "New"),
+        [
+            "LOCATION:Room 2",
+            "DESCRIPTION:New",
+            "LOCATION:Room 2",
+            "DESCRIPTION:New",
+            "LOCATION:Elsewhere",
+            "DESCRIPTION:Own",
+        ]
+    );
+    // Emptied: gone from the Override too, not left behind as the old text.
+    assert_eq!(edited("", ""), ["LOCATION:Elsewhere", "DESCRIPTION:Own"]);
 }
 
 #[test]

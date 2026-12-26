@@ -181,6 +181,17 @@ impl People {
     pub fn me(&self, me: &[String]) -> Option<&Party> {
         self.attendees.iter().find(|party| party.is_me(me))
     }
+
+    /// Whether the user, by any of the addresses `me`, declined.
+    pub fn declined_by(&self, me: &[String]) -> bool {
+        self.attendees.iter().any(|party| {
+            party.is_me(me)
+                && party
+                    .partstat
+                    .as_deref()
+                    .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
+        })
+    }
 }
 
 /// An alert the user asked to receive at a set time before an Occurrence.
@@ -758,6 +769,41 @@ struct BeforeEdit {
     /// none (busy): propagation compares written values.
     transparency: Option<String>,
     times: Option<(i64, i64)>,
+}
+
+impl BeforeEdit {
+    fn of(event: &EventResource) -> Self {
+        let primary = event.primary();
+        let written = |name: &str| primary.and_then(|primary| written_value(primary, name));
+        Self {
+            summary: written("SUMMARY"),
+            location: written("LOCATION"),
+            description: primary.and_then(own_description),
+            categories: primary.map(categories_in).unwrap_or_default(),
+            class: written("CLASS"),
+            transparency: written("TRANSP"),
+            times: if event.is_series() {
+                event.times()
+            } else {
+                None
+            },
+        }
+    }
+}
+
+/// How far an "all" edit moves a Series, in elapsed seconds and in civil
+/// seconds on the Series' clock: the rule and its UNTIL, RDATEs and EXDATEs
+/// work by civil time, so identities move by the civil shift even across a
+/// DST transition, where elapsed-seconds arithmetic would land an hour off.
+struct SeriesShift {
+    clock: Clock,
+    was_duration: i64,
+    duration_delta: i64,
+    civil_start_delta: i64,
+    was_civil_duration: i64,
+    civil_duration_delta: i64,
+    /// Days the start moves by on the Series' clock.
+    days: i64,
 }
 
 /// Why an [`Edit`] could not be applied. The bytes are then left alone: a
@@ -2799,30 +2845,7 @@ impl EventResource {
             return Err(EditError::NotTimed);
         }
         let was_series = self.is_series();
-        let was = BeforeEdit {
-            summary: self
-                .primary()
-                .and_then(|primary| prop_line(primary, "SUMMARY"))
-                .map(|line| line.raw_value_str().into_owned()),
-            location: self
-                .primary()
-                .and_then(|primary| prop_line(primary, "LOCATION"))
-                .map(|line| line.raw_value_str().into_owned()),
-            description: self
-                .primary()
-                .and_then(|primary| primary.prop::<DESCRIPTION>())
-                .map(|description| description.0.into_owned()),
-            categories: self.primary().map(categories_in).unwrap_or_default(),
-            class: self
-                .primary()
-                .and_then(|primary| prop_line(primary, "CLASS"))
-                .map(|line| line.raw_value_str().into_owned()),
-            transparency: self
-                .primary()
-                .and_then(|primary| prop_line(primary, "TRANSP"))
-                .map(|line| line.raw_value_str().into_owned()),
-            times: if was_series { self.times() } else { None },
-        };
+        let was = BeforeEdit::of(self);
         let times = match changes.times {
             Some((start, end)) => Some(self.times_text(start, end)?),
             None => None,
@@ -2834,30 +2857,12 @@ impl EventResource {
         if let Some(summary) = &changes.summary {
             set_summary(primary, summary);
         }
-        match changes.location.as_deref() {
-            Some("") => remove_prop(primary, "LOCATION"),
-            Some(location) => {
-                if primary.prop::<LOCATION>().is_none() {
-                    primary.push_line(IcalLine::text("LOCATION", ""));
-                }
-                primary
-                    .prop_mut::<LOCATION>()
-                    .expect("a LOCATION, found or just added")
-                    .set_text(location);
-            }
-            None => {}
+        if let Some(location) = &changes.location {
+            set_location(primary, location);
         }
         match changes.description.as_deref() {
             Some("") => remove_prop(primary, "DESCRIPTION"),
-            Some(description) => {
-                if primary.prop::<DESCRIPTION>().is_none() {
-                    primary.push_line(IcalLine::text("DESCRIPTION", ""));
-                }
-                primary
-                    .prop_mut::<DESCRIPTION>()
-                    .expect("a DESCRIPTION, found or just added")
-                    .set_text(description);
-            }
+            Some(description) => set_description(primary, description),
             None => {}
         }
         if let Some(categories) = &changes.categories {
@@ -2872,23 +2877,8 @@ impl EventResource {
         if let Some(reminders) = changes.reminders.as_deref() {
             set_reminders(primary, reminders);
         }
-        if let Some(((start, drop_start_zone), end)) = times {
-            set_prop(primary, "DTSTART", &start);
-            if drop_start_zone {
-                drop_param(primary, "DTSTART", "TZID");
-            }
-            match end {
-                End::At(end, drop_end_zone) => {
-                    set_prop(primary, "DTEND", &end);
-                    if drop_end_zone {
-                        drop_param(primary, "DTEND", "TZID");
-                    }
-                }
-                End::Lasting(duration) => {
-                    remove_prop(primary, "DURATION");
-                    primary.push_line(IcalLine::text("DURATION", duration));
-                }
-            }
+        if let Some(times) = times {
+            set_times(primary, times);
         }
         if was_series {
             self.reach_overrides(changes, &was)?;
@@ -2979,321 +2969,67 @@ impl EventResource {
     /// one that merely mirrors the Occurrence's times moves with them.
     fn reach_overrides(&mut self, changes: &Changes, was: &BeforeEdit) -> Result<(), EditError> {
         let shift = match (changes.times, was.times) {
-            (Some((start, end)), Some((was_start, was_end))) => {
-                Some((start - was_start, end - start - (was_end - was_start)))
-            }
+            (Some(new), Some(old)) => Some(self.series_shift(old, new)?),
             (Some(_), None) => return Err(EditError::NotTimed),
             _ => None,
         };
-        let clock = match shift {
-            Some(_) => {
-                let year = changes
-                    .times
-                    .map(|(start, end)| IcalRecurDateTime::from_seconds(start.max(end)).year);
-                let clock = self.clock_through(year).map_err(|_| EditError::NotTimed)?;
-                if clock.unresolved {
-                    return Err(EditError::NotTimed);
-                }
-                Some(clock)
-            }
-            None => None,
-        };
-        // The same shift read on the Series' clock (civil seconds): the
-        // rule generates occurrences by civil time, so identities move
-        // by this even across a DST transition, where elapsed-seconds
-        // arithmetic would land an hour off.
-        let (mut civil_delta, mut civil_dur_delta, mut was_civil_duration) = (0i64, 0i64, 0i64);
-        if let (Some(clock), Some((new_start, new_end)), Some((was_start, was_end))) =
-            (&clock, changes.times, was.times)
-        {
-            let civil = |instant: i64| match &clock.zone {
-                Some(zone) => zone.local(instant).seconds(),
-                None => instant,
-            };
-            civil_delta = civil(new_start) - civil(was_start);
-            was_civil_duration = civil(was_end) - civil(was_start);
-            civil_dur_delta = (civil(new_end) - civil(new_start)) - was_civil_duration;
-        }
         for component in self.overrides_mut() {
-            if let Some(summary) = &changes.summary
-                && was.summary.is_some()
-                && prop_line(component, "SUMMARY").is_some_and(|line| {
-                    line.raw_value_str().as_ref() == was.summary.as_deref().unwrap_or_default()
-                })
-            {
-                set_summary(component, summary);
+            follow_fields(component, changes, was);
+            if let Some(shift) = &shift {
+                Self::shift_override(component, shift)?;
             }
-            match changes.location.as_deref() {
-                Some(location)
-                    if was.location.is_some()
-                        && prop_line(component, "LOCATION").is_some_and(|line| {
-                            line.raw_value_str().as_ref()
-                                == was.location.as_deref().unwrap_or_default()
-                        }) =>
-                {
-                    if location.is_empty() {
-                        remove_prop(component, "LOCATION");
-                    } else if let Some(mut line) = component.prop_mut::<LOCATION>() {
-                        line.set_text(location);
-                    }
-                }
-                _ => {}
-            }
-            match changes.description.as_deref() {
-                Some(description)
-                    if was.description.is_some()
-                        && component.prop::<DESCRIPTION>().is_some_and(|line| {
-                            line.0 == was.description.as_deref().unwrap_or_default()
-                        }) =>
-                {
-                    if description.is_empty() {
-                        remove_prop(component, "DESCRIPTION");
-                    } else if let Some(mut line) = component.prop_mut::<DESCRIPTION>() {
-                        line.set_text(description);
-                    }
-                }
-                _ => {}
-            }
-            if let Some(categories) = &changes.categories
-                && prop_line(component, "CATEGORIES").is_some()
-                && same_categories(&categories_in(component), &was.categories)
-            {
-                set_categories(component, categories);
-            }
-            // An Override that never writes its own CLASS inherits the
-            // Series' through the read rule; one that writes the Primary's
-            // old value follows the change, and one with another value
-            // keeps its own choice.
-            if let Some(class) = changes.class
-                && let Some(old_class) = &was.class
-                && prop_line(component, "CLASS").is_some_and(|line| {
-                    line.raw_value_str()
-                        .trim()
-                        .eq_ignore_ascii_case(old_class.trim())
-                })
-            {
-                set_class(component, class);
-            }
-            // Same rule for TRANSP: an Override that writes its own choice
-            // keeps it, one that mirrors the Series' written value follows.
-            if let Some(transparency) = changes.transparency
-                && let Some(old) = &was.transparency
-                && prop_line(component, "TRANSP").is_some_and(|line| {
-                    line.raw_value_str().trim().eq_ignore_ascii_case(old.trim())
-                })
-            {
-                set_transparency(component, transparency);
-            }
-            let (Some((_, delta_dur)), Some(clock)) = (shift, &clock) else {
-                continue;
-            };
-            let was_duration = was
-                .times
-                .map(|(start, end)| end - start)
-                .unwrap_or_default();
-            Self::shift_override(
-                component,
-                clock,
-                civil_delta,
-                civil_dur_delta,
-                was_civil_duration,
-                delta_dur,
-                was_duration,
-            )?;
         }
-        let (Some((delta_start, _)), Some(clock)) = (shift, &clock) else {
-            return Ok(());
-        };
         // A repeat change replaces every rule, RDATE and EXDATE below:
         // shifting or rejecting the old rule first would only get in its way.
-        if changes.recurrence.is_some() {
-            return Ok(());
-        }
-        let primary = self.primary_mut();
-        // Snapshot the datelist/RRULE lines first: values that must
-        // drop their TZID (their shifted instant only reads in UTC)
-        // move to a sibling line of the same name without it, instead
-        // of de-zoning the values that still read in the line's zone.
-        let snapshot: Vec<(usize, String, Option<String>, String)> = primary
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(index, item)| match item {
-                IcalItem::Prop(line) => {
-                    let name = line.name.get();
-                    is_recurrence_prop(name).then(|| {
-                        (
-                            index,
-                            name.to_owned(),
-                            line.param::<TZID>().map(|tzid| tzid.into_owned()),
-                            line.raw_value_str().into_owned(),
-                        )
-                    })
-                }
-                _ => None,
-            })
-            .collect();
-        let mut drop_lines: Vec<usize> = Vec::new();
-        let mut pushed_lines: Vec<IcalLine> = Vec::new();
-        for (index, name, tzid, raw) in &snapshot {
-            let IcalItem::Prop(line) = &mut primary.items[*index] else {
-                continue;
-            };
-            if name.eq_ignore_ascii_case("RRULE") {
-                // A day-moving shift must carry weekday selectors with
-                // it (DTSTART moved weekdays too), or the rule and the
-                // shifted identities describe different schedules.
-                // Ordinal selectors (1MO) cannot be translated safely.
-                let day_shift = match (changes.times, was.times) {
-                    (Some((new_start, _)), Some((was_start, _))) => {
-                        let ordinal = |instant: i64| {
-                            let civil = match &clock.zone {
-                                Some(zone) => zone.local(instant).seconds(),
-                                None => instant,
-                            };
-                            civil.div_euclid(86_400)
-                        };
-                        ordinal(new_start) - ordinal(was_start)
-                    }
-                    _ => 0,
-                };
-                if day_shift != 0
-                    && let Some(at) = line.raw_value_str().to_ascii_uppercase().find("BYDAY=")
-                {
-                    let raw_now = line.raw_value_str().into_owned();
-                    let start = at + "BYDAY=".len();
-                    let end = raw_now[start..]
-                        .find(';')
-                        .map(|offset| start + offset)
-                        .unwrap_or(raw_now.len());
-                    const WEEKDAYS: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
-                    let mut translated = Vec::new();
-                    for code in raw_now[start..end].split(',') {
-                        let code = code.trim();
-                        let split_at = code
-                            .find(|c: char| c.is_ascii_alphabetic())
-                            .unwrap_or(code.len());
-                        let (ordinal, weekday) = code.split_at(split_at);
-                        if !ordinal.is_empty() {
-                            return Err(EditError::UnsupportedRuleShift);
-                        }
-                        let Some(index) = WEEKDAYS.iter().position(|day| *day == weekday) else {
-                            return Err(EditError::UnsupportedRuleShift);
-                        };
-                        let shifted = WEEKDAYS[(index as i64 + day_shift).rem_euclid(7) as usize];
-                        translated.push(shifted.to_owned());
-                    }
-                    let replaced = format!(
-                        "{}{}{}",
-                        &raw_now[..start],
-                        translated.join(","),
-                        &raw_now[end..]
-                    );
-                    let parts: Vec<String> = replaced.split(';').map(str::to_owned).collect();
-                    set_rule_value(line, &parts);
-                }
-                let raw = line.raw_value_str().into_owned();
-                if let Some(at) = raw.to_ascii_uppercase().find("UNTIL=") {
-                    let start = at + "UNTIL=".len();
-                    let end = raw[start..]
-                        .find(';')
-                        .map(|offset| start + offset)
-                        .unwrap_or(raw.len());
-                    let token = raw[start..end].trim();
-                    // A UTC bound names its instant directly: resolving
-                    // it through the Series' clock would lose which
-                    // pass of a repeated DST hour it names.
-                    let instant = if token.ends_with(['Z', 'z']) {
-                        IcalRecurDateTime::parse(token.trim_end_matches(['Z', 'z']))
-                            .map_err(|_| EditError::NotTimed)?
-                            .seconds()
-                            + delta_start
-                    } else {
-                        let identity =
-                            identity_of(token, None, clock).ok_or(EditError::NotTimed)?;
-                        series_instant(identity, clock) + delta_start
-                    };
-                    let shifted = match &clock.zone {
-                        Some(zone) => zone.local(instant),
-                        None => IcalRecurDateTime::from_seconds(instant),
-                    };
-                    let mut text = if token.ends_with(['Z', 'z']) {
-                        // A UTC bound stays UTC (as RFC 5545 requires
-                        // against a zoned DTSTART), whatever the
-                        // Series' own clock writes.
-                        let utc = IcalRecurDateTime::from_seconds(instant);
-                        format!(
-                            "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
-                            utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second
-                        )
-                    } else {
-                        identity_text(shifted, clock)
-                    };
-                    if !token.contains(['T', 't']) {
-                        text.truncate(8);
-                    }
-                    let replaced = format!("{}{}{}", &raw[..start], text, &raw[end..]);
-                    let parts: Vec<String> = replaced.split(';').map(str::to_owned).collect();
-                    set_rule_value(line, &parts);
-                }
-                continue;
+        match shift {
+            Some(shift) if changes.recurrence.is_none() => {
+                shift_recurrence(self.primary_mut(), &shift)
             }
-            let mut kept: Vec<String> = Vec::new();
-            let mut moved: Vec<String> = Vec::new();
-            for value in raw.split(',') {
-                let value = value.trim();
-                if value.is_empty() {
-                    continue;
-                }
-                let (text, drop) =
-                    shift_datelist_value(value, tzid.as_deref(), line, clock, civil_delta)?;
-                if drop {
-                    moved.push(text);
-                } else {
-                    kept.push(text);
-                }
-            }
-            if moved.is_empty() {
-                line.value.set(&kept);
-            } else {
-                let mut sibling = line.clone();
-                sibling
-                    .params
-                    .retain(|param| !param.name.get().eq_ignore_ascii_case("TZID"));
-                sibling.value.set(&moved);
-                pushed_lines.push(sibling);
-                if kept.is_empty() {
-                    drop_lines.push(*index);
-                } else {
-                    line.value.set(&kept);
-                }
-            }
+            _ => Ok(()),
         }
-        if !drop_lines.is_empty() {
-            let mut index = 0usize;
-            primary.items.retain(|_| {
-                let keep = !drop_lines.contains(&index);
-                index += 1;
-                keep
-            });
-        }
-        for line in pushed_lines {
-            primary.push_line(line);
-        }
-        Ok(())
     }
 
-    /// Shifts one Override's RECURRENCE-ID by `delta_start` and, when its
+    /// How far a Series moves when its `old` start and end become `new`.
+    fn series_shift(&self, old: (i64, i64), new: (i64, i64)) -> Result<SeriesShift, EditError> {
+        let year = IcalRecurDateTime::from_seconds(new.0.max(new.1)).year;
+        let clock = self
+            .clock_through(Some(year))
+            .map_err(|_| EditError::NotTimed)?;
+        if clock.unresolved {
+            return Err(EditError::NotTimed);
+        }
+        let civil = |instant: i64| match &clock.zone {
+            Some(zone) => zone.local(instant).seconds(),
+            None => instant,
+        };
+        let (was_start, new_start) = (civil(old.0), civil(new.0));
+        let was_civil_duration = civil(old.1) - was_start;
+        Ok(SeriesShift {
+            was_duration: old.1 - old.0,
+            duration_delta: (new.1 - new.0) - (old.1 - old.0),
+            civil_start_delta: new_start - was_start,
+            was_civil_duration,
+            civil_duration_delta: (civil(new.1) - new_start) - was_civil_duration,
+            days: new_start.div_euclid(86_400) - was_start.div_euclid(86_400),
+            clock,
+        })
+    }
+
+    /// Shifts one Override's RECURRENCE-ID with its Series and, when its
     /// times merely mirror the Occurrence's, its DTSTART/DTEND too.
     fn shift_override(
         component: &mut IcalCst<'static>,
-        clock: &Clock,
-        civil_delta: i64,
-        civil_dur_delta: i64,
-        was_civil_duration: i64,
-        elapsed_dur_delta: i64,
-        was_duration: i64,
+        shift: &SeriesShift,
     ) -> Result<(), EditError> {
+        let &SeriesShift {
+            ref clock,
+            civil_start_delta: civil_delta,
+            civil_duration_delta: civil_dur_delta,
+            was_civil_duration,
+            duration_delta: elapsed_dur_delta,
+            was_duration,
+            ..
+        } = shift;
         let rec_line = prop_line(component, "RECURRENCE-ID").ok_or(EditError::NotTimed)?;
         let rec_tzid = rec_line.param::<TZID>().map(|tzid| tzid.into_owned());
         let rec_raw = rec_line.raw_value_str().into_owned();
@@ -3397,29 +3133,13 @@ impl EventResource {
         if let Some(summary) = &changes.summary {
             set_summary(component, summary);
         }
-        match changes.location.as_deref() {
-            Some("") => remove_prop(component, "LOCATION"),
-            Some(location) => {
-                if component.prop::<LOCATION>().is_none() {
-                    component.push_line(IcalLine::text("LOCATION", ""));
-                }
-                component
-                    .prop_mut::<LOCATION>()
-                    .expect("a LOCATION, found or just added")
-                    .set_text(location);
-            }
-            None => {}
+        if let Some(location) = &changes.location {
+            set_location(component, location);
         }
         // On an Override a clear keeps an empty line: removing it would make
         // the Occurrence fall back to the Series' description again.
-        if let Some(description) = changes.description.as_deref() {
-            if component.prop::<DESCRIPTION>().is_none() {
-                component.push_line(IcalLine::text("DESCRIPTION", ""));
-            }
-            component
-                .prop_mut::<DESCRIPTION>()
-                .expect("a DESCRIPTION, found or just added")
-                .set_text(description);
+        if let Some(description) = &changes.description {
+            set_description(component, description);
         }
         if let Some(categories) = &changes.categories {
             set_categories(component, categories);
@@ -3440,24 +3160,7 @@ impl EventResource {
         }
         edit_attendees(component, changes);
         if let Some((start, end)) = changes.times {
-            let ((start_text, drop_start_zone), end_text) =
-                times_text_on(clock, component, start, end)?;
-            set_prop(component, "DTSTART", &start_text);
-            if drop_start_zone {
-                drop_param(component, "DTSTART", "TZID");
-            }
-            match end_text {
-                End::At(end, drop_end_zone) => {
-                    set_prop(component, "DTEND", &end);
-                    if drop_end_zone {
-                        drop_param(component, "DTEND", "TZID");
-                    }
-                }
-                End::Lasting(duration) => {
-                    remove_prop(component, "DURATION");
-                    component.push_line(IcalLine::text("DURATION", duration));
-                }
-            }
+            set_times(component, times_text_on(clock, component, start, end)?);
         }
         Ok(())
     }
@@ -3519,75 +3222,8 @@ impl EventResource {
         if let Some(component) = existing {
             return Self::apply_to_component(&comp_clock, component, changes);
         }
-        // A resource that no longer repeats keeps its Overrides as Events of
-        // their own: an existing one can be edited, but no Override is made
-        // from the Primary any more.
-        if !self.is_series() {
-            return Err(EditError::OccurrenceGone);
-        }
-        // Creating one: the Occurrence must still stand in the fresh
-        // Series — not excluded meanwhile, and still generated by its
-        // (possibly changed) rule or RDATEs. An existing Override
-        // above wins over a coexisting EXDATE, as in expansion.
-        if self.excludes_identity(want, &clock) {
-            return Err(EditError::OccurrenceGone);
-        }
-        let generated = self
-            .walk_to(want)
-            .map_err(|err| match err {
-                SplitError::CutGone | SplitError::NotSeries => EditError::OccurrenceGone,
-                SplitError::BadCut | SplitError::UnresolvedZone => EditError::NotTimed,
-            })?
-            .cut_is;
-        if !generated {
-            return Err(EditError::OccurrenceGone);
-        }
-        let (primary_start, primary_end) = self.times().ok_or(EditError::NotTimed)?;
-        let duration = primary_end - primary_start;
-        let mut component = self.primary().ok_or(EditError::NotTimed)?.clone();
-        remove_prop(&mut component, "RRULE");
-        remove_prop(&mut component, "EXDATE");
-        remove_prop(&mut component, "RDATE");
-        let dtstart_line = prop_line(&component, "DTSTART")
-            .ok_or(EditError::NotTimed)?
-            .clone();
-        let rec_instant =
-            instant_of_civil(want, &dtstart_line, &clock).ok_or(EditError::NotTimed)?;
-        let mut rec_line = dtstart_line;
-        rec_line.name.set("RECURRENCE-ID");
-        let (rec_text, _) =
-            format_instant(rec_instant, &rec_line, &clock).ok_or(EditError::NotTimed)?;
-        rec_line.value.set(&[rec_text]);
-        component.push_line(rec_line);
-        set_line_instant(&mut component, "DTSTART", rec_instant, &clock)?;
-        // An RDATE period occurrence ends where its period ends, not
-        // a Primary-duration after its start.
-        match self.rdate_period_end(want, &clock) {
-            Some(period_end) => {
-                if prop_line(&component, "DTEND").is_some() {
-                    set_line_instant(&mut component, "DTEND", period_end, &clock)?;
-                } else {
-                    remove_prop(&mut component, "DURATION");
-                    let mut end_line = prop_line(&component, "DTSTART")
-                        .ok_or(EditError::NotTimed)?
-                        .clone();
-                    end_line.name.set("DTEND");
-                    let (text, drop_zone) =
-                        format_instant(period_end, &end_line, &clock).ok_or(EditError::NotTimed)?;
-                    end_line.value.set(&[text]);
-                    if drop_zone {
-                        end_line
-                            .params
-                            .retain(|param| !param.name.get().eq_ignore_ascii_case("TZID"));
-                    }
-                    component.push_line(end_line);
-                }
-            }
-            None if prop_line(&component, "DTEND").is_some() => {
-                set_line_instant(&mut component, "DTEND", rec_instant + duration, &clock)?;
-            }
-            None => {}
-        }
+        self.check_occurrence_stands(want, &clock)?;
+        let mut component = self.new_override(want, &clock)?;
         let plain = component.to_string();
         Self::apply_to_component(&comp_clock, &mut component, changes)?;
         // An edit that changes nothing about the Occurrence leaves it to the
@@ -3599,6 +3235,66 @@ impl EventResource {
             .items
             .push(IcalItem::Component(Box::new(component)));
         Ok(())
+    }
+
+    /// Whether an Override can be made for the Occurrence `want`: it must
+    /// still stand in the fresh Series, not excluded meanwhile and still
+    /// generated by its (possibly changed) rule or RDATEs. An existing
+    /// Override wins over a coexisting EXDATE, as in expansion, so look
+    /// for one first.
+    fn check_occurrence_stands(
+        &self,
+        want: IcalRecurDateTime,
+        clock: &Clock,
+    ) -> Result<(), EditError> {
+        // A resource that no longer repeats keeps its Overrides as Events of
+        // their own: an existing one can be edited, but no Override is made
+        // from the Primary any more.
+        if !self.is_series() || self.excludes_identity(want, clock) {
+            return Err(EditError::OccurrenceGone);
+        }
+        let walked = self.walk_to(want).map_err(|err| match err {
+            SplitError::CutGone | SplitError::NotSeries => EditError::OccurrenceGone,
+            SplitError::BadCut | SplitError::UnresolvedZone => EditError::NotTimed,
+        })?;
+        if walked.cut_is {
+            Ok(())
+        } else {
+            Err(EditError::OccurrenceGone)
+        }
+    }
+
+    /// The Override that says what the Series says about its Occurrence
+    /// `want`, not yet part of the resource.
+    fn new_override(
+        &self,
+        want: IcalRecurDateTime,
+        clock: &Clock,
+    ) -> Result<IcalCst<'static>, EditError> {
+        let (primary_start, primary_end) = self.times().ok_or(EditError::NotTimed)?;
+        let mut component = self.primary().ok_or(EditError::NotTimed)?.clone();
+        remove_prop(&mut component, "RRULE");
+        remove_prop(&mut component, "EXDATE");
+        remove_prop(&mut component, "RDATE");
+        let mut rec_line = prop_line(&component, "DTSTART")
+            .ok_or(EditError::NotTimed)?
+            .clone();
+        let start = instant_of_civil(want, &rec_line, clock).ok_or(EditError::NotTimed)?;
+        rec_line.name.set("RECURRENCE-ID");
+        let (rec_text, _) = format_instant(start, &rec_line, clock).ok_or(EditError::NotTimed)?;
+        rec_line.value.set(&[rec_text]);
+        component.push_line(rec_line);
+        set_line_instant(&mut component, "DTSTART", start, clock)?;
+        // An RDATE period occurrence ends where its period ends, not
+        // a Primary-duration after its start.
+        let period_end = self.rdate_period_end(want, clock);
+        if prop_line(&component, "DTEND").is_some() {
+            let end = period_end.unwrap_or(start + (primary_end - primary_start));
+            set_line_instant(&mut component, "DTEND", end, clock)?;
+        } else if let Some(end) = period_end {
+            replace_duration(&mut component, end, clock)?;
+        }
+        Ok(component)
     }
 
     /// Drop the Override naming `recurrence_id`, if any: the Occurrence
@@ -4993,27 +4689,7 @@ fn describe_rule(
     clock: Option<&Clock>,
     until_utc: bool,
 ) -> String {
-    let interval = rule.interval.max(1);
-    let unit = match rule.freq {
-        IcalRecurFreq::Secondly => "second",
-        IcalRecurFreq::Minutely => "minute",
-        IcalRecurFreq::Hourly => "hour",
-        IcalRecurFreq::Daily => "day",
-        IcalRecurFreq::Weekly => "week",
-        IcalRecurFreq::Monthly => "month",
-        IcalRecurFreq::Yearly => "year",
-    };
-    let mut text = if interval > 1 {
-        format!("Every {interval} {unit}s")
-    } else {
-        match rule.freq {
-            IcalRecurFreq::Daily => "Daily".into(),
-            IcalRecurFreq::Weekly => "Weekly".into(),
-            IcalRecurFreq::Monthly => "Monthly".into(),
-            IcalRecurFreq::Yearly => "Yearly".into(),
-            _ => format!("Every {unit}"),
-        }
-    };
+    let mut text = describe_frequency(rule);
     if !rule.by_day.is_empty() {
         let days: Vec<String> = rule
             .by_day
@@ -5042,150 +4718,119 @@ fn describe_rule(
         text.push_str(&format!(" on {}", days.join(", ")));
     }
     if !rule.by_month.is_empty() {
-        const MONTHS: [&str; 12] = [
-            "January",
-            "February",
-            "March",
-            "April",
-            "May",
-            "June",
-            "July",
-            "August",
-            "September",
-            "October",
-            "November",
-            "December",
-        ];
-        let months: Vec<String> = rule
-            .by_month
-            .iter()
-            .map(|month| {
-                let name = MONTHS
-                    .get(usize::from(month.number).saturating_sub(1) % 12)
-                    .copied()
-                    .unwrap_or("a month");
-                if month.leap {
-                    format!("{name} (leap)")
-                } else {
-                    name.to_owned()
-                }
-            })
-            .collect();
-        text.push_str(&format!(" in {}", months.join(", ")));
+        text.push_str(&format!(" in {}", describe_months(rule)));
     }
-    // Everything else the rule says, so a rule the editor cannot represent
-    // is still fully readable: nothing is silently dropped.
-    let numbers = |values: &[i64]| {
-        values
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ")
+    text.push_str(&describe_qualifiers(rule));
+    if let Some(count) = rule.count {
+        text.push_str(&format!(", {count} times"));
+    }
+    if let Some(until) = rule.until {
+        text.push_str(&describe_until(until, start, clock, until_utc));
+    }
+    text
+}
+
+/// How often a rule repeats: `Weekly`, `Every 2 weeks`.
+fn describe_frequency(rule: &IcalRecurRule) -> String {
+    let (unit, single) = match rule.freq {
+        IcalRecurFreq::Secondly => ("second", "Every second"),
+        IcalRecurFreq::Minutely => ("minute", "Every minute"),
+        IcalRecurFreq::Hourly => ("hour", "Every hour"),
+        IcalRecurFreq::Daily => ("day", "Daily"),
+        IcalRecurFreq::Weekly => ("week", "Weekly"),
+        IcalRecurFreq::Monthly => ("month", "Monthly"),
+        IcalRecurFreq::Yearly => ("year", "Yearly"),
     };
-    let mut extra: Vec<String> = Vec::new();
-    if !rule.by_hour.is_empty() {
-        extra.push(format!(
-            "hours {}",
-            numbers(
-                &rule
-                    .by_hour
-                    .iter()
-                    .map(|value| i64::from(*value))
-                    .collect::<Vec<_>>()
-            )
-        ));
+    match rule.interval {
+        0 | 1 => single.into(),
+        interval => format!("Every {interval} {unit}s"),
     }
-    if !rule.by_minute.is_empty() {
-        extra.push(format!(
-            "minutes {}",
-            numbers(
-                &rule
-                    .by_minute
-                    .iter()
-                    .map(|value| i64::from(*value))
-                    .collect::<Vec<_>>()
-            )
-        ));
+}
+
+/// The months a rule names.
+fn describe_months(rule: &IcalRecurRule) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    rule.by_month
+        .iter()
+        .map(|month| {
+            let name = MONTHS
+                .get(usize::from(month.number).saturating_sub(1) % 12)
+                .copied()
+                .unwrap_or("a month");
+            if month.leap {
+                format!("{name} (leap)")
+            } else {
+                name.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What a rule says besides its days, months and end, so a rule the editor
+/// cannot represent is still fully readable: nothing is silently dropped.
+fn describe_qualifiers(rule: &IcalRecurRule) -> String {
+    fn numbers<T: ToString>(what: &str, values: &[T]) -> Option<String> {
+        let values: Vec<String> = values.iter().map(ToString::to_string).collect();
+        (!values.is_empty()).then(|| format!(", {what} {}", values.join(", ")))
     }
-    if !rule.by_second.is_empty() {
-        extra.push(format!(
-            "seconds {}",
-            numbers(
-                &rule
-                    .by_second
-                    .iter()
-                    .map(|value| i64::from(*value))
-                    .collect::<Vec<_>>()
-            )
-        ));
-    }
-    if !rule.by_year_day.is_empty() {
-        extra.push(format!(
-            "days of the year {}",
-            numbers(
-                &rule
-                    .by_year_day
-                    .iter()
-                    .map(|value| i64::from(*value))
-                    .collect::<Vec<_>>()
-            )
-        ));
-    }
-    if !rule.by_week_no.is_empty() {
-        extra.push(format!(
-            "weeks {}",
-            numbers(
-                &rule
-                    .by_week_no
-                    .iter()
-                    .map(|value| i64::from(*value))
-                    .collect::<Vec<_>>()
-            )
-        ));
-    }
-    if !rule.by_set_pos.is_empty() {
-        extra.push(format!(
-            "position {}",
-            numbers(
-                &rule
-                    .by_set_pos
-                    .iter()
-                    .map(|value| i64::from(*value))
-                    .collect::<Vec<_>>()
-            )
-        ));
-    }
-    if !extra.is_empty() {
-        text.push_str(&format!(", {}", extra.join(", ")));
-    }
+    let mut text: String = [
+        numbers("hours", &rule.by_hour),
+        numbers("minutes", &rule.by_minute),
+        numbers("seconds", &rule.by_second),
+        numbers("days of the year", &rule.by_year_day),
+        numbers("weeks", &rule.by_week_no),
+        numbers("position", &rule.by_set_pos),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     if let Some(scale) = &rule.scale {
         text.push_str(&format!(", on the {scale} calendar"));
     }
     if rule.week_start != IcalRecurWeekday::Monday {
         text.push_str(&format!(", weeks start {}", weekday_name(rule.week_start)));
     }
-    match rule.skip {
-        IcalRecurSkip::Omit => {}
-        IcalRecurSkip::Backward => text.push_str(", moving an invalid date back"),
-        IcalRecurSkip::Forward => text.push_str(", moving an invalid date forward"),
-    }
-    if let Some(count) = rule.count {
-        text.push_str(&format!(", {count} times"));
-    }
-    if let Some(until) = rule.until {
-        let date = match clock {
-            Some(clock) => until_date(until, clock, until_utc),
-            None => format!("{:04}-{:02}-{:02}", until.year, until.month, until.day),
-        };
-        text.push_str(&format!(", until {}", pretty_date(&date)));
-        // The date alone hides the cutoff time: show it when moving the
-        // bound to DTSTART's wall time would change which Occurrences count.
-        if let (Some(clock), Some(start)) = (clock, start)
-            && !clock.date
-            && !until_round_trips(until, start, clock, until_utc)
-        {
-            text.push_str(&format!(" at {}", until_time(until, clock, until_utc)));
-        }
+    text.push_str(match rule.skip {
+        IcalRecurSkip::Omit => "",
+        IcalRecurSkip::Backward => ", moving an invalid date back",
+        IcalRecurSkip::Forward => ", moving an invalid date forward",
+    });
+    text
+}
+
+/// The date a rule repeats until.
+fn describe_until(
+    until: IcalRecurDateTime,
+    start: Option<IcalRecurDateTime>,
+    clock: Option<&Clock>,
+    until_utc: bool,
+) -> String {
+    let date = match clock {
+        Some(clock) => until_date(until, clock, until_utc),
+        None => format!("{:04}-{:02}-{:02}", until.year, until.month, until.day),
+    };
+    let mut text = format!(", until {}", pretty_date(&date));
+    // The date alone hides the cutoff time: show it when moving the
+    // bound to DTSTART's wall time would change which Occurrences count.
+    if let (Some(clock), Some(start)) = (clock, start)
+        && !clock.date
+        && !until_round_trips(until, start, clock, until_utc)
+    {
+        text.push_str(&format!(" at {}", until_time(until, clock, until_utc)));
     }
     text
 }
@@ -5646,6 +5291,298 @@ fn set_summary(component: &mut IcalCst<'_>, summary: &str) {
         .prop_mut::<SUMMARY>()
         .expect("a SUMMARY, found or just added")
         .set_text(summary);
+}
+
+/// Gives a component a DTEND at `end`, written like its DTSTART, in place
+/// of its DURATION.
+fn replace_duration(component: &mut IcalCst<'_>, end: i64, clock: &Clock) -> Result<(), EditError> {
+    remove_prop(component, "DURATION");
+    let mut line = prop_line(component, "DTSTART")
+        .ok_or(EditError::NotTimed)?
+        .clone();
+    line.name.set("DTEND");
+    let (text, drop_zone) = format_instant(end, &line, clock).ok_or(EditError::NotTimed)?;
+    line.value.set(&[text]);
+    if drop_zone {
+        line.params
+            .retain(|param| !param.name.get().eq_ignore_ascii_case("TZID"));
+    }
+    component.push_line(line);
+    Ok(())
+}
+
+/// Sets a component's LOCATION, adding the line when it has none and
+/// removing it when `location` is empty.
+fn set_location(component: &mut IcalCst<'_>, location: &str) {
+    if location.is_empty() {
+        remove_prop(component, "LOCATION");
+        return;
+    }
+    if component.prop::<LOCATION>().is_none() {
+        component.push_line(IcalLine::text("LOCATION", ""));
+    }
+    component
+        .prop_mut::<LOCATION>()
+        .expect("a LOCATION, found or just added")
+        .set_text(location);
+}
+
+/// Sets a component's DESCRIPTION, adding the line when it has none. An
+/// empty text keeps an empty line.
+fn set_description(component: &mut IcalCst<'_>, description: &str) {
+    if component.prop::<DESCRIPTION>().is_none() {
+        component.push_line(IcalLine::text("DESCRIPTION", ""));
+    }
+    component
+        .prop_mut::<DESCRIPTION>()
+        .expect("a DESCRIPTION, found or just added")
+        .set_text(description);
+}
+
+/// Writes the start and end [`times_text_on`] told.
+fn set_times(component: &mut IcalCst<'_>, ((start, drop_start_zone), end): ((String, bool), End)) {
+    set_prop(component, "DTSTART", &start);
+    if drop_start_zone {
+        drop_param(component, "DTSTART", "TZID");
+    }
+    match end {
+        End::At(end, drop_end_zone) => {
+            set_prop(component, "DTEND", &end);
+            if drop_end_zone {
+                drop_param(component, "DTEND", "TZID");
+            }
+        }
+        End::Lasting(duration) => {
+            remove_prop(component, "DURATION");
+            component.push_line(IcalLine::text("DURATION", duration));
+        }
+    }
+}
+
+/// A property's value as the component writes it.
+fn written_value(component: &IcalCst<'_>, name: &str) -> Option<String> {
+    prop_line(component, name).map(|line| line.raw_value_str().into_owned())
+}
+
+/// The DESCRIPTION a component writes itself, as text.
+fn own_description(component: &IcalCst<'_>) -> Option<String> {
+    component
+        .prop::<DESCRIPTION>()
+        .map(|description| description.0.into_owned())
+}
+
+/// Brings a Series' changed fields to an Override that writes the Series'
+/// old value itself. One that writes none inherits the new value through
+/// the read rule, and one with another value keeps its own choice.
+fn follow_fields(component: &mut IcalCst<'_>, changes: &Changes, was: &BeforeEdit) {
+    let repeats = |component: &IcalCst<'_>, name: &str, old: &Option<String>| {
+        old.is_some() && written_value(component, name) == *old
+    };
+    // CLASS and TRANSP are names: case and space around them say nothing.
+    let repeats_name = |component: &IcalCst<'_>, name: &str, old: &Option<String>| {
+        old.as_ref()
+            .zip(written_value(component, name))
+            .is_some_and(|(old, own)| own.trim().eq_ignore_ascii_case(old.trim()))
+    };
+    if let Some(summary) = &changes.summary
+        && repeats(component, "SUMMARY", &was.summary)
+    {
+        set_summary(component, summary);
+    }
+    if let Some(location) = &changes.location
+        && repeats(component, "LOCATION", &was.location)
+    {
+        set_location(component, location);
+    }
+    if let Some(description) = &changes.description {
+        follow_description(component, description, was);
+    }
+    if let Some(categories) = &changes.categories
+        && prop_line(component, "CATEGORIES").is_some()
+        && same_categories(&categories_in(component), &was.categories)
+    {
+        set_categories(component, categories);
+    }
+    if let Some(class) = changes.class
+        && repeats_name(component, "CLASS", &was.class)
+    {
+        set_class(component, class);
+    }
+    if let Some(transparency) = changes.transparency
+        && repeats_name(component, "TRANSP", &was.transparency)
+    {
+        set_transparency(component, transparency);
+    }
+}
+
+/// [`follow_fields`] for the DESCRIPTION, compared as text.
+fn follow_description(component: &mut IcalCst<'_>, description: &str, was: &BeforeEdit) {
+    let own = own_description(component);
+    if own.is_none() || own != was.description {
+        return;
+    }
+    if description.is_empty() {
+        remove_prop(component, "DESCRIPTION");
+    } else {
+        set_description(component, description);
+    }
+}
+
+/// Moves a Series' rules, RDATEs and EXDATEs with its start.
+fn shift_recurrence(primary: &mut IcalCst<'static>, shift: &SeriesShift) -> Result<(), EditError> {
+    let mut drop_lines: Vec<usize> = Vec::new();
+    let mut pushed_lines: Vec<IcalLine> = Vec::new();
+    for (index, item) in primary.items.iter_mut().enumerate() {
+        let IcalItem::Prop(line) = item else {
+            continue;
+        };
+        if !is_recurrence_prop(line.name.get()) {
+            continue;
+        }
+        if line.name.get().eq_ignore_ascii_case("RRULE") {
+            shift_rule_weekdays(line, shift.days)?;
+            shift_rule_until(line, shift)?;
+            continue;
+        }
+        let (kept, moved) = shift_datelist(line, shift)?;
+        if moved.is_empty() {
+            line.value.set(&kept);
+            continue;
+        }
+        // Values that must drop their TZID (their shifted instant only
+        // reads in UTC) move to a sibling line of the same name without
+        // it, instead of de-zoning the values that still read in the
+        // line's zone.
+        let mut sibling = line.clone();
+        sibling
+            .params
+            .retain(|param| !param.name.get().eq_ignore_ascii_case("TZID"));
+        sibling.value.set(&moved);
+        pushed_lines.push(sibling);
+        if kept.is_empty() {
+            drop_lines.push(index);
+        } else {
+            line.value.set(&kept);
+        }
+    }
+    let mut index = 0usize;
+    primary.items.retain(|_| {
+        let keep = !drop_lines.contains(&index);
+        index += 1;
+        keep
+    });
+    for line in pushed_lines {
+        primary.push_line(line);
+    }
+    Ok(())
+}
+
+/// Shifts every value of an RDATE or EXDATE line: first the ones that stay
+/// on the line, then the ones only UTC can say.
+fn shift_datelist(
+    line: &IcalLine<'_>,
+    shift: &SeriesShift,
+) -> Result<(Vec<String>, Vec<String>), EditError> {
+    let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
+    let (mut kept, mut moved) = (Vec::new(), Vec::new());
+    for value in line.raw_value_str().split(',') {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let (text, drop) = shift_datelist_value(
+            value,
+            tzid.as_deref(),
+            line,
+            &shift.clock,
+            shift.civil_start_delta,
+        )?;
+        if drop {
+            moved.push(text);
+        } else {
+            kept.push(text);
+        }
+    }
+    Ok((kept, moved))
+}
+
+/// Where the value of a rule's `part` (`"UNTIL="`) stands in its text.
+fn rule_part(rule: &str, part: &str) -> Option<Range<usize>> {
+    let start = rule.to_ascii_uppercase().find(part)? + part.len();
+    let end = rule[start..]
+        .find(';')
+        .map_or(rule.len(), |offset| start + offset);
+    Some(start..end)
+}
+
+/// Writes `value` over the `at` range of a rule's text.
+fn replace_rule_part(line: &mut IcalLine<'_>, rule: &str, at: Range<usize>, value: &str) {
+    let replaced = format!("{}{value}{}", &rule[..at.start], &rule[at.end..]);
+    let parts: Vec<String> = replaced.split(';').map(str::to_owned).collect();
+    set_rule_value(line, &parts);
+}
+
+/// A day-moving shift must carry weekday selectors with it (DTSTART moved
+/// weekdays too), or the rule and the shifted identities describe different
+/// schedules. Ordinal selectors (1MO) cannot be translated safely.
+fn shift_rule_weekdays(line: &mut IcalLine<'_>, days: i64) -> Result<(), EditError> {
+    const WEEKDAYS: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
+    let rule = line.raw_value_str().into_owned();
+    let Some(at) = rule_part(&rule, "BYDAY=").filter(|_| days != 0) else {
+        return Ok(());
+    };
+    let translated = rule[at.clone()]
+        .split(',')
+        .map(|code| {
+            let index = WEEKDAYS.iter().position(|day| *day == code.trim())?;
+            Some(WEEKDAYS[(index as i64 + days).rem_euclid(7) as usize])
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or(EditError::UnsupportedRuleShift)?;
+    replace_rule_part(line, &rule, at, &translated.join(","));
+    Ok(())
+}
+
+/// Moves a rule's UNTIL with its Series, in the form it was written.
+///
+/// The rule generates its Occurrences by civil time and the move shifts
+/// their identities by the civil delta, as [`shift_datelist_value`] does:
+/// the end takes the same shift. An elapsed shift differs by an hour
+/// whenever the old and the new start are on different sides of a clock
+/// change, and an end moved that way drops the last Occurrence.
+fn shift_rule_until(line: &mut IcalLine<'_>, shift: &SeriesShift) -> Result<(), EditError> {
+    let clock = &shift.clock;
+    let rule = line.raw_value_str().into_owned();
+    let Some(at) = rule_part(&rule, "UNTIL=") else {
+        return Ok(());
+    };
+    let token = rule[at.clone()].trim();
+    if shift.civil_start_delta == 0 {
+        // Nothing moves: leave the end as written, so a bound in the
+        // second pass of a repeated DST hour is not written back at the
+        // first one.
+        return Ok(());
+    }
+    let identity = identity_of(token, None, clock).ok_or(EditError::NotTimed)?;
+    let shifted = IcalRecurDateTime::from_seconds(identity.seconds() + shift.civil_start_delta);
+    let mut text = if token.ends_with(['Z', 'z']) {
+        // The bound was read at the instant it names, so one in the second
+        // pass of a repeated DST hour keeps that pass's clock time. It is
+        // written back in UTC (as RFC 5545 requires against a zoned
+        // DTSTART), whatever the Series' own clock writes.
+        let utc = IcalRecurDateTime::from_seconds(series_instant(shifted, clock));
+        format!(
+            "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+            utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second
+        )
+    } else {
+        identity_text(shifted, clock)
+    };
+    if !token.contains(['T', 't']) {
+        text.truncate(8);
+    }
+    replace_rule_part(line, &rule, at, &text);
+    Ok(())
 }
 
 /// A component's CATEGORIES: every CATEGORIES line flattened, split on
