@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { dePlural, enPlural } from '../plural'
+import { deList, dePlural, enList, enPlural } from '../grammar'
 import { de as common } from './common'
 
 /** The week view around its cards: header, status line, toasts and the
@@ -23,7 +23,7 @@ export const en = {
     done: 'Syncing finished',
     tracking: 'Refreshing Time tracking',
     deleted: (names: string[]) =>
-      `Calendar ${names.map((name) => `“${name}”`).join(', ')} was deleted on the server`,
+      `Calendar ${enList(names.map((name) => `“${name}”`))} was deleted on the server`,
     failed: (count: number) =>
       `${count} ${enPlural(count, 'Calendar', 'Calendars')} could not sync`,
   },
@@ -320,7 +320,7 @@ export const de: typeof en = {
     done: 'Synchronisierung abgeschlossen',
     tracking: 'Zeiterfassung wird aktualisiert',
     deleted: (names) =>
-      `Auf dem Server gelöscht: Kalender ${names.map((name) => `„${name}“`).join(', ')}`,
+      `Auf dem Server gelöscht: Kalender ${deList(names.map((name) => `„${name}“`))}`,
     failed: (count) =>
       `${count} Kalender ${dePlural(count, 'konnte', 'konnten')} nicht synchronisiert werden`,
   },
@@ -367,7 +367,7 @@ export const de: typeof en = {
   lane: {
     lockedSuffix: (lock) =>
       `durch die Bearbeitungssperre gesperrt (bearbeitbar ab ${common.numericDate(lock)})`,
-    keys: 'Alt+Pfeile verschieben, Alt+Umschalt+↑/↓ Dauer ändern',
+    keys: 'Alt+Pfeile verschieben, Alt+Shift+↑/↓ Dauer ändern',
     booking: 'Wird in Clockodo gebucht…',
     needsLogin: 'Clockodo erfordert eine Anmeldung: Die Zeiterfassung ist eventuell veraltet',
     lockedEntry: (lock) =>

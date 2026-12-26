@@ -54,7 +54,7 @@
 </script>
 
 <script lang="ts">
-  import { formatDay, t } from '../i18n/i18n.svelte'
+  import { formatDay, formatList, t } from '../i18n/i18n.svelte'
   import { untrack } from 'svelte'
   import AllDayReminderFields from './AllDayReminderFields.svelte'
   import ListPicker from '../shared/ListPicker.svelte'
@@ -501,7 +501,7 @@
     return Number.isNaN(sundayBased) ? 1 : sundayBased === 0 ? 7 : sundayBased
   }
   const weekdayName = (iso: number) => WEEKDAYS.find((weekday) => weekday.iso === iso)?.short ?? ''
-  const weekdayNames = (days: number[]) => days.map(weekdayName).join(', ')
+  const weekdayNames = (days: number[]) => formatList(days.map(weekdayName))
   const shiftWeekday = (iso: number, by: number) => ((((iso - 1 + by) % 7) + 7) % 7) + 1
   /** How far the Day field moved the Occurrence from where it opened: a
    * save shifts the Primary (All) or the tail (This and following) by the

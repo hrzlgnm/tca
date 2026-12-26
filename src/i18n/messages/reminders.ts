@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { dePlural, enPlural } from '../plural'
+import { dePlural, enPlural } from '../grammar'
 
 /** Reminder offsets in words, for Events and Calendars alike. */
 export const en = {

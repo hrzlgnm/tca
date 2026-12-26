@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { dePlural, enPlural } from '../plural'
+import { dePlural, enPlural } from '../grammar'
 import { de as common } from './common'
 
 /** Time tracking: the tracker's settings, the Track dialog, Absences and what

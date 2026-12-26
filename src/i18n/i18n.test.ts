@@ -10,6 +10,7 @@ import {
   chooseLanguage,
   followLanguage,
   formatDay,
+  formatList,
   formatNumber,
   languagePreference,
   locale,
@@ -132,4 +133,13 @@ test('a failed save keeps the language', async () => {
   })
   await expect(chooseLanguage('de')).rejects.toMatchObject({ message: 'the store is busy' })
   expect(t()).toBe(en)
+})
+
+test('lists join as each language does', () => {
+  expect(formatList(['a', 'b', 'c'])).toBe('a, b, c')
+  german()
+  expect(formatList(['a', 'b', 'c'])).toBe('a, b und c')
+  expect(de.week.sync.deleted(['A', 'B', 'C'])).toBe(
+    'Auf dem Server gelöscht: Kalender „A“, „B“ und „C“',
+  )
 })

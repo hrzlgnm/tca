@@ -9,7 +9,7 @@
      approval status is never sent: Clockodo assigns it, and the
      answer's status is what the caller shows. -->
 <script lang="ts">
-  import { t } from '../i18n/i18n.svelte'
+  import { formatList, t } from '../i18n/i18n.svelte'
   import { tick, untrack } from 'svelte'
   import {
     commands,
@@ -174,7 +174,9 @@
   ])
   const warning = $derived.by(() => {
     if (spanRead !== 'ready' || !clashDays.length) return null
-    const shown = clashDays.slice(0, 3).map(absenceDateText).join(', ')
+    // With more to come, the sentence itself says “and”.
+    const dates = clashDays.slice(0, 3).map(absenceDateText)
+    const shown = clashDays.length > 3 ? dates.join(', ') : formatList(dates)
     return m.clash(shown, Math.max(0, clashDays.length - 3))
   })
 

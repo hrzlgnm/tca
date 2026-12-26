@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { dePlural, enPlural } from '../plural'
+import { deList, dePlural, enList, enPlural } from '../grammar'
 
 /** Accounts, their Calendars and Subscriptions. */
 export const en = {
@@ -17,7 +17,7 @@ export const en = {
     add: 'Add Account',
     continue: 'Continue',
     added: (address: string, calendars: string[]) =>
-      `${address} added with ${calendars.join(', ') || 'no Calendars'}.`,
+      `${address} added with ${enList(calendars) || 'no Calendars'}.`,
   },
   calendarCount: (count: number) => `${count} ${enPlural(count, 'Calendar', 'Calendars')}`,
   newPassword: (address: string) => `New password for ${address}`,
@@ -105,7 +105,7 @@ export const de: typeof en = {
     continue: 'Weiter',
     added: (address, calendars) =>
       calendars.length
-        ? `${address} mit ${calendars.join(', ')} hinzugefügt.`
+        ? `${address} mit ${deList(calendars)} hinzugefügt.`
         : `${address} ohne Kalender hinzugefügt.`,
   },
   calendarCount: (count) => `${count} ${dePlural(count, 'Kalender', 'Kalender')}`,

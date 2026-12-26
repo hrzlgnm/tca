@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { dePlural, enPlural } from '../plural'
+import { dePlural, enPlural } from '../grammar'
 
 /** Preferences and Learned contacts. */
 export const en = {

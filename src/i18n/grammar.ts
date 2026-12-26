@@ -11,3 +11,12 @@ const pluralOf = (language: string) => {
 
 export const enPlural = pluralOf('en')
 export const dePlural = pluralOf('de')
+
+/** Joins a list as a language does: “a, b, c”, in German “a, b und c”. */
+export const listOf = (locale: string) => {
+  const list = new Intl.ListFormat(locale, { type: 'unit' })
+  return (items: readonly string[]) => list.format(items)
+}
+
+export const enList = listOf('en-GB')
+export const deList = listOf('de')

@@ -37,6 +37,7 @@ helo = "helo"
 reviere = "reviere"
 # German words in the shell's messages, which sit beside their English ones,
 # and in single German tests among English ones.
+adresse = "adresse"
 deine = "deine"
 ist = "ist"
 ordner = "ordner"

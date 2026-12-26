@@ -42,7 +42,7 @@ export type TrackTarget =
     }
 import { duration } from './lane'
 import { wallAt } from '../shared/layout'
-import { t } from '../i18n/i18n.svelte'
+import { formatList, t } from '../i18n/i18n.svelte'
 
 export type Step = 'customer' | 'project' | 'subproject' | 'service'
 
@@ -352,7 +352,7 @@ export function overlapText(entries: TimeEntryView[], start: string, end: string
     ms += Math.max(0, end - Math.max(start, reach))
     reach = Math.max(reach, end)
   }
-  return t().tracking.entry.overlaps(duration(ms), labels.join(', '))
+  return t().tracking.entry.overlaps(duration(ms), formatList(labels))
 }
 
 /** The toast after saving a Time entry: what Clockodo actually stored. An

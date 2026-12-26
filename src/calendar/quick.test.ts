@@ -197,3 +197,17 @@ test('English words that look like short German days stay in the title', () => {
   expect(german('Meeting 9 am monday')?.slice(0, 2)).toEqual(['Meeting', '2026-12-21T09:00'])
   expect(german('Meeting 12 am monday')?.[1]).toBe('2026-12-21T00:00')
 })
+
+test.each([
+  ['Meet at 10 am so we can talk', 'Meet so we can talk', '2026-12-16T10:00'],
+  ['Laundry 9 am do whites', 'Laundry do whites', '2026-12-16T09:00'],
+  ['Do 10 pushups at 8:00 today', null, '2026-12-16'],
+])('%s names no German day', (text, title, start) => {
+  const draft = parseQuick(text, '2026-12-16', [])
+  if (title) expect(draft?.title).toBe(title)
+  expect(draft?.start.startsWith(start)).toBe(true)
+})
+
+test('a German time that is none makes no Event', () => {
+  expect(german('Essen heute um 25')).toBeNull()
+})

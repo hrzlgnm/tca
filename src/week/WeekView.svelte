@@ -878,7 +878,6 @@
     void trackingReady.then(() => loadTracking())
   })
 
-  // English UI, day-month order and 24-hour times, as the prototype had.
   /** An Occurrence's identity as one string, for keyed lists. */
   const keyOf = (id: OccurrenceId) => `${id.calendarId}/${id.uid}/${id.recurrenceId ?? ''}`
   const key = ({ id }: { id: OccurrenceId }) => keyOf(id)

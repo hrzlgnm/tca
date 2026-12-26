@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { dePlural, enPlural } from '../plural'
+import { dePlural, enPlural } from '../grammar'
 
 /** Events and what surrounds them: the popover, scopes, conflicts, import
  * and free/busy. */
@@ -262,8 +262,8 @@ export const de: typeof en = {
   },
   roleSwitch: { required: 'erforderlich', optional: 'optional' },
   scopes: {
-    thisOne: 'Nur diesen',
-    thisAndFollowing: 'Diesen und alle folgenden',
+    thisOne: 'Nur dieses',
+    thisAndFollowing: 'Dieses und alle folgenden',
     all: 'Alle',
   },
   scopeKeys: { apply: 'anwenden', back: 'zurücknehmen' },
@@ -405,14 +405,14 @@ export const de: typeof en = {
     endKinds: { never: 'Nie', count: 'Nach einer Anzahl', until: 'An einem Datum' },
     custom: 'Benutzerdefiniert',
     replace: 'Ersetzen…',
-    every: 'Alle',
+    every: 'Im Abstand von',
     interval: 'Wiederholungsintervall',
     unit: (frequency, count) =>
       ({
-        daily: dePlural(count, 'Tag', 'Tage'),
+        daily: dePlural(count, 'Tag', 'Tagen'),
         weekly: dePlural(count, 'Woche', 'Wochen'),
-        monthly: dePlural(count, 'Monat', 'Monate'),
-        yearly: dePlural(count, 'Jahr', 'Jahre'),
+        monthly: dePlural(count, 'Monat', 'Monaten'),
+        yearly: dePlural(count, 'Jahr', 'Jahren'),
       })[frequency],
     on: 'Wiederholen am',
     times: 'Anzahl der Wiederholungen',
@@ -422,9 +422,9 @@ export const de: typeof en = {
     followsStart: (day) => `Ohne Auswahl richtet sich der Tag nach dem Beginn: ${day}.`,
     staysSeries: (days) => `Ohne Auswahl bleibt es beim Tag der Serie: ${days}.`,
     keepsSeries: (all, following) =>
-      `Ohne Auswahl behält „Alle“ den Tag der Serie (${all}); „Diesen und alle folgenden“ nimmt den Tag dieses Vorkommens (${following}).`,
+      `Ohne Auswahl behält „Alle“ den Tag der Serie (${all}); „Dieses und alle folgenden“ nimmt den Tag dieses Vorkommens (${following}).`,
     usesOccurrence: (day) =>
-      `Ohne Auswahl nimmt „Diesen und alle folgenden“ den Tag dieses Vorkommens: ${day}.`,
+      `Ohne Auswahl nimmt „Dieses und alle folgenden“ den Tag dieses Vorkommens: ${day}.`,
     monthsSkipped: 'Monate ohne diesen Tag werden übersprungen.',
   },
   refusals: {

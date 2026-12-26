@@ -237,5 +237,5 @@ The dialog that configures tca, in two tabs: **Preferences**, and Accounts, whic
 _Avoid_: Options, configuration
 
 **Preferences**:
-The tab of **Settings** for what belongs to this installation rather than to an Account, Subscription or Calendar: **Category colours**, the spell checker's **Known words** and the **Reminder sound**. Stored locally, never synced.
+The tab of **Settings** for what belongs to this installation rather than to an Account, Subscription or Calendar: the interface's language, **Category colours**, the spell checker's **Known words** and the **Reminder sound**. Stored locally, never synced.
 _Avoid_: General settings

@@ -44,9 +44,16 @@ const RELATIVE_DAYS: Record<string, number> = {
 }
 const DAY = [...Object.keys(RELATIVE_DAYS), ...WEEKDAYS].join('|')
 const SHORT_WEEKDAYS = ['mo', 'di', 'mi', 'do', 'fr', 'sa', 'so']
-/** `Do` and `So` are English words too, so a two-letter German day counts
- * only after `am` or right before a time, and never in `to do`. */
-const SHORT_DAY = String.raw`\s(to\s+)?(?:am\s+(${SHORT_WEEKDAYS.join('|')})\.?(?=\s)|(${SHORT_WEEKDAYS.join('|')})\.?(?=\s+(?:(?:um|von)\s+)?\d))`
+/** A two-letter German day counts only after `am` or right before a time. `do`
+ * and `so` are English words too: they need a German `am` (not `10 am so`),
+ * or a number that is surely a time (not `Do 10 pushups`), and `to do` is
+ * never a day. */
+const SHORT_DAY = [
+  String.raw`am\s+(?:mo|di|mi|fr|sa)\.?(?=\s)`,
+  String.raw`(?<!\d\s*)am\s+(?:do|so)\.?(?=\s)`,
+  String.raw`(?:mo|di|mi|fr|sa)\.?(?=\s+(?:(?:um|von)\s+)?\d)`,
+  String.raw`(?<!\sto\s+)(?:do|so)\.?(?=\s+(?:(?:um|von)\s+\d|\d{1,2}(?::\d{2}|\s*(?:am|pm|uhr)\s|\s*(?:-|–|(?:to|bis|for|für)\s|$))))`,
+].join('|')
 /** The longest Event quick create makes, in minutes. */
 const MAX_MINUTES = 366 * 24 * 60
 const TIME = String.raw`(\d{1,2})(?::(\d{2}))?\s*(?:(am|pm)|uhr)?`
@@ -104,9 +111,9 @@ export function parseQuick(
         else toWeekday(WEEKDAYS.findIndex((names) => new RegExp(`^(?:${names})$`).test(word)))
       },
     ) ||
-    take(new RegExp(SHORT_DAY, 'i'), (match) => {
-      if (match[1]) return false
-      toWeekday(SHORT_WEEKDAYS.indexOf((match[2] ?? match[3]).toLowerCase()))
+    take(new RegExp(String.raw`\s(?:${SHORT_DAY})`, 'i'), (match) => {
+      const word = match[0].trim().replace('.', '').slice(-2).toLowerCase()
+      toWeekday(SHORT_WEEKDAYS.indexOf(word))
     })
 
   // The duration first: its number (`for 2 hours`) is no start time.
@@ -145,12 +152,12 @@ export function parseQuick(
       start = from
     })
   }
-  // An explicit `at` must name a time: `at 25` (even mid-title) is a
+  // An explicit `at` or `um` must name a time: `at 25` (even mid-title) is a
   // mistake, not a title — unless a street suffix follows, an address:
   // `at 25 Main St` parses, `at 25 Please` does not.
   if (
     !timed &&
-    /\sat\s+\d/i.test(rest) &&
+    /\s(?:at|um)\s+\d/i.test(rest) &&
     !/\b(?:st|street|ave|avenue|rd|road|ln|lane|dr|drive|blvd|boulevard|way|ct|court|pl|place|park|trail|hwy|highway|sq|square|ter|terrace)\b/i.test(
       rest,
     )

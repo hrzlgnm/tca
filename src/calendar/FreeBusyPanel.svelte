@@ -6,7 +6,7 @@
      time across all rows. Next/previous free time searches the loaded week;
      taking one over only fills the popover's form. -->
 <script lang="ts">
-  import { t } from '../i18n/i18n.svelte'
+  import { formatList, t } from '../i18n/i18n.svelte'
   import { untrack } from 'svelte'
   import {
     commands,
@@ -176,10 +176,10 @@
       `${row.label} (${row.detail})`,
       row.unknown
         ? row.busy.length
-          ? m.busyRestUnknown(row.busy.map(span).join(', '), row.unknown)
+          ? m.busyRestUnknown(formatList(row.busy.map(span)), row.unknown)
           : m.unknown(row.unknown)
         : row.busy.length
-          ? m.busy(row.busy.map(span).join(', '))
+          ? m.busy(formatList(row.busy.map(span)))
           : m.free,
     ].join(': ')
 

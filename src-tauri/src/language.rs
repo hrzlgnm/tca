@@ -468,14 +468,6 @@ mod tests {
             "In tca ist etwas schiefgelaufen."
         );
         assert_eq!(
-            German.meeting_failed(MeetingAction::Join),
-            "Die Besprechung konnte nicht geöffnet werden"
-        );
-        assert_eq!(
-            German.meeting_failed(MeetingAction::Copy),
-            "Der Besprechungslink konnte nicht kopiert werden"
-        );
-        assert_eq!(
             English.no_meeting_link(),
             "This Event no longer has a meeting link"
         );
@@ -483,18 +475,51 @@ mod tests {
             German.no_meeting_link(),
             "Dieser Termin hat keinen Besprechungslink mehr"
         );
-        assert_eq!(German.calendar_gone(), "Diesen Kalender gibt es nicht mehr");
+    }
+
+    #[test]
+    fn failures_in_both_languages() {
+        use Language::{English, German};
+        let messages = |language: Language| {
+            [
+                language.meeting_failed(MeetingAction::Join).to_owned(),
+                language.meeting_failed(MeetingAction::Copy).to_owned(),
+                language.calendar_gone().to_owned(),
+                language.unreadable_file(&std::io::Error::other("why")),
+                language.unreadable_login_entry("why"),
+                language.unchanged_login_entry("why"),
+                language.no_data_folder("why"),
+                language.uncreatable_folder("/data", "why"),
+                language.unopenable_store("/data/tca.db", "why"),
+            ]
+        };
         assert_eq!(
-            German.unreadable_file(&std::io::Error::other("kaputt")),
-            "Die Datei kann nicht gelesen werden: kaputt"
+            messages(English),
+            [
+                "Could not open the meeting",
+                "Could not copy the meeting link",
+                "that Calendar no longer exists",
+                "The file can't be read: why",
+                "tca can't read its login entry: why",
+                "tca can't change its login entry: why",
+                "tca has no folder for its data: why",
+                "the folder /data can't be created: why",
+                "the calendar store /data/tca.db can't be opened: why",
+            ]
         );
         assert_eq!(
-            German.unreadable_login_entry("x"),
-            "tca kann seinen Autostart-Eintrag nicht lesen: x"
-        );
-        assert_eq!(
-            German.unchanged_login_entry("x"),
-            "tca kann seinen Autostart-Eintrag nicht ändern: x"
+            messages(German),
+            [
+                "Die Besprechung konnte nicht geöffnet werden",
+                "Der Besprechungslink konnte nicht kopiert werden",
+                "Diesen Kalender gibt es nicht mehr",
+                "Die Datei kann nicht gelesen werden: why",
+                "tca kann seinen Autostart-Eintrag nicht lesen: why",
+                "tca kann seinen Autostart-Eintrag nicht ändern: why",
+                "tca hat keinen Ordner für seine Daten: why",
+                "Der Ordner /data kann nicht angelegt werden: why",
+                "Der Kalenderspeicher /data/tca.db kann nicht geöffnet werden: why",
+            ]
         );
     }
 }

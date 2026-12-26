@@ -147,8 +147,8 @@ test('the scope prompt asks in German', async () => {
   await fireEvent.click(screen.getByRole('button', { name: 'Löschen' }))
   const prompt = await screen.findByRole('dialog', { name: '„Planning“ löschen' })
   expect(prompt.textContent).toContain('Löschen: welche Vorkommen?')
-  expect(prompt.textContent).toContain('Nur diesen')
-  expect(prompt.textContent).toContain('Diesen und alle folgenden')
+  expect(prompt.textContent).toContain('Nur dieses')
+  expect(prompt.textContent).toContain('Dieses und alle folgenden')
 })
 
 test('an open popover follows a language change', async () => {
@@ -188,4 +188,21 @@ test('the Track dialog reads in German, Clockodo’s names as they are', async (
   const dialog = await screen.findByRole('dialog', { name: 'Zeiteintrag in Clockodo buchen' })
   expect(await within(dialog).findByRole('textbox', { name: 'Kunde suchen' })).toBeTruthy()
   expect(within(dialog).getByRole('button', { name: 'Acme' })).toBeTruthy()
+})
+
+test('toasts read in German, with the Undo beside them', async () => {
+  await open({
+    create_event: {
+      upserted: [anOccurrence({ title: 'Zahnarzt' })],
+      removed: [],
+      undo: { id: 1, kind: 'create', title: 'Zahnarzt', reversible: true },
+    },
+  })
+  await openPalette()
+  await fireEvent.input(screen.getByRole('combobox', { name: 'Befehl' }), {
+    target: { value: 'Zahnarzt morgen um 9' },
+  })
+  await fireEvent.click(await screen.findByRole('option', { name: /^„Zahnarzt“ erstellen/ }))
+  expect(await screen.findByText('„Zahnarzt“ erstellt')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Rückgängig' })).toBeTruthy()
 })

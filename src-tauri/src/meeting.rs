@@ -63,8 +63,7 @@ impl MeetingAction {
             };
             let language = language::current(&app);
             let title = language.meeting_failed(self);
-            let reference = err.diagnostic_id.map(|reference| reference.to_string());
-            let body = language.internal_failure(reference.as_deref());
+            let body = language.internal_failure(err.diagnostic_id.as_deref());
             let _ = app
                 .notification()
                 .builder()

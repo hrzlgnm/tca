@@ -10,6 +10,7 @@
 import { commands, events, type LanguagePreference, type LanguageState } from '../bindings'
 import { createSubscribers } from '../shared/subscribers'
 import { de, en, type Messages } from './catalogs'
+import { listOf } from './grammar'
 
 export type Language = 'en' | 'de'
 
@@ -90,6 +91,5 @@ export const formatDay = (day: string, options: Intl.DateTimeFormatOptions): str
 export const formatNumber = (value: number, options?: Intl.NumberFormatOptions): string =>
   new Intl.NumberFormat(locale(), options).format(value)
 
-/** “a, b and c”, as the active locale joins it. */
-export const formatList = (items: readonly string[]): string =>
-  new Intl.ListFormat(locale(), { type: 'conjunction' }).format(items)
+/** Several things in one sentence: “a, b, c”, in German “a, b und c”. */
+export const formatList = (items: readonly string[]): string => listOf(locale())(items)
