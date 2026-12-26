@@ -20,7 +20,7 @@ use url::Url;
 use crate::{
     account::checked_url,
     ical::{Changes, EditError, EventResource, Patch, SplitError, is_task_only},
-    intent::{Intent, ReplayError, SplitPhase},
+    intent::{Back, Intent, ReplayError, SplitPhase},
     logging::{Category, Field, Level, Operation, Record},
     mutex::lock,
     pending,
@@ -568,9 +568,9 @@ impl Sync {
         let Intent::Move {
             calendar_id,
             href: target_href,
-            changes: move_changes,
+            changes,
             uid,
-            phase: start_phase,
+            phase,
             base_etag,
             await_create,
             back,
@@ -578,544 +578,388 @@ impl Sync {
         else {
             unreachable!("push_move is only called for a Move intent")
         };
-        let mut revision = change.revision;
-        // A chained Move (A->B->C) waits until the earlier Move has
-        // created its source in B: pushing it first would replay over
-        // B's stale or absent copy and lose server edits to A.
-        {
-            let store = lock(store);
-            let source_pending = store.pending_changes()?.iter().any(|other| {
-                other.id != change.id
-                    && matches!(
-                        Intent::from_stored(&other.kind, &other.intent),
-                        Some(Intent::Move {
-                            calendar_id: from,
-                            href: to,
-                            ..
-                        }) if from == calendar.id.raw() && to.as_str() == change.target.href.as_str()
-                    )
-            });
-            // Until the upstream Move settles entirely (not just its
-            // create leg): deleting this destination while the
-            // upstream source-delete is outstanding would let the
-            // upstream retry recreate it afterwards.
-            if source_pending {
-                return Ok(Outcome::at(OutcomeKind::RetryLater, revision));
-            }
+        let at = |kind| Ok(Outcome::at(kind, change.revision));
+        if waits_for_an_earlier_move(store, calendar, change)? {
+            return at(OutcomeKind::RetryLater);
         }
-        let target_calendar = match lock(store).calendar(CalendarId::from_raw(*calendar_id))? {
-            Some(target) => target,
-            None => {
-                return Ok(Outcome::at(
-                    OutcomeKind::Conflict(pending::EVENT_GONE.into()),
-                    revision,
-                ));
-            }
+        let target = lock(store).calendar(CalendarId::from_raw(*calendar_id))?;
+        let Some(target) = target else {
+            return at(OutcomeKind::Conflict(pending::EVENT_GONE.into()));
         };
         // A Disabled destination is dormant: hold the move (phase
         // untouched) until it is re-enabled, like a held source Calendar.
-        if target_calendar.disabled {
-            return Ok(Outcome::at(OutcomeKind::RetryLater, revision));
+        if target.disabled {
+            return at(OutcomeKind::RetryLater);
         }
-        let mut phase = *start_phase;
-        // Persists a phase transition (and the delete leg's baseline
-        // ETag) at the tracked revision; `None` means the change was
-        // discarded or superseded meanwhile.
-        let persist = |store: &Mutex<Store>,
-                       expect_rev: u32,
-                       phase: SplitPhase,
-                       etag: &Option<String>|
-         -> Result<Option<u32>, SyncError> {
-            let move_intent = Intent::Move {
-                calendar_id: *calendar_id,
-                href: target_href.clone(),
-                uid: uid.clone(),
-                phase,
-                base_etag: etag.clone(),
-                await_create: *await_create,
-                changes: move_changes.clone(),
-                back: back.clone(),
-            };
-            Ok(lock(store).set_intent_at_revision(
-                change.id,
-                expect_rev,
-                &move_intent.to_stored().1,
-            )?)
+        let moving = MovePush {
+            store,
+            creds,
+            calendar,
+            change,
+            target_href,
+            changes: changes.as_ref(),
+            uid,
+            start_phase: *phase,
+            base_etag: base_etag.as_ref(),
+            await_create: *await_create,
+            back: back.as_ref(),
+            target_url: resource_url_for(creds, &target, target_href)?,
+            source_url: resource_url_for(creds, calendar, &change.target.href)?,
+            target,
         };
-        // Releases a definitive create-leg outcome's claim, so the move
-        // can be discarded again: a rejected target can never land.
-        let release = |store: &Mutex<Store>, expect_rev: u32| -> Result<Option<u32>, SyncError> {
-            persist(store, expect_rev, SplitPhase::None, base_etag)
-        };
-        let target_url = resource_url_for(creds, &target_calendar, target_href)?;
-        let source_url = resource_url_for(creds, calendar, &change.target.href)?;
-        // The source ETag whose bytes the target copy carries, once a
-        // create composed them from a fresh read in this push.
-        let mut copied_etag: Option<String> = None;
-        // Set when the recheck just found the destination gone: the
-        // cached server row still in the store is stale, so this pass
-        // must not adopt it as landed — it recreates by PUT instead.
-        let mut bypass_cached = false;
         // A retry whose earlier pass already found the destination
         // gone (and persisted Attempted) re-derives the bypass from
         // the missing cached row instead of trapping on the guard.
-        if *start_phase == SplitPhase::Attempted
-            && lock(store)
-                .server_copy(target_calendar.id, target_href)?
-                .is_none()
-        {
-            bypass_cached = true;
+        let bypass_cached = *phase == SplitPhase::Attempted && moving.target_row()?.is_none();
+        let mut so_far = MoveProgress {
+            revision: change.revision,
+            phase: *phase,
+            copied_etag: None,
+            bypass_cached,
+        };
+        match self.move_create(&moving, &mut so_far, wrote)? {
+            Some(outcome) => Ok(outcome),
+            None => self.move_delete(&moving, &so_far, wrote),
         }
-        // Create leg, re-entered only if a confirmed destination turns
-        // out to have been removed by someone else meanwhile.
-        // The recheck runs once per push, on a Confirmed retry and on
+    }
+
+    /// The create leg of a Move. How the push ends when the Event does not
+    /// stand at the destination, `None` when the source is next to go.
+    fn move_create(
+        &self,
+        moving: &MovePush<'_>,
+        so_far: &mut MoveProgress,
+        wrote: &Cell<bool>,
+    ) -> Result<Option<Outcome>, SyncError> {
+        // Recheck the destination before trusting any cached
+        // row or deleting the source: a target removed
+        // meanwhile must be recreated, or a target that did
+        // land must not be adopted blindly.
+        // It runs once per push, on a Confirmed retry and on
         // an Attempted entry alike: deriving the bypass from the live
         // destination read (not in-memory state) keeps it correct
         // across retries whose source read failed in between.
-        let mut rechecked = false;
-        loop {
-            if !rechecked
-                && (phase == SplitPhase::Confirmed || *start_phase == SplitPhase::Attempted)
-            {
-                rechecked = true;
-                // Recheck the destination before trusting any cached
-                // row or deleting the source: a target removed
-                // meanwhile must be recreated, or a target that did
-                // land must not be adopted blindly.
-                match self.read_resource(creds, &target_url) {
-                    Ok(Some(stored))
-                        if EventResource::parse(&stored.raw)
-                            .is_ok_and(|event| event.uid() == uid.as_str()) =>
+        if matches!(
+            moving.start_phase,
+            SplitPhase::Confirmed | SplitPhase::Attempted
+        ) {
+            let confirmed = so_far.phase == SplitPhase::Confirmed;
+            match self.read_resource(moving.creds, &moving.target_url) {
+                Ok(Some(stored)) if moving.is_ours(&stored.raw) => {
+                    if confirmed {
+                        return Ok(None);
+                    }
+                }
+                Ok(_) => {
+                    if confirmed
+                        && !moving.persist(so_far, SplitPhase::Attempted, moving.base_etag)?
                     {
-                        if phase == SplitPhase::Confirmed {
-                            break;
-                        }
+                        return Ok(Some(so_far.ends(OutcomeKind::Discarded)));
                     }
-                    Ok(_) => {
-                        if phase == SplitPhase::Confirmed {
-                            match persist(store, revision, SplitPhase::Attempted, base_etag)? {
-                                Some(rev) => revision = rev,
-                                None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
-                            }
-                            phase = SplitPhase::Attempted;
-                        }
-                        bypass_cached = true;
-                        continue;
-                    }
-                    Err(err) => return settle_failure(err, revision),
+                    so_far.bypass_cached = true;
                 }
+                Err(err) => return settle_failure(err, so_far.revision).map(Some),
             }
-            let row = lock(store).server_copy(target_calendar.id, target_href)?;
-            let landed = !bypass_cached
-                && row.as_ref().is_some_and(|row| {
-                    !row.local
-                        && EventResource::parse(&row.raw)
-                            .is_ok_and(|event| event.uid() == uid.as_str())
-                });
-            if landed {
-                match persist(store, revision, SplitPhase::Confirmed, base_etag)? {
-                    Some(rev) => {
-                        revision = rev;
-                        phase = SplitPhase::Confirmed;
-                    }
-                    None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
-                }
-                break;
-            }
-            // On the bypass pass the cached destination row may have
-            // been purged by the deletion's sync: there is nothing to
-            // require locally — the source read below is the payload,
-            // validated before any PUT. Without the bypass, a missing
-            // row is simply gone.
-            if !bypass_cached {
-                let Some(row) = &row else {
-                    return Ok(Outcome::at(
-                        OutcomeKind::Conflict(pending::EVENT_GONE.into()),
-                        revision,
-                    ));
-                };
-                if !row.local {
-                    // A foreign Event stands at the target href.
-                    return Ok(Outcome::at(
-                        OutcomeKind::Conflict(pending::MOVE_TARGET_TAKEN.into()),
-                        revision,
-                    ));
-                }
-            }
-            // Replay the move's edit over the freshest source copy
-            // (ADR 0005): server-side edits since the move was queued
-            // ride into the target instead of racing the delete leg. A
-            // source that has none on the server (still owing its first
-            // PUT, or cancelled away when the move was queued) creates
-            // from the stored row. The phase is claimed only now,
-            // after the read: an unreadable source (401, outage) must
-            // not trap the move in Attempted.
-            let me = lock(store).user_addresses(calendar.id)?;
-            let mut replaced = None;
-            let put_raw = match self.read_resource(creds, &source_url) {
-                Ok(Some(fresh)) => {
-                    copied_etag = fresh.etag.clone();
-                    match EventResource::parse(&fresh.raw) {
-                        Ok(fresh_event) if fresh_event.uid() != uid.as_str() => {
-                            // The source href holds another Event now:
-                            // reject before any PUT leaves a stray copy.
-                            if phase == SplitPhase::Attempted
-                                && let Some(rev) = release(store, revision)?
-                            {
-                                revision = rev;
-                            }
-                            return Ok(Outcome::at(
-                                OutcomeKind::Conflict(pending::EDIT_NO_LONGER_APPLIES.into()),
-                                revision,
-                            ));
-                        }
-                        Ok(fresh_event) if fresh_event.organizer_with_attendees() => {
-                            // The Event became a Meeting on the server
-                            // after queueing. Another organizer's is not
-                            // the user's to change, and one of their own
-                            // can't move (ADR 0024): leave it untouched.
-                            let reason = if fresh_event.organized_by_another(&me) {
-                                pending::READ_ONLY
-                            } else {
-                                pending::MEETING_CANNOT_MOVE
-                            };
-                            if phase == SplitPhase::Attempted
-                                && let Some(rev) = release(store, revision)?
-                            {
-                                revision = rev;
-                            }
-                            return Ok(Outcome::at(OutcomeKind::Conflict(reason.into()), revision));
-                        }
-                        Ok(mut fresh_event) => {
-                            let was = fresh_event.clone();
-                            let changed = back.as_ref().is_some_and(|back| {
-                                !parse_fresh(back.expected.as_bytes())
-                                    .is_ok_and(|expected| expected.same_content(&was))
-                                    || back.patch.apply(&mut fresh_event).is_err()
-                            });
-                            if changed {
-                                // Released only without a copy an earlier
-                                // attempt left: a discard would orphan it.
-                                if phase == SplitPhase::Attempted {
-                                    wrote.set(true);
-                                    match self.clear_own_copy(creds, &target_url, change) {
-                                        Ok(true) => {
-                                            if let Some(rev) = release(store, revision)? {
-                                                revision = rev;
-                                            }
-                                        }
-                                        Ok(false) => {}
-                                        Err(err) => return settle_failure(err, revision),
-                                    }
-                                }
-                                return Ok(Outcome::at(
-                                    OutcomeKind::Conflict(pending::UNDO_CLASH.into()),
-                                    revision,
-                                ));
-                            }
-                            if let Some(changes) = move_changes
-                                && fresh_event
-                                    .try_apply(&crate::ical::Edit::Update(changes.clone()))
-                                    .is_err()
-                            {
-                                if phase == SplitPhase::Attempted && bypass_cached {
-                                    match release(store, revision)? {
-                                        Some(rev) => revision = rev,
-                                        None => {
-                                            return Ok(Outcome::at(
-                                                OutcomeKind::Discarded,
-                                                revision,
-                                            ));
-                                        }
-                                    }
-                                }
-                                return Ok(Outcome::at(
-                                    OutcomeKind::Conflict(pending::EDIT_NO_LONGER_APPLIES.into()),
-                                    revision,
-                                ));
-                            }
-                            replaced = Some(Patch::between(&was, &fresh_event));
-                            fresh_event.to_bytes()
-                        }
-                        Err(_) => {
-                            if phase == SplitPhase::Attempted
-                                && let Some(rev) = release(store, revision)?
-                            {
-                                revision = rev;
-                            }
-                            return Ok(Outcome::at(
-                                OutcomeKind::Conflict(pending::UNREADABLE_COPY.into()),
-                                revision,
-                            ));
-                        }
-                    }
-                }
-                // An Undo's source was on the server, so somebody deleted the
-                // Event: it is not brought back from what tca remembers.
-                Ok(None) => match row.as_ref().filter(|_| back.is_none()) {
-                    Some(row) => row.raw.clone(),
-                    None => {
-                        // No cached preview and no live source. A
-                        // destination write whose response was lost may
-                        // still have landed: check before releasing the
-                        // claim, or a discard could orphan that copy.
-                        match self.read_resource(creds, &target_url) {
-                            Ok(Some(stored))
-                                if EventResource::parse(&stored.raw)
-                                    .is_ok_and(|event| event.uid() == uid.as_str()) =>
-                            {
-                                match persist(store, revision, SplitPhase::Confirmed, base_etag)? {
-                                    Some(rev) => revision = rev,
-                                    None => {
-                                        return Ok(Outcome::at(OutcomeKind::Discarded, revision));
-                                    }
-                                }
-                                phase = SplitPhase::Confirmed;
-                                break;
-                            }
-                            Ok(_) => {
-                                if phase == SplitPhase::Attempted
-                                    && let Some(rev) = release(store, revision)?
-                                {
-                                    revision = rev;
-                                }
-                                return Ok(Outcome::at(
-                                    OutcomeKind::Conflict(pending::EVENT_GONE.into()),
-                                    revision,
-                                ));
-                            }
-                            Err(err) => return settle_failure(err, revision),
-                        }
-                    }
-                },
-                Err(err) => return settle_failure(err, revision),
-            };
-            if phase == SplitPhase::None {
-                match persist(store, revision, SplitPhase::Attempted, base_etag)? {
-                    Some(rev) => revision = rev,
-                    None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
-                }
-            }
-            // What the Move changes along the way, for an Undo of it.
-            let moved = |raw: &[u8]| {
-                replaced.as_ref().map(|patch: &Patch| Replaced::Moved {
-                    patch: parse_fresh(raw)
-                        .map_or_else(|_| patch.clone(), |landed| patch.landed_as(&landed)),
-                    after: String::from_utf8_lossy(raw).into_owned(),
-                })
-            };
-            if let Some(moved) = moved(&put_raw)
-                && !lock(store).note_replaced(change.id, revision, &moved)?
-            {
-                return Ok(Outcome::at(OutcomeKind::Discarded, revision));
-            }
-            let confirmed_etag = copied_etag.clone().or_else(|| base_etag.clone());
-            wrote.set(true);
-            match self.create_resource(creds, &target_url, &put_raw) {
-                Ok(stored) => {
-                    let landed_uid = EventResource::parse(&stored.raw)
-                        .map(|event| event.uid().to_owned())
-                        .unwrap_or_default();
-                    if landed_uid != *uid {
-                        // Release the claim: the PUT definitively did
-                        // not land ours at this href.
-                        match release(store, revision)? {
-                            Some(rev) => revision = rev,
-                            None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
-                        }
-                        return Ok(Outcome::at(
-                            OutcomeKind::Conflict(pending::MOVE_TARGET_TAKEN.into()),
-                            revision,
-                        ));
-                    }
-                    // Attributable only when the PUT's own ETag matches
-                    // the read-back's: no intervening write changed it.
-                    let verified = match (&stored.put_etag, &stored.etag) {
-                        (Some(put), Some(get)) if put == get => Some(put.as_str()),
-                        _ => None,
-                    };
-                    lock(store).record_server_copy_keeping_delete(
-                        target_calendar.id,
-                        target_href,
-                        stored.etag.as_deref(),
-                        &stored.raw,
-                        // The PUT's own validator settles a Delete queued
-                        // on the destination while the Move was pending.
-                        verified,
-                    )?;
-                    let landed = if verified.is_some() {
-                        &stored.raw
-                    } else {
-                        &put_raw
-                    };
-                    if let Some(moved) = moved(landed) {
-                        lock(store).note_landed(change.id, revision, &moved)?;
-                    }
-                    match persist(store, revision, SplitPhase::Confirmed, &confirmed_etag)? {
-                        Some(rev) => revision = rev,
-                        None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
-                    }
-                    phase = SplitPhase::Confirmed;
-                }
-                Err(SyncError::AlreadyExists) => {
-                    // Maybe a lost response landed it: adopt only the
-                    // very bytes this push meant to copy. An older
-                    // landed version must not be treated as the source
-                    // version about to be deleted.
-                    match self.read_resource(creds, &target_url) {
-                        Ok(Some(stored))
-                            if EventResource::parse(&stored.raw).is_ok_and(|landed| {
-                                EventResource::parse(&put_raw)
-                                    .is_ok_and(|intended| landed.same_components(&intended))
-                            }) =>
-                        {
-                            lock(store).record_server_copy_keeping_delete(
-                                target_calendar.id,
-                                target_href,
-                                stored.etag.as_deref(),
-                                &stored.raw,
-                                // An adopted copy's ETag is no write's
-                                // validator: it never settles a Delete
-                                // queued on the destination.
-                                None,
-                            )?;
-                            if let Some(moved) = moved(&stored.raw) {
-                                lock(store).note_landed(change.id, revision, &moved)?;
-                            }
-                            match persist(store, revision, SplitPhase::Confirmed, &confirmed_etag)?
-                            {
-                                Some(rev) => revision = rev,
-                                None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
-                            }
-                            phase = SplitPhase::Confirmed;
-                        }
-                        Ok(_other) => {
-                            match release(store, revision)? {
-                                Some(rev) => revision = rev,
-                                None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
-                            }
-                            return Ok(Outcome::at(
-                                OutcomeKind::Conflict(pending::EDIT_NO_LONGER_APPLIES.into()),
-                                revision,
-                            ));
-                        }
-                        Err(err) => return settle_failure(err, revision),
-                    }
-                }
-                Err(err) => {
-                    // A refusal from the *target* Calendar is this
-                    // Move's Conflict, never the source Calendar's
-                    // read-only outcome (which would revert the
-                    // source's unrelated queued work).
-                    let kind = settle_failure(err, revision)?.kind;
-                    let (kind, definitive) = match kind {
-                        OutcomeKind::ReadOnlyCalendar => {
-                            (OutcomeKind::Conflict(pending::READ_ONLY.into()), true)
-                        }
-                        other => {
-                            let definitive = matches!(
-                                other,
-                                OutcomeKind::Conflict(_) | OutcomeKind::ReadOnlyCalendar
-                            );
-                            (other, definitive)
-                        }
-                    };
-                    if definitive {
-                        match release(store, revision)? {
-                            Some(rev) => revision = rev,
-                            None => return Ok(Outcome::at(OutcomeKind::Discarded, revision)),
-                        }
-                    }
-                    return Ok(Outcome::at(kind, revision));
-                }
-            }
-            break;
         }
-        let _ = phase;
-        // Delete leg: the source copy is deleted only against the ETag
-        // the moved bytes were copied at, as for any Delete.
-        let source = lock(store).server_copy(calendar.id, &change.target.href)?;
-        match source {
+        let row = moving.target_row()?;
+        // On the bypass pass the cached destination row may have
+        // been purged by the deletion's sync: there is nothing to
+        // require locally — the source read below is the payload,
+        // validated before any PUT. Without the bypass, a missing
+        // row is simply gone.
+        if !so_far.bypass_cached {
+            match &row {
+                Some(row) if row.local => {}
+                Some(row) if moving.is_ours(&row.raw) => {
+                    return moving.confirm(so_far, moving.base_etag);
+                }
+                // A foreign Event stands at the target href.
+                Some(_) => return Ok(Some(so_far.conflict(pending::MOVE_TARGET_TAKEN))),
+                None => return Ok(Some(so_far.conflict(pending::EVENT_GONE))),
+            }
+        }
+        let copy = match self.move_copy(moving, so_far, row, wrote)? {
+            MoveSource::Copy(copy) => copy,
+            MoveSource::AlreadyMoved => return Ok(None),
+            MoveSource::Stop(outcome) => return Ok(Some(outcome)),
+        };
+        // The phase is claimed only now, after the read: an unreadable source
+        // (401, outage) must not trap the move in Attempted.
+        if so_far.phase == SplitPhase::None
+            && !moving.persist(so_far, SplitPhase::Attempted, moving.base_etag)?
+        {
+            return Ok(Some(so_far.ends(OutcomeKind::Discarded)));
+        }
+        if let Some(moved) = copy.replaces(&copy.raw)
+            && !lock(moving.store).note_replaced(moving.change.id, so_far.revision, &moved)?
+        {
+            return Ok(Some(so_far.ends(OutcomeKind::Discarded)));
+        }
+        wrote.set(true);
+        self.move_upload(moving, so_far, &copy)
+    }
+
+    /// What a Move uploads: its edit replayed over the freshest source copy
+    /// (ADR 0005), so server-side edits since the move was queued ride into
+    /// the target instead of racing the delete leg.
+    fn move_copy(
+        &self,
+        moving: &MovePush<'_>,
+        so_far: &mut MoveProgress,
+        row: Option<ServerCopy>,
+        wrote: &Cell<bool>,
+    ) -> Result<MoveSource, SyncError> {
+        let me = lock(moving.store).user_addresses(moving.calendar.id)?;
+        let fresh = match self.read_resource(moving.creds, &moving.source_url) {
+            Ok(Some(fresh)) => fresh,
+            Ok(None) => return self.move_without_source(moving, so_far, row),
+            Err(err) => return settle_failure(err, so_far.revision).map(MoveSource::Stop),
+        };
+        so_far.copied_etag = fresh.etag;
+        let Ok(was) = EventResource::parse(&fresh.raw) else {
+            return moving.refuse(so_far, pending::UNREADABLE_COPY);
+        };
+        if was.uid() != moving.uid {
+            // The source href holds another Event now:
+            // reject before any PUT leaves a stray copy.
+            return moving.refuse(so_far, pending::EDIT_NO_LONGER_APPLIES);
+        }
+        if was.organizer_with_attendees() {
+            // The Event became a Meeting on the server
+            // after queueing. Another organizer's is not
+            // the user's to change, and one of their own
+            // can't move (ADR 0024): leave it untouched.
+            let reason = if was.organized_by_another(&me) {
+                pending::READ_ONLY
+            } else {
+                pending::MEETING_CANNOT_MOVE
+            };
+            return moving.refuse(so_far, reason);
+        }
+        let mut event = was.clone();
+        if let Some(back) = moving.back
+            && (!reads_as(&back.expected, &was) || back.patch.apply(&mut event).is_err())
+        {
+            return self
+                .move_back_clashes(moving, so_far, wrote)
+                .map(MoveSource::Stop);
+        }
+        if let Some(changes) = moving.changes
+            && event
+                .try_apply(&crate::ical::Edit::Update(changes.clone()))
+                .is_err()
+        {
+            if so_far.phase == SplitPhase::Attempted
+                && so_far.bypass_cached
+                && !moving.release(so_far)?
+            {
+                return Ok(MoveSource::Stop(so_far.ends(OutcomeKind::Discarded)));
+            }
+            return Ok(MoveSource::Stop(
+                so_far.conflict(pending::EDIT_NO_LONGER_APPLIES),
+            ));
+        }
+        Ok(MoveSource::Copy(MoveCopy {
+            raw: event.to_bytes(),
+            replaced: Some(Patch::between(&was, &event)),
+        }))
+    }
+
+    /// Ends the Undo of a Move whose Event was changed since.
+    fn move_back_clashes(
+        &self,
+        moving: &MovePush<'_>,
+        so_far: &mut MoveProgress,
+        wrote: &Cell<bool>,
+    ) -> Result<Outcome, SyncError> {
+        // Released only without a copy an earlier
+        // attempt left: a discard would orphan it.
+        if so_far.phase == SplitPhase::Attempted {
+            wrote.set(true);
+            match self.clear_own_copy(moving.creds, &moving.target_url, moving.change) {
+                Ok(true) => {
+                    moving.release(so_far)?;
+                }
+                Ok(false) => {}
+                Err(err) => return settle_failure(err, so_far.revision),
+            }
+        }
+        Ok(so_far.conflict(pending::UNDO_CLASH))
+    }
+
+    /// What a Move uploads when the server has no source: one still owing its
+    /// first PUT, or cancelled away when the move was queued, creates from the
+    /// stored `row`.
+    fn move_without_source(
+        &self,
+        moving: &MovePush<'_>,
+        so_far: &mut MoveProgress,
+        row: Option<ServerCopy>,
+    ) -> Result<MoveSource, SyncError> {
+        // An Undo's source was on the server, so somebody deleted the
+        // Event: it is not brought back from what tca remembers.
+        if let Some(row) = row.filter(|_| moving.back.is_none()) {
+            return Ok(MoveSource::Copy(MoveCopy {
+                raw: row.raw,
+                replaced: None,
+            }));
+        }
+        // No cached preview and no live source. A
+        // destination write whose response was lost may
+        // still have landed: check before releasing the
+        // claim, or a discard could orphan that copy.
+        match self.read_resource(moving.creds, &moving.target_url) {
+            Ok(Some(stored)) if moving.is_ours(&stored.raw) => {
+                Ok(match moving.confirm(so_far, moving.base_etag)? {
+                    None => MoveSource::AlreadyMoved,
+                    Some(outcome) => MoveSource::Stop(outcome),
+                })
+            }
+            Ok(_) => moving.refuse(so_far, pending::EVENT_GONE),
+            Err(err) => settle_failure(err, so_far.revision).map(MoveSource::Stop),
+        }
+    }
+
+    /// Creates the Event at the destination. How the push ends when it does
+    /// not stand there, `None` when it does.
+    fn move_upload(
+        &self,
+        moving: &MovePush<'_>,
+        so_far: &mut MoveProgress,
+        copy: &MoveCopy,
+    ) -> Result<Option<Outcome>, SyncError> {
+        let stored = match self.create_resource(moving.creds, &moving.target_url, &copy.raw) {
+            Ok(stored) => stored,
+            Err(SyncError::AlreadyExists) => return self.move_adopt(moving, so_far, copy),
+            Err(err) => {
+                // A refusal from the *target* Calendar is this
+                // Move's Conflict, never the source Calendar's
+                // read-only outcome (which would revert the
+                // source's unrelated queued work).
+                let kind = match settle_failure(err, so_far.revision)?.kind {
+                    OutcomeKind::ReadOnlyCalendar => {
+                        OutcomeKind::Conflict(pending::READ_ONLY.into())
+                    }
+                    kind => kind,
+                };
+                if matches!(kind, OutcomeKind::Conflict(_)) {
+                    return moving.released(so_far, kind).map(Some);
+                }
+                return Ok(Some(so_far.ends(kind)));
+            }
+        };
+        let landed_uid = EventResource::parse(&stored.raw)
+            .map(|event| event.uid().to_owned())
+            .unwrap_or_default();
+        if landed_uid != moving.uid {
+            // Release the claim: the PUT definitively did
+            // not land ours at this href.
+            let taken = OutcomeKind::Conflict(pending::MOVE_TARGET_TAKEN.into());
+            return moving.released(so_far, taken).map(Some);
+        }
+        // Attributable only when the PUT's own ETag matches
+        // the read-back's: no intervening write changed it.
+        let verified = stored.is_what_the_put_wrote();
+        moving.landed(
+            so_far,
+            copy,
+            &stored,
+            // The PUT's own validator settles a Delete queued
+            // on the destination while the Move was pending.
+            stored.put_etag.as_deref().filter(|_| verified),
+            if verified { &stored.raw } else { &copy.raw },
+        )
+    }
+
+    /// Settles a create that found something at the destination. Maybe a lost
+    /// response landed it: adopt only the very bytes this push meant to copy.
+    /// An older landed version must not be treated as the source version about
+    /// to be deleted.
+    fn move_adopt(
+        &self,
+        moving: &MovePush<'_>,
+        so_far: &mut MoveProgress,
+        copy: &MoveCopy,
+    ) -> Result<Option<Outcome>, SyncError> {
+        let found = match self.read_resource(moving.creds, &moving.target_url) {
+            Ok(found) => found,
+            Err(err) => return settle_failure(err, so_far.revision).map(Some),
+        };
+        let ours = found.filter(|stored| {
+            EventResource::parse(&stored.raw).is_ok_and(|landed| {
+                EventResource::parse(&copy.raw)
+                    .is_ok_and(|intended| landed.same_components(&intended))
+            })
+        });
+        match ours {
+            // An adopted copy's ETag is no write's
+            // validator: it never settles a Delete
+            // queued on the destination.
+            Some(stored) => moving.landed(so_far, copy, &stored, None, &stored.raw),
             None => {
-                // The source was a local-only row cancelled when the
-                // move was queued: nothing stands on the server to
-                // delete, and the target copy above is the Event now.
-                lock(store).remove_change_at_revision(change.id, revision)?;
-                Ok(Outcome::at(OutcomeKind::Pushed, revision))
+                let other = OutcomeKind::Conflict(pending::EDIT_NO_LONGER_APPLIES.into());
+                moving.released(so_far, other).map(Some)
             }
-            Some(row) if row.local && *await_create => {
-                // The source's own Create lands earlier in this push
-                // (changes go in queue order); until it does, wait.
-                Ok(Outcome::at(OutcomeKind::RetryLater, revision))
+        }
+    }
+
+    /// The delete leg of a Move: the source copy is deleted only against the
+    /// ETag the moved bytes were copied at, as for any Delete.
+    fn move_delete(
+        &self,
+        moving: &MovePush<'_>,
+        so_far: &MoveProgress,
+        wrote: &Cell<bool>,
+    ) -> Result<Outcome, SyncError> {
+        let MovePush {
+            store,
+            creds,
+            calendar,
+            change,
+            ..
+        } = *moving;
+        let href = &change.target.href;
+        let source = lock(store).server_copy(calendar.id, href)?;
+        let row = match source {
+            Some(row) if !row.local => row,
+            // The source's own Create lands earlier in this push
+            // (changes go in queue order); until it does, wait.
+            Some(_) if moving.await_create => return Ok(so_far.ends(OutcomeKind::RetryLater)),
+            // The source was a local-only row cancelled when the
+            // move was queued: nothing stands on the server to
+            // delete, and the target copy is the Event now. (Its tombstone
+            // row stays as the Move's anchor until settlement
+            // purges it.)
+            _ => return moving.done(so_far),
+        };
+        let fresh = match self.read_resource(creds, &moving.source_url) {
+            Ok(Some(fresh)) => fresh,
+            Ok(None) => {
+                let _ = lock(store).record_server_deletion_if_server(calendar.id, href)?;
+                return moving.done(so_far);
             }
-            Some(row) if row.local => {
-                // A local-only source cancelled when the move was
-                // queued: nothing of it stands on the server, and the
-                // target copy above is the Event now. (Its tombstone
-                // row stays as the Move's anchor until settlement
-                // purges it.)
-                lock(store).remove_change_at_revision(change.id, revision)?;
-                Ok(Outcome::at(OutcomeKind::Pushed, revision))
-            }
-            Some(row) => match self.read_resource(creds, &source_url) {
-                Ok(Some(fresh)) => {
-                    // A source that owed its first PUT when the move was
-                    // queued is verified against the copy that PUT
-                    // recorded, not a baseline from queue time.
-                    // The persisted baseline is the copied version's
-                    // ETag; the cached Create ETag is only a fallback
-                    // before confirmation, never a substitute after it.
-                    let cached_fallback = (*await_create && *start_phase != SplitPhase::Confirmed)
-                        .then_some(row.etag.as_ref())
-                        .flatten();
-                    let baseline = copied_etag
-                        .as_ref()
-                        .or(base_etag.as_ref())
-                        .or(cached_fallback);
-                    let verified = matches!((baseline, &fresh.etag), (Some(a), Some(b)) if a == b);
-                    if !verified {
-                        return Ok(Outcome::at(
-                            OutcomeKind::Conflict(pending::DELETE_RACES_EDIT.into()),
-                            revision,
-                        ));
+            Err(err) => return settle_failure(err, so_far.revision),
+        };
+        if !moving.is_what_was_copied(so_far, &row, &fresh) {
+            return Ok(so_far.conflict(pending::DELETE_RACES_EDIT));
+        }
+        wrote.set(true);
+        match self.delete_resource(creds, &moving.source_url, fresh.etag.as_deref()) {
+            Ok(DeleteConfirmation::Uncertain(effective)) => {
+                match self.read_resource(creds, &effective) {
+                    Ok(None) => {
+                        let _ = lock(store).record_server_deletion_if_server(calendar.id, href)?;
+                        moving.done(so_far)
                     }
-                    wrote.set(true);
-                    match self.delete_resource(creds, &source_url, fresh.etag.as_deref()) {
-                        Ok(DeleteConfirmation::Uncertain(effective)) => {
-                            match self.read_resource(creds, &effective) {
-                                Ok(None) => {
-                                    let _ = lock(store).record_server_deletion_if_server(
-                                        calendar.id,
-                                        &change.target.href,
-                                    )?;
-                                    lock(store).remove_change_at_revision(change.id, revision)?;
-                                    Ok(Outcome::at(OutcomeKind::Pushed, revision))
-                                }
-                                Ok(Some(_)) => Ok(Outcome::at(OutcomeKind::RetryLater, revision)),
-                                Err(err) => settle_failure(err, revision),
-                            }
-                        }
-                        Ok(DeleteConfirmation::Confirmed) => {
-                            lock(store).record_server_deletion(calendar.id, &change.target.href)?;
-                            lock(store).remove_change_at_revision(change.id, revision)?;
-                            Ok(Outcome::at(OutcomeKind::Pushed, revision))
-                        }
-                        Err(SyncError::NotFound) => {
-                            lock(store).record_server_deletion(calendar.id, &change.target.href)?;
-                            lock(store).remove_change_at_revision(change.id, revision)?;
-                            Ok(Outcome::at(OutcomeKind::Pushed, revision))
-                        }
-                        Err(err) => settle_failure(err, revision),
-                    }
+                    Ok(Some(_)) => Ok(so_far.ends(OutcomeKind::RetryLater)),
+                    Err(err) => settle_failure(err, so_far.revision),
                 }
-                Ok(None) => {
-                    let _ = lock(store)
-                        .record_server_deletion_if_server(calendar.id, &change.target.href)?;
-                    lock(store).remove_change_at_revision(change.id, revision)?;
-                    Ok(Outcome::at(OutcomeKind::Pushed, revision))
-                }
-                Err(err) => settle_failure(err, revision),
-            },
+            }
+            Ok(DeleteConfirmation::Confirmed) | Err(SyncError::NotFound) => {
+                lock(store).record_server_deletion(calendar.id, href)?;
+                moving.done(so_far)
+            }
+            Err(err) => settle_failure(err, so_far.revision),
         }
     }
 
@@ -2366,6 +2210,241 @@ fn unverified_copy(
     // the delete winning by default.
     let verified = matches!((known_etag, fresh.etag.as_deref()), (Some(a), Some(b)) if a == b);
     (!verified && !force).then(|| OutcomeKind::Conflict(pending::DELETE_RACES_EDIT.into()))
+}
+
+/// Whether a chained Move (A->B->C) waits until the earlier Move has
+/// created its source in B: pushing it first would replay over
+/// B's stale or absent copy and lose server edits to A.
+///
+/// Until the upstream Move settles entirely (not just its
+/// create leg): deleting this destination while the
+/// upstream source-delete is outstanding would let the
+/// upstream retry recreate it afterwards.
+fn waits_for_an_earlier_move(
+    store: &Mutex<Store>,
+    calendar: &StoredCalendar,
+    change: &PendingChange,
+) -> Result<bool, SyncError> {
+    let pending = lock(store).pending_changes()?;
+    Ok(pending.iter().any(|other| {
+        other.id != change.id
+            && matches!(
+                Intent::from_stored(&other.kind, &other.intent),
+                Some(Intent::Move {
+                    calendar_id: from,
+                    href: to,
+                    ..
+                }) if from == calendar.id.raw() && to == change.target.href
+            )
+    }))
+}
+
+/// A Move while it is pushed: the create at the destination, then the delete
+/// of the source.
+struct MovePush<'a> {
+    store: &'a Mutex<Store>,
+    creds: &'a Credentials,
+    /// The Calendar the Event leaves.
+    calendar: &'a StoredCalendar,
+    change: &'a PendingChange,
+    target_href: &'a str,
+    changes: Option<&'a Changes>,
+    uid: &'a str,
+    /// The phase an earlier push left.
+    start_phase: SplitPhase,
+    base_etag: Option<&'a String>,
+    await_create: bool,
+    back: Option<&'a Back>,
+    target_url: Url,
+    source_url: Url,
+    target: StoredCalendar,
+}
+
+/// How far a push of a [`MovePush`] got.
+struct MoveProgress {
+    /// The revision this push believes current: every phase transition is
+    /// checked against it.
+    revision: u32,
+    phase: SplitPhase,
+    /// The source ETag whose bytes the target copy carries, once a
+    /// create composed them from a fresh read in this push.
+    copied_etag: Option<String>,
+    /// Set when the recheck just found the destination gone: the
+    /// cached server row still in the store is stale, so this push
+    /// must not adopt it as landed — it recreates by PUT instead.
+    bypass_cached: bool,
+}
+
+/// What a Move uploads.
+struct MoveCopy {
+    raw: Vec<u8>,
+    /// What the Move changes along the way, `None` for a source the server
+    /// never had.
+    replaced: Option<Patch>,
+}
+
+/// What the source of a [`MovePush`] gives it to upload.
+enum MoveSource {
+    Copy(MoveCopy),
+    /// Nothing: an earlier upload landed after all.
+    AlreadyMoved,
+    Stop(Outcome),
+}
+
+impl MoveProgress {
+    fn ends(&self, kind: OutcomeKind) -> Outcome {
+        Outcome::at(kind, self.revision)
+    }
+
+    fn conflict(&self, reason: &str) -> Outcome {
+        self.ends(OutcomeKind::Conflict(reason.into()))
+    }
+}
+
+impl MoveCopy {
+    /// What the Move changes along the way, for an Undo of it, with the
+    /// destination holding `raw`.
+    fn replaces(&self, raw: &[u8]) -> Option<Replaced> {
+        self.replaced.as_ref().map(|patch| Replaced::Moved {
+            patch: parse_fresh(raw)
+                .map_or_else(|_| patch.clone(), |landed| patch.landed_as(&landed)),
+            after: String::from_utf8_lossy(raw).into_owned(),
+        })
+    }
+}
+
+impl MovePush<'_> {
+    /// What the store holds at the destination.
+    fn target_row(&self) -> Result<Option<ServerCopy>, SyncError> {
+        Ok(lock(self.store).server_copy(self.target.id, self.target_href)?)
+    }
+
+    fn is_ours(&self, raw: &[u8]) -> bool {
+        EventResource::parse(raw).is_ok_and(|event| event.uid() == self.uid)
+    }
+
+    /// Persists a phase transition (and the delete leg's baseline
+    /// ETag) at the tracked revision; `false` means the change was
+    /// discarded or superseded meanwhile.
+    fn persist(
+        &self,
+        so_far: &mut MoveProgress,
+        phase: SplitPhase,
+        etag: Option<&String>,
+    ) -> Result<bool, SyncError> {
+        let intent = Intent::Move {
+            calendar_id: self.target.id.raw(),
+            href: self.target_href.to_owned(),
+            uid: self.uid.to_owned(),
+            phase,
+            base_etag: etag.cloned(),
+            await_create: self.await_create,
+            changes: self.changes.cloned(),
+            back: self.back.cloned(),
+        };
+        let persisted = lock(self.store).set_intent_at_revision(
+            self.change.id,
+            so_far.revision,
+            &intent.to_stored().1,
+        )?;
+        let Some(revision) = persisted else {
+            return Ok(false);
+        };
+        so_far.revision = revision;
+        so_far.phase = phase;
+        Ok(true)
+    }
+
+    /// Releases a definitive create-leg outcome's claim, so the move
+    /// can be discarded again: a rejected target can never land.
+    fn release(&self, so_far: &mut MoveProgress) -> Result<bool, SyncError> {
+        self.persist(so_far, SplitPhase::None, self.base_etag)
+    }
+
+    /// Ends the push with the verdict `kind` and its claim released.
+    fn released(&self, so_far: &mut MoveProgress, kind: OutcomeKind) -> Result<Outcome, SyncError> {
+        Ok(if self.release(so_far)? {
+            so_far.ends(kind)
+        } else {
+            so_far.ends(OutcomeKind::Discarded)
+        })
+    }
+
+    /// Ends the push over a source that can't be moved, releasing the claim of
+    /// an earlier attempt. Should the change be gone by then, the Conflict
+    /// names a revision that is no longer current and settles nothing.
+    fn refuse(&self, so_far: &mut MoveProgress, reason: &str) -> Result<MoveSource, SyncError> {
+        if so_far.phase == SplitPhase::Attempted {
+            self.release(so_far)?;
+        }
+        Ok(MoveSource::Stop(so_far.conflict(reason)))
+    }
+
+    /// Records that the Event stands at the destination, copied from the
+    /// source at `etag`. How the push ends when the change is gone.
+    fn confirm(
+        &self,
+        so_far: &mut MoveProgress,
+        etag: Option<&String>,
+    ) -> Result<Option<Outcome>, SyncError> {
+        let confirmed = self.persist(so_far, SplitPhase::Confirmed, etag)?;
+        Ok((!confirmed).then(|| so_far.ends(OutcomeKind::Discarded)))
+    }
+
+    /// Records the copy at the destination, which holds what this push meant
+    /// to upload. `verified` is the ETag of the write that made it, where that
+    /// is known, and `kept` what an Undo compares with.
+    fn landed(
+        &self,
+        so_far: &mut MoveProgress,
+        copy: &MoveCopy,
+        stored: &Resource,
+        verified: Option<&str>,
+        kept: &[u8],
+    ) -> Result<Option<Outcome>, SyncError> {
+        lock(self.store).record_server_copy_keeping_delete(
+            self.target.id,
+            self.target_href,
+            stored.etag.as_deref(),
+            &stored.raw,
+            verified,
+        )?;
+        if let Some(moved) = copy.replaces(kept) {
+            lock(self.store).note_landed(self.change.id, so_far.revision, &moved)?;
+        }
+        let copied_at = so_far.copied_etag.clone();
+        self.confirm(so_far, copied_at.as_ref().or(self.base_etag))
+    }
+
+    /// Whether the source still is the version that was copied.
+    ///
+    /// A source that owed its first PUT when the move was queued is verified
+    /// against the copy that PUT recorded in `row`, not a baseline from queue
+    /// time. The persisted baseline is the copied version's ETag; the cached
+    /// Create ETag is only a fallback before confirmation, never a substitute
+    /// after it.
+    fn is_what_was_copied(
+        &self,
+        so_far: &MoveProgress,
+        row: &ServerCopy,
+        fresh: &Resource,
+    ) -> bool {
+        let cached_fallback = (self.await_create && self.start_phase != SplitPhase::Confirmed)
+            .then_some(row.etag.as_ref())
+            .flatten();
+        let baseline = so_far
+            .copied_etag
+            .as_ref()
+            .or(self.base_etag)
+            .or(cached_fallback);
+        baseline.is_some() && baseline == fresh.etag.as_ref()
+    }
+
+    /// Settles the Move: the Event stands at the destination only.
+    fn done(&self, so_far: &MoveProgress) -> Result<Outcome, SyncError> {
+        lock(self.store).remove_change_at_revision(self.change.id, so_far.revision)?;
+        Ok(so_far.ends(OutcomeKind::Pushed))
+    }
 }
 
 /// A Split while it is pushed: the truncate of the old Series, then the

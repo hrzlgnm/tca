@@ -2344,6 +2344,36 @@ fn an_undo_of_a_move_that_clashes_leaves_no_copy_of_its_own() {
     }
 }
 
+/// The Undo clashes, and whether its own copy went is open: only a push that
+/// knows may call it a Conflict, which can be discarded.
+#[test]
+fn an_undo_of_a_move_that_clashes_waits_until_its_own_copy_is_gone() {
+    let world = world();
+    let other = world.other();
+    let id = world.seed("a@tca");
+    world.move_to(&id, other, None);
+    world.push_all();
+    world.undo();
+    world.lose_next(Fault::LostAfter);
+    world.push();
+    world.back_up();
+    let source = lock(&world.shelf.events)
+        .keys()
+        .find(|path| path.starts_with(OTHER))
+        .cloned()
+        .unwrap();
+    let raw = lock(&world.shelf.events)[&source].1.clone();
+    world.shelf.put(&source, &raw.replace("Room 1", "Room 2"));
+    world.lose_next(Fault::LostBefore);
+    let report = world.push();
+    assert_eq!((report.conflicts, report.deferred), (0, 1));
+    assert_eq!(world.homes().len(), 2);
+    world.back_up();
+    world.push();
+    assert_eq!(world.conflicts(), ["undo-clash"]);
+    assert_eq!(world.homes(), [OTHER]);
+}
+
 #[test]
 fn a_moved_event_changed_since_stays_where_it_is() {
     for known_here in [true, false] {

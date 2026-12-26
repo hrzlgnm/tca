@@ -8,8 +8,6 @@
 #
 # An entry matches the function's name in every file.
 allow = [
-    # Sync
-    "Sync::push_move",
     # Pending changes and their storage
     "Intent::from_stored",
     "discard_change_inner",
