@@ -10,7 +10,6 @@
 allow = [
     # Sync
     "Sync::push_move",
-    "Sync::push_split",
     # Pending changes and their storage
     "Intent::from_stored",
     "discard_change_inner",
