@@ -202,7 +202,7 @@ impl Intent {
             },
             "restore" => Self::Restore {
                 uid: text("uid")?,
-                patch: serde_json::from_value(intent.get("patch")?.clone()).ok()?,
+                patch: patch_in(intent)?,
             },
             "rejoin" => Self::rejoin_in(intent, false)?,
             "resplit" => Self::rejoin_in(intent, true)?,
@@ -226,7 +226,7 @@ impl Intent {
         Some(Self::Rejoin {
             uid: text("uid")?,
             expected: text("expected")?,
-            patch: serde_json::from_value(intent.get("patch")?.clone()).ok()?,
+            patch: patch_in(intent)?,
             href: text("href")?,
             tail: text("tail")?,
             split,
@@ -525,6 +525,11 @@ fn flag_in(intent: &Value, name: &str) -> bool {
     intent.get(name).and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// The fields the Undo of a stored edit or Split puts back.
+fn patch_in(intent: &Value) -> Option<Patch> {
+    serde_json::from_value(intent.get("patch")?.clone()).ok()
+}
+
 /// How far the first write of a stored Split or Move got.
 fn phase_in(intent: &Value) -> SplitPhase {
     match intent.get("phase").and_then(Value::as_str) {
@@ -534,7 +539,8 @@ fn phase_in(intent: &Value) -> SplitPhase {
     }
 }
 
-/// The edit a stored Split or Move carries, `Some(None)` when it has none.
+/// The edit a stored Split or Move carries: `None` when it is unreadable,
+/// `Some(None)` when there is none.
 fn carried_changes_in(intent: &Value) -> Option<Option<Changes>> {
     let changes = changes_in(intent)?;
     Some((changes != Changes::default()).then_some(changes))

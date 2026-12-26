@@ -1259,7 +1259,8 @@ fn every_intent_is_read_back_whole_or_not_at_all() {
         base_etag: Some("\"1\"".into()),
         expected: Some("BEGIN:VCALENDAR".into()),
     };
-    // Each with the fields it can't be read without.
+    // Each with fields to leave out, one at a time: without any of them it
+    // is unreadable.
     let intents: Vec<(Intent, &[&str])> = vec![
         (
             Intent::Create {
