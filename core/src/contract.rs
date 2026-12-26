@@ -743,13 +743,7 @@ pub fn reminder_still_planned(
         me = account_addresses(&one);
     }
     let people = local.event.people(recurrence_id);
-    if people.attendees.iter().any(|attendee| {
-        attendee.is_me(&me)
-            && attendee
-                .partstat
-                .as_deref()
-                .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
-    }) {
+    if people.declined_by(&me) {
         return Ok(false);
     }
     let Ok(trigger) = reminder.trigger_at.parse::<Timestamp>() else {
@@ -765,6 +759,33 @@ pub fn reminder_still_planned(
         )
         .iter()
         .any(|planned| planned.recurrence_id.as_deref().unwrap_or("") == recurrence_id))
+}
+
+/// What one pass over a [`ReminderSource`] asks for.
+struct Due {
+    from: Timestamp,
+    to: Timestamp,
+    /// An Event that ended by then is over and reminds of nothing.
+    ended_by: Timestamp,
+    calendars: HashMap<CalendarId, Reminding>,
+}
+
+/// A Calendar that reminds.
+struct Reminding {
+    /// The user's addresses in its Account.
+    me: Vec<String>,
+    /// A Read-only Calendar's own Reminder applies to its Events, the same
+    /// rule the projection follows (#375).
+    reminder: CalendarReminder,
+}
+
+impl Reminding {
+    /// Whether the user still wants to hear of an Occurrence: it is not
+    /// cancelled, and they did not decline it.
+    fn wants(&self, local: &LocalEvent, recurrence_id: &str) -> bool {
+        !local.event.occurrence_cancelled(recurrence_id)
+            && !local.event.people(recurrence_id).declined_by(&self.me)
+    }
 }
 
 /// What Reminder planning reads from the store, taken once: a plan over a
@@ -908,275 +929,229 @@ impl ReminderSource {
         to: Timestamp,
         ended_by: Timestamp,
     ) -> Result<Vec<ReminderView>, ApiError> {
-        // The snapshot only holds what was read: never plan past its end,
-        // however the caller rounds the window.
-        let to = to.min(self.to);
-        let display = self.display.clone();
-
-        let mut addresses = HashMap::new();
-        for account in &self.accounts {
-            addresses.insert(account.id, account_addresses(account));
-        }
-        let mut calendars = HashMap::new();
-        for calendar in &self.calendars {
-            if !calendar.gone && !calendar.disabled {
-                calendars.insert(
-                    calendar.id,
-                    calendar
-                        .account
-                        .and_then(|account| addresses.get(&account))
-                        .cloned()
-                        .unwrap_or_default(),
-                );
-            }
-        }
-        // A Read-only Calendar's own Reminder applies to its Events, the
-        // same rule the projection follows (#375).
-        let calendar_reminders: HashMap<CalendarId, CalendarReminder> = self
-            .calendars
-            .iter()
-            .filter(|calendar| !calendar.gone && !calendar.disabled)
-            .map(|calendar| (calendar.id, calendar.reminder_in_effect()))
-            .collect();
-
+        let due = Due {
+            from,
+            // The snapshot only holds what was read: never plan past its
+            // end, however the caller rounds the window.
+            to: to.min(self.to),
+            ended_by,
+            calendars: self.reminding_calendars(),
+        };
         // One Reminder per Event, Occurrence and trigger, whichever
         // Calendars hold copies: the copy in a visible Calendar is shown,
         // and settling it settles them all.
         let mut found = OneCopyEach::new(&self.calendars);
-        let actions = &self.actions;
-        for action in actions {
-            if action.action != "snooze" {
-                continue;
+        for action in &self.actions {
+            if let Some((key, view)) = self.due_snooze(action, &due) {
+                found.keep(key, view);
             }
-            // Dismissed in any Calendar holding the Event: every copy's
-            // Snooze stays quiet.
-            if actions.iter().any(|other| {
-                other.action == "dismiss"
-                    && other.uid == action.uid
-                    && other.recurrence_id == action.recurrence_id
-                    && other.trigger_at == action.trigger_at
-            }) {
-                continue;
-            }
-            let Some(until) = action.snooze_until else {
-                continue;
-            };
-            if until < from.as_second() || second_at_or_after(until, to) {
-                continue;
-            }
-            let Some(local) = self.events.iter().find(|local| {
-                local.calendar == action.calendar
-                    && local.event.uid() == action.uid
-                    && calendars.contains_key(&local.calendar)
-            }) else {
-                continue;
-            };
-            let recurrence_id = action.recurrence_id.as_str();
-            if local.event.occurrence_cancelled(recurrence_id) {
-                continue;
-            }
-            // A Snooze is an action on a Reminder: a trigger the current
-            // policy no longer plans (its source silenced, its Calendar
-            // Reminder changed) must not notify again. The action row stays,
-            // so it also stays quiet.
-            let calendar_reminder = self
-                .calendars
-                .iter()
-                .find(|calendar| calendar.id == local.calendar)
-                .map(|calendar| calendar.reminder_in_effect())
-                .unwrap_or_default();
-            let Ok(trigger) = Timestamp::from_second(action.trigger_at) else {
-                continue;
-            };
-            let still_planned = local
-                .event
-                .reminders_with_calendar(
-                    trigger..trigger + SignedDuration::from_secs(1),
-                    &display,
-                    calendar_reminder,
-                )
-                .iter()
-                .any(|planned| planned.recurrence_id.as_deref().unwrap_or("") == recurrence_id);
-            if !still_planned {
-                continue;
-            }
-            if let Some(me) = calendars.get(&local.calendar) {
-                let people = local.event.people(recurrence_id);
-                if people.attendees.iter().any(|attendee| {
-                    attendee.is_me(me)
-                        && attendee
-                            .partstat
-                            .as_deref()
-                            .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
-                }) {
-                    continue;
-                }
-            }
-            let span = reminder_span(local, recurrence_id, &display, from, to);
-            if let Some((_, end)) = span {
-                if end <= ended_by {
-                    continue;
-                }
-            } else if local
-                .event
-                .times()
-                .and_then(|(_, end)| Timestamp::from_second(end).ok())
-                .is_some_and(|end| end <= ended_by)
-            {
-                continue;
-            }
-            let key = (
-                action.uid.clone(),
-                (!action.recurrence_id.is_empty()).then(|| action.recurrence_id.clone()),
-                action.trigger_at,
-            );
-            found.keep(key, action_view(local, action, span));
         }
-        if let Some(projected) = &self.projected {
-            for firing in projected {
-                // The projection was queried for the source's whole window;
-                // this pass may ask for a narrower one.
-                if firing.trigger_at < from.as_second() || second_at_or_after(firing.trigger_at, to)
-                {
-                    continue;
+        match &self.projected {
+            Some(projected) => {
+                for firing in projected {
+                    if let Some((key, view)) = self.due_firing(firing, &due) {
+                        found.keep(key, view);
+                    }
                 }
-                let Some(me) = calendars.get(&firing.calendar) else {
-                    continue;
-                };
-                let Some(local) = self
-                    .events
-                    .iter()
-                    .find(|local| local.calendar == firing.calendar && local.href == firing.href)
-                else {
-                    continue;
-                };
-                let recurrence_id = firing.recurrence_id.as_str();
-                if firing.cancelled || local.event.occurrence_cancelled(recurrence_id) {
-                    continue;
-                }
-                let people = local.event.people(recurrence_id);
-                if people.attendees.iter().any(|attendee| {
-                    attendee.is_me(me)
-                        && attendee
-                            .partstat
-                            .as_deref()
-                            .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
-                }) {
-                    continue;
-                }
-                if held_back(actions, &firing.uid, recurrence_id, firing.trigger_at, to) {
-                    continue;
-                }
-                if firing.end_at.is_some_and(|end| end <= ended_by.as_second()) {
-                    continue;
-                }
-                let key = (
-                    firing.uid.clone(),
-                    (!recurrence_id.is_empty()).then(|| recurrence_id.to_owned()),
-                    firing.trigger_at,
-                );
-                let at = |seconds: Option<i64>| {
-                    seconds
-                        .and_then(|seconds| Timestamp::from_second(seconds).ok())
-                        .map(|at| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
-                };
-                found.keep(
-                    key,
-                    ReminderView {
-                        calendar_id: firing.calendar.raw(),
-                        uid: firing.uid.clone(),
-                        recurrence_id: (!recurrence_id.is_empty())
-                            .then(|| recurrence_id.to_owned()),
-                        trigger_at: Timestamp::from_second(firing.trigger_at)
-                            .ok()
-                            .map(|at| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
-                            .unwrap_or_default(),
-                        title: firing.title.clone(),
-                        location: firing.location.clone(),
-                        meeting_url: local.event.meeting_url(recurrence_id),
-                        start_at: at(firing.start_at),
-                        end_at: at(firing.end_at),
-                    },
-                );
             }
-        } else {
-            for local in &self.events {
-                let Some(me) = calendars.get(&local.calendar) else {
-                    continue;
-                };
-                let reminders = local.event.reminders_with_calendar(
-                    from..to,
-                    &display,
-                    calendar_reminders
-                        .get(&local.calendar)
-                        .copied()
-                        .unwrap_or_default(),
-                );
-                if reminders.is_empty() {
-                    continue;
-                }
-                for reminder in reminders {
-                    let recurrence_id = reminder.recurrence_id.as_deref().unwrap_or("");
-                    if local.event.occurrence_cancelled(recurrence_id) {
-                        continue;
-                    }
-                    let people = local.event.people(recurrence_id);
-                    if people.attendees.iter().any(|attendee| {
-                        attendee.is_me(me)
-                            && attendee
-                                .partstat
-                                .as_deref()
-                                .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
-                    }) {
-                        continue;
-                    }
-                    // A settled Reminder (shown, dismissed) needs no span: the
-                    // expansion below may walk the whole Series.
-                    if held_back(
-                        actions,
-                        local.event.uid(),
-                        recurrence_id,
-                        reminder.at.as_second(),
-                        to,
-                    ) {
-                        continue;
-                    }
-                    // One expansion per Reminder: `reminder_span` may walk the
-                    // whole Series, so asking it once and reusing the answer
-                    // keeps a long plan from expanding the same Event five times.
-                    let span = reminder_span(local, recurrence_id, &display, from, to);
-                    if let Some((_, end)) = span
-                        && end <= ended_by
-                    {
-                        continue;
-                    }
-                    let key = (
-                        local.event.uid().to_owned(),
-                        reminder.recurrence_id.clone(),
-                        reminder.at.as_second(),
-                    );
-                    found.keep(
-                        key,
-                        ReminderView {
-                            calendar_id: local.calendar.raw(),
-                            uid: local.event.uid().to_owned(),
-                            recurrence_id: reminder.recurrence_id.clone(),
-                            trigger_at: reminder.at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
-                            title: reminder.summary,
-                            location: local.event.location(recurrence_id),
-                            meeting_url: local.event.meeting_url(recurrence_id),
-                            start_at: span
-                                .map(|(start, _)| start.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
-                            end_at: span
-                                .map(|(_, end)| end.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
-                        },
-                    );
+            None => {
+                for local in &self.events {
+                    self.expand_due(local, &due, &mut found);
                 }
             }
         }
         let mut found = found.found;
         found.sort_by(|a, b| a.trigger_at.cmp(&b.trigger_at).then(a.uid.cmp(&b.uid)));
         Ok(found)
+    }
+
+    /// The Calendars that remind: neither Gone nor Disabled.
+    fn reminding_calendars(&self) -> HashMap<CalendarId, Reminding> {
+        let addresses: HashMap<_, _> = self
+            .accounts
+            .iter()
+            .map(|account| (account.id, account_addresses(account)))
+            .collect();
+        self.calendars
+            .iter()
+            .filter(|calendar| !calendar.gone && !calendar.disabled)
+            .map(|calendar| {
+                let me = calendar
+                    .account
+                    .and_then(|account| addresses.get(&account))
+                    .cloned()
+                    .unwrap_or_default();
+                let reminder = calendar.reminder_in_effect();
+                (calendar.id, Reminding { me, reminder })
+            })
+            .collect()
+    }
+
+    /// The Reminder `action` Snoozed, when its Snooze ends in the window.
+    fn due_snooze(
+        &self,
+        action: &StoredReminderAction,
+        due: &Due,
+    ) -> Option<(ReminderKey, ReminderView)> {
+        if action.action != "snooze" {
+            return None;
+        }
+        // Dismissed in any Calendar holding the Event: every copy's
+        // Snooze stays quiet.
+        if self.actions.iter().any(|other| {
+            other.action == "dismiss"
+                && other.uid == action.uid
+                && other.recurrence_id == action.recurrence_id
+                && other.trigger_at == action.trigger_at
+        }) {
+            return None;
+        }
+        let until = action.snooze_until?;
+        if until < due.from.as_second() || second_at_or_after(until, due.to) {
+            return None;
+        }
+        let calendar = due.calendars.get(&action.calendar)?;
+        let local = self
+            .events
+            .iter()
+            .find(|local| local.calendar == action.calendar && local.event.uid() == action.uid)?;
+        let recurrence_id = action.recurrence_id.as_str();
+        if !self.still_planned(local, action, calendar) || !calendar.wants(local, recurrence_id) {
+            return None;
+        }
+        let span = reminder_span(local, recurrence_id, &self.display, due.from, due.to);
+        let end = match span {
+            Some((_, end)) => Some(end),
+            None => local
+                .event
+                .times()
+                .and_then(|(_, end)| Timestamp::from_second(end).ok()),
+        };
+        if end.is_some_and(|end| end <= due.ended_by) {
+            return None;
+        }
+        let key = (
+            action.uid.clone(),
+            (!recurrence_id.is_empty()).then(|| recurrence_id.to_owned()),
+            action.trigger_at,
+        );
+        Some((key, action_view(local, action, span)))
+    }
+
+    /// A Snooze is an action on a Reminder: a trigger the current
+    /// policy no longer plans (its source silenced, its Calendar
+    /// Reminder changed) must not notify again. The action row stays,
+    /// so it also stays quiet.
+    fn still_planned(
+        &self,
+        local: &LocalEvent,
+        action: &StoredReminderAction,
+        calendar: &Reminding,
+    ) -> bool {
+        Timestamp::from_second(action.trigger_at).is_ok_and(|trigger| {
+            local
+                .event
+                .reminders_with_calendar(
+                    trigger..trigger + SignedDuration::from_secs(1),
+                    &self.display,
+                    calendar.reminder,
+                )
+                .iter()
+                .any(|planned| {
+                    planned.recurrence_id.as_deref().unwrap_or("") == action.recurrence_id
+                })
+        })
+    }
+
+    /// The Reminder of a projected firing, when it is due.
+    fn due_firing(
+        &self,
+        firing: &StoredReminderFiring,
+        due: &Due,
+    ) -> Option<(ReminderKey, ReminderView)> {
+        // The projection was queried for the source's whole window; this
+        // pass may ask for a narrower one.
+        if firing.trigger_at < due.from.as_second() || second_at_or_after(firing.trigger_at, due.to)
+        {
+            return None;
+        }
+        let calendar = due.calendars.get(&firing.calendar)?;
+        let local = self
+            .events
+            .iter()
+            .find(|local| local.calendar == firing.calendar && local.href == firing.href)?;
+        let recurrence_id = firing.recurrence_id.as_str();
+        if firing.cancelled
+            || !calendar.wants(local, recurrence_id)
+            || held_back(
+                &self.actions,
+                &firing.uid,
+                recurrence_id,
+                firing.trigger_at,
+                due.to,
+            )
+            || firing
+                .end_at
+                .is_some_and(|end| end <= due.ended_by.as_second())
+        {
+            return None;
+        }
+        let written = (!recurrence_id.is_empty()).then(|| recurrence_id.to_owned());
+        let at = |seconds: i64| Timestamp::from_second(seconds).ok().map(instant_text);
+        let view = ReminderView {
+            calendar_id: firing.calendar.raw(),
+            uid: firing.uid.clone(),
+            recurrence_id: written.clone(),
+            trigger_at: at(firing.trigger_at).unwrap_or_default(),
+            title: firing.title.clone(),
+            location: firing.location.clone(),
+            meeting_url: local.event.meeting_url(recurrence_id),
+            start_at: firing.start_at.and_then(at),
+            end_at: firing.end_at.and_then(at),
+        };
+        Some(((firing.uid.clone(), written, firing.trigger_at), view))
+    }
+
+    /// Finds an Event's due Reminders by expanding it.
+    fn expand_due(&self, local: &LocalEvent, due: &Due, found: &mut OneCopyEach) {
+        let Some(calendar) = due.calendars.get(&local.calendar) else {
+            return;
+        };
+        let reminders =
+            local
+                .event
+                .reminders_with_calendar(due.from..due.to, &self.display, calendar.reminder);
+        for reminder in reminders {
+            let uid = local.event.uid();
+            let recurrence_id = reminder.recurrence_id.as_deref().unwrap_or("");
+            let trigger_at = reminder.at.as_second();
+            // A settled Reminder (shown, dismissed) needs no span: the
+            // expansion below may walk the whole Series.
+            if !calendar.wants(local, recurrence_id)
+                || held_back(&self.actions, uid, recurrence_id, trigger_at, due.to)
+            {
+                continue;
+            }
+            // One expansion per Reminder: `reminder_span` may walk the
+            // whole Series, so asking it once and reusing the answer
+            // keeps a long plan from expanding the same Event five times.
+            let span = reminder_span(local, recurrence_id, &self.display, due.from, due.to);
+            if span.is_some_and(|(_, end)| end <= due.ended_by) {
+                continue;
+            }
+            let view = ReminderView {
+                calendar_id: local.calendar.raw(),
+                uid: uid.to_owned(),
+                recurrence_id: reminder.recurrence_id.clone(),
+                trigger_at: instant_text(reminder.at),
+                location: local.event.location(recurrence_id),
+                meeting_url: local.event.meeting_url(recurrence_id),
+                title: reminder.summary,
+                start_at: span.map(|(start, _)| instant_text(start)),
+                end_at: span.map(|(_, end)| instant_text(end)),
+            };
+            found.keep((uid.to_owned(), reminder.recurrence_id, trigger_at), view);
+        }
     }
 
     /// The earliest instant in `[from, to)` at which a Reminder will be
@@ -1288,20 +1263,24 @@ impl ReminderSource {
     }
 }
 
+/// An instant as the UI reads it, in whole seconds.
+fn instant_text(at: Timestamp) -> String {
+    at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
 /// The Reminder a recorded action names, as its notification showed it.
 fn action_view(
     local: &LocalEvent,
     action: &StoredReminderAction,
     span: Option<(Timestamp, Timestamp)>,
 ) -> ReminderView {
-    let instant = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     ReminderView {
         calendar_id: local.calendar.raw(),
         uid: action.uid.clone(),
         recurrence_id: (!action.recurrence_id.is_empty()).then(|| action.recurrence_id.clone()),
         trigger_at: Timestamp::from_second(action.trigger_at)
             .ok()
-            .map(instant)
+            .map(instant_text)
             .unwrap_or_default(),
         title: local
             .event
@@ -1309,8 +1288,8 @@ fn action_view(
             .unwrap_or(action.uid.clone()),
         location: local.event.location(action.recurrence_id.as_str()),
         meeting_url: local.event.meeting_url(&action.recurrence_id),
-        start_at: span.map(|(start, _)| instant(start)),
-        end_at: span.map(|(_, end)| instant(end)),
+        start_at: span.map(|(start, _)| instant_text(start)),
+        end_at: span.map(|(_, end)| instant_text(end)),
     }
 }
 
@@ -1665,13 +1644,7 @@ pub fn get_occurrence(
     // Disabled or Gone Calendar fires nothing, and neither does a cancelled
     // Occurrence or one the user declined.
     let stored = store.calendar(local.calendar)?;
-    let declined = people.attendees.iter().any(|attendee| {
-        attendee.is_me(me)
-            && attendee
-                .partstat
-                .as_deref()
-                .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
-    });
+    let declined = people.declined_by(me);
     let active = stored
         .as_ref()
         .is_some_and(|calendar| !calendar.disabled && !calendar.gone)
