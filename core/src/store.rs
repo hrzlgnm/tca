@@ -1812,11 +1812,29 @@ impl Store {
         {
             return Ok(None);
         }
-        // Every row is materialised over one shared window, `built_at`'s.
-        // A query past its future edge cannot be answered from the rows, so
-        // move the window forward and rebuild the Events that can fire: no
-        // answer goes out until every one of them is rebuilt, and an idle
-        // store recovers instead of degrading to expansion forever.
+        let window = self.reminder_window(now, to)?;
+        // Pending changes are not a reason to give up: each resource's stamp
+        // records the changes its firings were built from, so only the ones
+        // whose local view moved are rebuilt (#328).
+        let stamps = pending_stamps(&self.pending_changes()?);
+        self.rebuild_reminders(&window, &stamps, display)?;
+        // A resource that could not be read or rebuilt leaves the answer
+        // incomplete: expand instead, never return part of it.
+        if !self.reminder_needs(&stamps, 1)?.is_empty() {
+            return Ok(None);
+        }
+
+        self.stored_firings(from, to, display).map(Some)
+    }
+
+    /// The window every row is materialised over, `built_at`'s, moved
+    /// forward when it ends before `to`.
+    ///
+    /// A query past its future edge cannot be answered from the rows, so the
+    /// move marks the Events that can fire for a rebuild: no answer goes out
+    /// until every one of them is rebuilt, and an idle store recovers instead
+    /// of degrading to expansion forever.
+    fn reminder_window(&self, now: i64, to: Timestamp) -> Result<Range<Timestamp>, StoreError> {
         let mut built_at: Option<i64> = self
             .conn
             .query_row(
@@ -1844,22 +1862,28 @@ impl Store {
                 [],
             )?;
         }
-        let window_from =
-            Timestamp::from_second(built_at.unwrap_or(now).saturating_sub(REMINDER_RETENTION))
-                .unwrap_or(Timestamp::MIN);
-        let window_to =
-            Timestamp::from_second(built_at.unwrap_or(now).saturating_add(REMINDER_HORIZON))
-                .unwrap_or(Timestamp::MAX);
+        let built_at = built_at.unwrap_or(now);
+        Ok(
+            Timestamp::from_second(built_at.saturating_sub(REMINDER_RETENTION))
+                .unwrap_or(Timestamp::MIN)
+                ..Timestamp::from_second(built_at.saturating_add(REMINDER_HORIZON))
+                    .unwrap_or(Timestamp::MAX),
+        )
+    }
 
-        // Pending changes are not a reason to give up: each resource's stamp
-        // records the changes its firings were built from, so only the ones
-        // whose local view moved are rebuilt (#328).
-        let stamps = pending_stamps(&self.pending_changes()?);
-        let needs = self.reminder_needs(&stamps, REMINDER_BUILD_BUDGET)?;
+    /// Rebuilds the firings of one slice of the stale resources over `window`.
+    fn rebuild_reminders(
+        &self,
+        window: &Range<Timestamp>,
+        stamps: &HashMap<(i64, String), String>,
+        display: &TimeZone,
+    ) -> Result<(), StoreError> {
+        let needs = self.reminder_needs(stamps, REMINDER_BUILD_BUDGET)?;
 
         // A bounded slice per read: a rebuild must not hold the store for
-        // the whole projection. The caller falls back to expansion and the
-        // next tick continues from the rows stamped here.
+        // the whole projection. Until the rest is built the projection
+        // gives no answer, its caller expands instead, and the next tick
+        // continues from the rows stamped here.
         let mut locals = Vec::new();
         let mut unreadable = Vec::new();
         for (calendar, href) in needs {
@@ -1871,41 +1895,46 @@ impl Store {
                 None => unreadable.push((calendar, href)),
             }
         }
-        if !locals.is_empty() || !unreadable.is_empty() {
-            let tx = self.conn.unchecked_transaction()?;
-            for (calendar, href) in unreadable {
-                tx.execute(
-                    "DELETE FROM reminder_firings WHERE calendar_id = ?1 AND href = ?2",
-                    params![calendar.0, href],
-                )?;
-                tx.execute(
-                    "UPDATE resources
-                        SET reminder_known = 1, reminder_has_alarms = 0,
-                            reminder_pending = ?3
-                      WHERE calendar_id = ?1 AND href = ?2 AND deleted_at IS NULL",
-                    params![calendar.0, href, stamps.get(&(calendar.0, href.clone())),],
-                )?;
-            }
-            for local in &locals {
-                self.build_reminder_rows(
-                    &tx,
-                    local,
-                    window_from,
-                    window_to,
-                    stamps
-                        .get(&(local.calendar.0, local.href.clone()))
-                        .map(String::as_str),
-                    display,
-                )?;
-            }
-            tx.commit()?;
+        if locals.is_empty() && unreadable.is_empty() {
+            return Ok(());
         }
-        // A resource that could not be read or rebuilt leaves the answer
-        // incomplete: expand instead, never return part of it.
-        if !self.reminder_needs(&stamps, 1)?.is_empty() {
-            return Ok(None);
+        let tx = self.conn.unchecked_transaction()?;
+        for (calendar, href) in unreadable {
+            tx.execute(
+                "DELETE FROM reminder_firings WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, href],
+            )?;
+            tx.execute(
+                "UPDATE resources
+                    SET reminder_known = 1, reminder_has_alarms = 0,
+                        reminder_pending = ?3
+                  WHERE calendar_id = ?1 AND href = ?2 AND deleted_at IS NULL",
+                params![calendar.0, href, stamps.get(&(calendar.0, href.clone())),],
+            )?;
         }
+        for local in &locals {
+            self.build_reminder_rows(
+                &tx,
+                local,
+                window.start,
+                window.end,
+                stamps
+                    .get(&(local.calendar.0, local.href.clone()))
+                    .map(String::as_str),
+                display,
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
 
+    /// The stored firings with a trigger in `[from, to)`, in trigger order.
+    fn stored_firings(
+        &self,
+        from: Timestamp,
+        to: Timestamp,
+        display: &TimeZone,
+    ) -> Result<Vec<StoredReminderFiring>, StoreError> {
         let slack = REMINDER_CLOCK_SLACK;
         let mut stmt = self.conn.prepare(
             "SELECT f.calendar_id, f.href, f.uid, f.recurrence_id, f.trigger_at,
@@ -1959,7 +1988,7 @@ impl Store {
                 .cmp(&b.trigger_at)
                 .then_with(|| a.uid.cmp(&b.uid))
         });
-        Ok(Some(found))
+        Ok(found)
     }
 
     /// The resources whose projection is stale: unbuilt ones, ones stamped
@@ -6257,6 +6286,97 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].start_at, Some(midnight.as_second()));
         assert_eq!(rows[0].end_at, Some(end.as_second()));
+    }
+
+    /// A Store with one Event per `(name, times)`, each with a Reminder at
+    /// its start. `times` are its DTSTART, DURATION and RRULE lines.
+    fn store_with_reminders(path: &Path, events: &[(&str, String)]) -> Store {
+        let store = Store::open(path).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+        for (name, times) in events {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:{name}\r\nDTSTAMP:20261201T000000Z\r\n{times}\
+                 BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:PT0S\r\nDESCRIPTION:Now\r\n\
+                 END:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            store
+                .record_server_copy(cal, &format!("/cal/{name}.ics"), None, raw.as_bytes())
+                .unwrap();
+        }
+        store
+    }
+
+    #[test]
+    fn an_idle_store_moves_its_reminder_window_forward() {
+        let day = jiff::SignedDuration::from_secs(86_400);
+        let now = Timestamp::now();
+        let start = now.strftime("%Y%m%dT%H%M%SZ");
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_reminders(
+            &dir.path().join("tca.db"),
+            &[(
+                "daily",
+                format!("DTSTART:{start}\r\nDURATION:PT5M\r\nRRULE:FREQ=DAILY\r\n"),
+            )],
+        );
+        let in_a_year = || {
+            store
+                .reminder_projection(now + day * 364, now + day * 365, &TimeZone::UTC)
+                .unwrap()
+                .expect("the projection answers")
+                .len()
+        };
+        assert_eq!(in_a_year(), 1);
+        // As if the rows had been built ten days ago and nothing changed
+        // since: they end ten days earlier.
+        let built = now.as_second() - 10 * 86_400;
+        store
+            .conn
+            .execute(
+                "UPDATE reminder_projection_state SET built_at = ?1",
+                [built],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "DELETE FROM reminder_firings WHERE trigger_at >= ?1",
+                [built + REMINDER_HORIZON],
+            )
+            .unwrap();
+        assert_eq!(in_a_year(), 1, "rebuilt up to the new edge");
+    }
+
+    #[test]
+    fn a_floating_reminder_fires_only_in_the_window_its_zone_puts_it_in() {
+        let hour = jiff::SignedDuration::from_secs(3_600);
+        let now = Timestamp::now();
+        let zone = TimeZone::fixed(jiff::tz::offset(5));
+        // Floating: the wall clock five hours ahead of UTC reads these.
+        let floating = |at: Timestamp| {
+            let wall = zone.to_datetime(at).strftime("%Y%m%dT%H%M%S").to_string();
+            format!("DTSTART:{wall}\r\nDURATION:PT5M\r\n")
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_reminders(
+            &dir.path().join("tca.db"),
+            &[
+                ("before", floating(now - hour)),
+                ("inside", floating(now + hour)),
+                ("after", floating(now + hour * 3)),
+            ],
+        );
+        let found = store
+            .reminder_projection(now, now + hour * 2, &zone)
+            .unwrap()
+            .expect("the projection answers");
+        let found: Vec<(&str, i64)> = found
+            .iter()
+            .map(|firing| (firing.uid.as_str(), firing.trigger_at))
+            .collect();
+        assert_eq!(found, [("inside", (now + hour).as_second())]);
     }
 
     #[test]
