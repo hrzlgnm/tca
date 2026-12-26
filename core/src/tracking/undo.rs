@@ -11,7 +11,7 @@ use jiff::Timestamp;
 
 use super::{
     Connection, before_lock,
-    clockodo::{Live, NewEntry, TimeTracker, TrackerError},
+    clockodo::{Created, Live, NewEntry, TimeTracker, TrackerError},
     day_in, guard_absence, require_connection, spans_days,
     store::StoredTimeEntry,
 };
@@ -329,63 +329,17 @@ fn reverse(
     zone: &str,
     connection: &Connection<'_>,
 ) -> Result<Part, Stop> {
-    let ours = || -> Result<(), Stop> {
-        let store = lock(store);
-        let user = store
-            .time_tracker()
-            .map_err(ApiError::from)?
-            .map(|tracker| tracker.user_id);
-        if user != Some(part.user) {
-            return Err(Stop::Refused(Refusal::OtherLogin));
-        }
-        // Reconnected meanwhile: the next try starts with that login.
-        if !connection.is_current(&store)? {
-            return Err(Stop::Failed(Obstacle::TrackerUnreachable));
-        }
-        Ok(())
-    };
-    ours()?;
+    still_ours(store, part.user, connection)?;
     if let Some(reason) = part.refuses {
         return Err(Stop::Refused(reason));
     }
-    let edit_lock = lock(store).edit_lock().map_err(ApiError::from)?;
-    for entry in [&part.before, &part.after].into_iter().flatten() {
-        if spans_days(entry.since, entry.until, zone) {
-            return Err(Stop::Refused(Refusal::MultiDay));
-        }
-        if before_lock(&day_in(entry.since, zone), edit_lock.as_deref()) {
-            return Err(Stop::Refused(Refusal::EditLocked));
-        }
-    }
-    let live = match &part.after {
-        Some(after) => match tracker.live(store, after)? {
-            Live::There { entry, billed } => {
-                let landed = part
-                    .before
-                    .as_ref()
-                    .is_some_and(|wanted| same(wanted, &entry));
-                if landed && part.tried.is_some() {
-                    return Ok(part.turned(store, Some(entry), connection)?);
-                }
-                if !same(after, &entry) {
-                    return Err(Stop::Refused(Refusal::Changed));
-                }
-                if billed {
-                    return Err(Stop::Refused(Refusal::Billed));
-                }
-                Some(entry)
-            }
-            Live::Elsewhere { .. } => return Err(Stop::Refused(Refusal::Changed)),
-            // The try that was not answered deleted it.
-            Live::Gone if part.before.is_none() && part.tried.is_some() => {
-                return Ok(part.turned(store, None, connection)?);
-            }
-            Live::Gone => return Err(Stop::Refused(Refusal::Gone)),
-        },
-        None => None,
+    refuse_locked(store, part, zone)?;
+    let live = match find_live(tracker, store, part)? {
+        Found::Standing(live) => live,
+        Found::Landed(entry) => return Ok(part.turned(store, entry, connection)?),
     };
     let Some(wanted) = part.before.clone() else {
-        ours()?;
+        still_ours(store, part.user, connection)?;
         let entry = live.as_ref().expect("a part has one side at least");
         let sent = tracker.delete(store, entry.id);
         if matches!(
@@ -410,7 +364,7 @@ fn reverse(
     {
         guard_absence(tracker, store, since, until, zone, live.as_ref())?;
     }
-    ours()?;
+    still_ours(store, part.user, connection)?;
     let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let entry = NewEntry {
         customers_id,
@@ -422,15 +376,103 @@ fn reverse(
         time_until: &utc(until),
         text: wanted.text.as_deref(),
     };
-    let sent = if let Some(live) = &live {
-        let sent = tracker.update(store, live.id, &entry, live);
+    let made = send(tracker, store, part, &entry, live.as_ref())?;
+    let restored = StoredTimeEntry {
+        id: made.id,
+        billable: made.billable,
+        ..wanted
+    };
+    Ok(part.turned(store, Some(restored), connection)?)
+}
+
+/// Refuses once another login than the action's is the current one, and fails
+/// when this one reconnected meanwhile.
+fn still_ours(store: &Mutex<Store>, user: i64, connection: &Connection<'_>) -> Result<(), Stop> {
+    let store = lock(store);
+    let current = store
+        .time_tracker()
+        .map_err(ApiError::from)?
+        .map(|tracker| tracker.user_id);
+    if current != Some(user) {
+        return Err(Stop::Refused(Refusal::OtherLogin));
+    }
+    // Reconnected meanwhile: the next try starts with that login.
+    if !connection.is_current(&store)? {
+        return Err(Stop::Failed(Obstacle::TrackerUnreachable));
+    }
+    Ok(())
+}
+
+/// Refuses a part with a side tca may not change: over several days, or
+/// before the Edit lock.
+fn refuse_locked(store: &Mutex<Store>, part: &Part, zone: &str) -> Result<(), Stop> {
+    let edit_lock = lock(store).edit_lock().map_err(ApiError::from)?;
+    for entry in [&part.before, &part.after].into_iter().flatten() {
+        if spans_days(entry.since, entry.until, zone) {
+            return Err(Stop::Refused(Refusal::MultiDay));
+        }
+        if before_lock(&day_in(entry.since, zone), edit_lock.as_deref()) {
+            return Err(Stop::Refused(Refusal::EditLocked));
+        }
+    }
+    Ok(())
+}
+
+/// What an Undo finds in Clockodo.
+enum Found {
+    /// The entry it changes, `None` if it has to book one again.
+    Standing(Option<StoredTimeEntry>),
+    /// An earlier try got through unanswered, and left this.
+    Landed(Option<StoredTimeEntry>),
+}
+
+/// Looks up what the action left, if nobody changed it since.
+fn find_live(tracker: &TimeTracker, store: &Mutex<Store>, part: &Part) -> Result<Found, Stop> {
+    let Some(after) = &part.after else {
+        return Ok(Found::Standing(None));
+    };
+    match tracker.live(store, after)? {
+        Live::There { entry, billed } => {
+            let landed = part
+                .before
+                .as_ref()
+                .is_some_and(|wanted| same(wanted, &entry));
+            if landed && part.tried.is_some() {
+                return Ok(Found::Landed(Some(entry)));
+            }
+            if !same(after, &entry) {
+                return Err(Stop::Refused(Refusal::Changed));
+            }
+            if billed {
+                return Err(Stop::Refused(Refusal::Billed));
+            }
+            Ok(Found::Standing(Some(entry)))
+        }
+        Live::Elsewhere { .. } => Err(Stop::Refused(Refusal::Changed)),
+        // The try that was not answered deleted it.
+        Live::Gone if part.before.is_none() && part.tried.is_some() => Ok(Found::Landed(None)),
+        Live::Gone => Err(Stop::Refused(Refusal::Gone)),
+    }
+}
+
+/// Changes `live` to `entry`, or books `entry` again when there is none.
+/// Remembers a try that got no answer.
+fn send(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    part: &mut Part,
+    entry: &NewEntry<'_>,
+    live: Option<&StoredTimeEntry>,
+) -> Result<Created, Stop> {
+    if let Some(live) = live {
+        let sent = tracker.update(store, live.id, entry, live);
         if matches!(sent, Err(TrackerError::Uncertain(_))) {
             part.tried = Some(Vec::new());
         }
-        sent
+        Ok(sent?.0)
     } else {
         let first = part.tried.is_none();
-        let sent = tracker.create_unless_landed(store, &entry, &mut part.tried);
+        let sent = tracker.create_unless_landed(store, entry, &mut part.tried);
         match sent {
             // It was sent, now or before, and has not shown up yet.
             Err(TrackerError::Unreachable(_) | TrackerError::Uncertain(_))
@@ -441,15 +483,8 @@ fn reverse(
             Err(_) if first => part.tried = None,
             _ => {}
         }
-        sent
-    };
-    let (made, _) = sent?;
-    let restored = StoredTimeEntry {
-        id: made.id,
-        billable: made.billable,
-        ..wanted
-    };
-    Ok(part.turned(store, Some(restored), connection)?)
+        Ok(sent?.0)
+    }
 }
 
 impl Part {

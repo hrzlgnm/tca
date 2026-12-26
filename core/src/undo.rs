@@ -85,6 +85,40 @@ struct Part {
     change: Option<ChangeId>,
 }
 
+impl Part {
+    /// The part that takes this one back, in `calendar` and carried by
+    /// `change`.
+    fn turned(&self, calendar: CalendarId, change: Option<ChangeId>) -> Self {
+        Self {
+            calendar,
+            step: match &self.step {
+                Step::Changed(patch) => Step::Changed(patch.reversed()),
+                Step::Created(raw) => Step::Removed(raw.clone()),
+                Step::Removed(raw) => Step::Created(brought_back(raw)),
+                Step::Dropped(raw) => Step::Created(raw.clone()),
+                Step::Split { head, old, tail } => Step::Joined {
+                    head: head.reversed(),
+                    old: taken_back(head, old).unwrap_or_default(),
+                    tail: tail.clone(),
+                },
+                Step::Joined { head, old, tail } => Step::Split {
+                    head: head.reversed(),
+                    old: taken_back(head, old).unwrap_or_default(),
+                    tail: brought_back(tail),
+                },
+                Step::Moved { patch, after, .. } => Step::Moved {
+                    from: self.calendar,
+                    patch: patch.reversed(),
+                    after: taken_back(patch, after).unwrap_or_default(),
+                },
+                Step::Theirs => Step::Theirs,
+            },
+            change,
+            ..self.clone()
+        }
+    }
+}
+
 /// What an Undo did, with the Occurrences it changed.
 #[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -668,63 +702,11 @@ fn reverse(store: &mut Store, part: &Part) -> Result<(Part, bool), Stop> {
         Step::Moved { from, .. } => Some(usable(store, *from)?),
         _ => None,
     };
-    let turned = |change: Option<ChangeId>| Part {
-        calendar: home.as_ref().map_or(part.calendar, |home| home.id),
-        step: match &part.step {
-            Step::Changed(patch) => Step::Changed(patch.reversed()),
-            Step::Created(raw) => Step::Removed(raw.clone()),
-            Step::Removed(raw) => Step::Created(brought_back(raw)),
-            Step::Dropped(raw) => Step::Created(raw.clone()),
-            Step::Split { head, old, tail } => Step::Joined {
-                head: head.reversed(),
-                old: taken_back(head, old).unwrap_or_default(),
-                tail: tail.clone(),
-            },
-            Step::Joined { head, old, tail } => Step::Split {
-                head: head.reversed(),
-                old: taken_back(head, old).unwrap_or_default(),
-                tail: brought_back(tail),
-            },
-            Step::Moved { patch, after, .. } => Step::Moved {
-                from: part.calendar,
-                patch: patch.reversed(),
-                after: taken_back(patch, after).unwrap_or_default(),
-            },
-            Step::Theirs => Step::Theirs,
-        },
-        change,
-        ..part.clone()
-    };
+    let home_id = home.as_ref().map_or(part.calendar, |home| home.id);
     if let Some(change) = original {
         let conflict = matches!(change.state, ChangeState::Conflict(_));
         if conflict || pending::never_sent(store, change, &changes) {
-            return match pending::discard_change(store, change.id) {
-                // What a withdrawn Undo took back may still be queued: it
-                // carries the action again.
-                Ok(()) => {
-                    let mut turned = turned(change.reverses);
-                    // A sync may have fetched a newer Event since its deletion.
-                    if let Step::Removed(_) = &part.step
-                        && let Some(back) = store.local_event(part.calendar, &part.uid)?
-                    {
-                        turned.step = Step::Created(text(&back.event));
-                    }
-                    if let Step::Created(raw) = &part.step
-                        && !conflict
-                        && change.reverses.is_none()
-                        && !store.was_revived(part.calendar, &part.uid)
-                    {
-                        turned.step = Step::Dropped(raw.clone());
-                    }
-                    Ok((turned, false))
-                }
-                // Half of it may stand on the server: only finishing it can
-                // tell what there is to take back.
-                Err(PendingError::WrongState(_) | PendingError::InFlight) => {
-                    Err(Stop::Failed(Obstacle::Unsettled))
-                }
-                Err(err) => Err(pending_error(err).into()),
-            };
+            return Ok((withdraw(store, part, change, home_id)?, false));
         }
     }
     let reverses = original.map(|change| change.id);
@@ -732,14 +714,25 @@ fn reverse(store: &mut Store, part: &Part) -> Result<(Part, bool), Stop> {
         return Err(Stop::Failed(Obstacle::Unsettled));
     }
     let told = notifies(store, part)?;
+    let change = queue_reversal(store, part, &calendar, home.as_ref(), reverses)?;
+    Ok((part.turned(home_id, Some(change)), told))
+}
+
+/// Queues the change that takes `part` back, unless the Event is no longer
+/// as the action left it. `home` is the Calendar a Move left.
+fn queue_reversal(
+    store: &mut Store,
+    part: &Part,
+    calendar: &StoredCalendar,
+    home: Option<&StoredCalendar>,
+    reverses: Option<ChangeId>,
+) -> Result<ChangeId, Stop> {
     let local = store.local_event(part.calendar, &part.uid)?;
-    let change = match (&part.step, local) {
-        (Step::Theirs, _) => return Err(Stop::Refused(Refusal::Unsupported)),
-        (Step::Removed(_) | Step::Dropped(_), Some(_)) => {
-            return Err(Stop::Refused(Refusal::AlreadyBack));
-        }
+    match (&part.step, local) {
+        (Step::Theirs, _) => Err(Stop::Refused(Refusal::Unsupported)),
+        (Step::Removed(_) | Step::Dropped(_), Some(_)) => Err(Stop::Refused(Refusal::AlreadyBack)),
         (Step::Removed(raw) | Step::Dropped(raw), None) => {
-            let href = fresh_href(&calendar);
+            let href = fresh_href(calendar);
             let raw = match part.step {
                 Step::Dropped(_) => raw.clone(),
                 _ => {
@@ -748,9 +741,9 @@ fn reverse(store: &mut Store, part: &Part) -> Result<(Part, bool), Stop> {
                 }
             };
             pending::queue_restore_event(store, part.calendar, &href, raw.as_bytes(), reverses)
-                .map_err(pending_error)?
+                .map_err(|err| pending_error(err).into())
         }
-        (_, None) => return Err(Stop::Refused(Refusal::Gone)),
+        (_, None) => Err(Stop::Refused(Refusal::Gone)),
         (Step::Created(raw), Some(local)) => {
             let unchanged = EventResource::parse(raw.as_bytes())
                 .is_ok_and(|written| written.same_content(&local.event));
@@ -758,75 +751,14 @@ fn reverse(store: &mut Store, part: &Part) -> Result<(Part, bool), Stop> {
                 return Err(Stop::Refused(Refusal::Changed));
             }
             pending::queue_guarded_delete(store, &crate::contract::whole(&local), raw, reverses)
-                .map_err(pending_error)?
+                .map_err(|err| pending_error(err).into())
         }
         (Step::Split { head, old, tail } | Step::Joined { head, old, tail }, Some(local)) => {
-            let split = matches!(part.step, Step::Joined { .. });
-            let patch = head.reversed();
-            let wanted =
-                EventResource::parse(tail.as_bytes()).map_err(|err| pending_error(err.into()))?;
-            let new_series = store.local_event(part.calendar, wanted.uid())?;
-            let href = match &new_series {
-                Some(_) if split => return Err(Stop::Refused(Refusal::AlreadyBack)),
-                Some(there) if there.event.same_content(&wanted) => there.href.clone(),
-                Some(_) => return Err(Stop::Refused(Refusal::Changed)),
-                None if split => fresh_href(&calendar),
-                None => return Err(Stop::Refused(Refusal::Gone)),
-            };
-            let unchanged = EventResource::parse(old.as_bytes())
-                .is_ok_and(|left| left.same_content(&local.event));
-            if !unchanged || patch.apply(&mut local.event.clone()).is_err() {
-                return Err(Stop::Refused(Refusal::Changed));
-            }
-            pending::queue_rejoin(
-                store,
-                &crate::contract::whole(&local),
-                &part.uid,
-                old,
-                patch,
-                &href,
-                &if split {
-                    brought_back(tail)
-                } else {
-                    tail.clone()
-                },
-                split,
-                reverses,
-            )
-            .map_err(pending_error)?
+            queue_split_reversal(store, part, calendar, &local, (head, old, tail), reverses)
         }
         (Step::Moved { patch, after, .. }, Some(local)) => {
-            let home = home.as_ref().expect("a Move names both Calendars");
-            if store.local_event(home.id, &part.uid)?.is_some() {
-                return Err(Stop::Refused(Refusal::AlreadyBack));
-            }
-            let unchanged = EventResource::parse(after.as_bytes())
-                .is_ok_and(|arrived| arrived.same_content(&local.event));
-            let patch = patch.reversed();
-            let mut restored = local.event.clone();
-            if !unchanged || patch.apply(&mut restored).is_err() {
-                return Err(Stop::Refused(Refusal::Changed));
-            }
-            let back = Back {
-                expected: after.clone(),
-                patch,
-            };
-            store
-                .atomically(|store| {
-                    let change = pending::queue_move_guarded(
-                        store,
-                        &crate::contract::whole(&local),
-                        home.id,
-                        &fresh_href(home),
-                        &restored.to_bytes(),
-                        &local.event.to_bytes(),
-                        None,
-                        Some(back),
-                    )?;
-                    store.set_reverses(change, reverses)?;
-                    Ok(change)
-                })
-                .map_err(pending_error)?
+            let home = home.expect("a Move names both Calendars");
+            queue_move_back(store, part, home, &local, (patch, after), reverses)
         }
         (Step::Changed(patch), Some(local)) => {
             let patch = patch.reversed();
@@ -840,10 +772,133 @@ fn reverse(store: &mut Store, part: &Part) -> Result<(Part, bool), Stop> {
                 patch,
                 reverses,
             )
-            .map_err(pending_error)?
+            .map_err(|err| pending_error(err).into())
         }
+    }
+}
+
+/// Discards `change`, which carries `part` and was never sent or is in
+/// Conflict. The answer is the part that takes that back in turn, in
+/// `calendar`.
+fn withdraw(
+    store: &mut Store,
+    part: &Part,
+    change: &PendingChange,
+    calendar: CalendarId,
+) -> Result<Part, Stop> {
+    match pending::discard_change(store, change.id) {
+        // What a withdrawn Undo took back may still be queued: it
+        // carries the action again.
+        Ok(()) => {
+            let mut turned = part.turned(calendar, change.reverses);
+            // A sync may have fetched a newer Event since its deletion.
+            if let Step::Removed(_) = &part.step
+                && let Some(back) = store.local_event(part.calendar, &part.uid)?
+            {
+                turned.step = Step::Created(text(&back.event));
+            }
+            if let Step::Created(raw) = &part.step
+                && !matches!(change.state, ChangeState::Conflict(_))
+                && change.reverses.is_none()
+                && !store.was_revived(part.calendar, &part.uid)
+            {
+                turned.step = Step::Dropped(raw.clone());
+            }
+            Ok(turned)
+        }
+        // Half of it may stand on the server: only finishing it can
+        // tell what there is to take back.
+        Err(PendingError::WrongState(_) | PendingError::InFlight) => {
+            Err(Stop::Failed(Obstacle::Unsettled))
+        }
+        Err(err) => Err(pending_error(err).into()),
+    }
+}
+
+/// Joins a Split again, or splits what an Undo joined: `head` is what that
+/// changed in the Event, `old` the Event since, `tail` the new Series.
+fn queue_split_reversal(
+    store: &mut Store,
+    part: &Part,
+    calendar: &StoredCalendar,
+    local: &LocalEvent,
+    (head, old, tail): (&Patch, &str, &str),
+    reverses: Option<ChangeId>,
+) -> Result<ChangeId, Stop> {
+    let split = matches!(part.step, Step::Joined { .. });
+    let patch = head.reversed();
+    let wanted = EventResource::parse(tail.as_bytes()).map_err(|err| pending_error(err.into()))?;
+    let new_series = store.local_event(part.calendar, wanted.uid())?;
+    let href = match &new_series {
+        Some(_) if split => return Err(Stop::Refused(Refusal::AlreadyBack)),
+        Some(there) if there.event.same_content(&wanted) => there.href.clone(),
+        Some(_) => return Err(Stop::Refused(Refusal::Changed)),
+        None if split => fresh_href(calendar),
+        None => return Err(Stop::Refused(Refusal::Gone)),
     };
-    Ok((turned(Some(change)), told))
+    let unchanged =
+        EventResource::parse(old.as_bytes()).is_ok_and(|left| left.same_content(&local.event));
+    if !unchanged || patch.apply(&mut local.event.clone()).is_err() {
+        return Err(Stop::Refused(Refusal::Changed));
+    }
+    pending::queue_rejoin(
+        store,
+        &crate::contract::whole(local),
+        &part.uid,
+        old,
+        patch,
+        &href,
+        &if split {
+            brought_back(tail)
+        } else {
+            tail.to_owned()
+        },
+        split,
+        reverses,
+    )
+    .map_err(|err| pending_error(err).into())
+}
+
+/// Moves an Event back to `home`, without the edit `patch` its Move made on
+/// the way. It arrived as `after`.
+fn queue_move_back(
+    store: &mut Store,
+    part: &Part,
+    home: &StoredCalendar,
+    local: &LocalEvent,
+    (patch, after): (&Patch, &str),
+    reverses: Option<ChangeId>,
+) -> Result<ChangeId, Stop> {
+    if store.local_event(home.id, &part.uid)?.is_some() {
+        return Err(Stop::Refused(Refusal::AlreadyBack));
+    }
+    let unchanged = EventResource::parse(after.as_bytes())
+        .is_ok_and(|arrived| arrived.same_content(&local.event));
+    let patch = patch.reversed();
+    let mut restored = local.event.clone();
+    if !unchanged || patch.apply(&mut restored).is_err() {
+        return Err(Stop::Refused(Refusal::Changed));
+    }
+    let back = Back {
+        expected: after.to_owned(),
+        patch,
+    };
+    store
+        .atomically(|store| {
+            let change = pending::queue_move_guarded(
+                store,
+                &crate::contract::whole(local),
+                home.id,
+                &fresh_href(home),
+                &restored.to_bytes(),
+                &local.event.to_bytes(),
+                None,
+                Some(back),
+            )?;
+            store.set_reverses(change, reverses)?;
+            Ok(change)
+        })
+        .map_err(|err| pending_error(err).into())
 }
 
 /// Whether `change` takes back another one, for the push to settle both.

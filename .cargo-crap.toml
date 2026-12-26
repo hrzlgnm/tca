@@ -10,5 +10,4 @@
 allow = [
     # Pending changes and their storage
     # Contract and Undo
-    "reverse",
 ]
