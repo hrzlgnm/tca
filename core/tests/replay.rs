@@ -7134,17 +7134,10 @@ fn a_resend_behind_a_receipt_settles_once_the_server_reports_it() {
     };
     // The old failure may be the copy from before the write: no verdict yet.
     for (stored, pushed, deferred) in [(with("1.1"), 1, 0), (with("5.1"), 0, 1)] {
-        let mut put = answer("PUT", "/cal/a.ics", "303 See Other", "", None);
-        put.headers = vec![("Location", "/receipt")];
-        let meeting = Meeting::new(
-            &with("5.1"),
-            vec![
-                answer("GET", "/cal/a.ics", "200 OK", &with("5.1"), Some("\"1\"")),
-                put,
-                answer("GET", "/receipt", "200 OK", "", None),
-                answer("GET", "/cal/a.ics", "200 OK", &stored, Some("\"2\"")),
-            ],
-        );
+        let mut script = vec![holding(&with("5.1"), "\"1\"")];
+        script.extend(put_answered_by_a_receipt());
+        script.push(holding(&stored, "\"2\""));
+        let meeting = Meeting::new(&with("5.1"), script);
         pending::queue_edit(
             &lock(&meeting.store),
             &meeting.target(),
@@ -7286,7 +7279,7 @@ fn deleted_event(force: bool, script: Vec<Exchange>) -> (Meeting, tca_core::sync
 }
 
 fn there(etag: &'static str) -> Exchange {
-    answer("GET", "/cal/a.ics", "200 OK", FAKE_EVENT, Some(etag))
+    holding(FAKE_EVENT, etag)
 }
 
 fn delete_answered(status: &'static str) -> Exchange {
@@ -7469,4 +7462,277 @@ fn a_delete_taken_back_while_the_event_is_read_is_not_sent() {
         (0, 0, 0)
     );
     assert!(server.unscripted().is_err(), "no DELETE was sent");
+}
+
+// An edit or a Reply, and the answers a server may give it.
+
+/// `INVITATION` as the server has it, for a user who answers "accepted";
+/// `resend` when that answer is stored but its delivery failed.
+fn replying(resend: bool, copy: &str, script: Vec<Exchange>) -> Meeting {
+    let world = Meeting::new(copy, script);
+    let queue = if resend {
+        pending::queue_reply_resend
+    } else {
+        pending::queue_reply
+    };
+    queue(
+        &lock(&world.store),
+        &world.target(),
+        "invite@tca",
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
+    world
+}
+
+/// The write answered by a redirect to a receipt: whether it landed is open.
+fn put_answered_by_a_receipt() -> [Exchange; 2] {
+    let mut redirect = answer("PUT", "/cal/a.ics", "303 See Other", "", None);
+    redirect.headers = vec![("Location", "/receipt")];
+    [redirect, answer("GET", "/receipt", "200 OK", "", None)]
+}
+
+fn holding(body: &str, etag: &'static str) -> Exchange {
+    answer("GET", "/cal/a.ics", "200 OK", body, Some(etag))
+}
+
+#[test]
+fn a_reply_the_server_took_but_did_not_store_is_reported_failed() {
+    let world = replying(
+        false,
+        INVITATION,
+        vec![
+            holding(INVITATION, "\"1\""),
+            answer("PUT", "/cal/a.ics", "204 No Content", "", None),
+            holding(INVITATION, "\"2\""),
+        ],
+    );
+    let report = world.push();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 1, 0)
+    );
+    assert_eq!(world.requests().len(), 3);
+    assert_eq!(
+        world.only_state(),
+        ChangeState::Conflict(pending::REPLY_NOT_STORED.into())
+    );
+}
+
+/// Behind a receipt, the old copy may just be the one from before the write.
+#[test]
+fn a_reply_behind_a_receipt_waits_until_the_server_shows_it() {
+    let failed = answered_invitation("5.1");
+    for (resend, copy) in [(false, INVITATION), (true, failed.as_str())] {
+        let mut script = vec![holding(copy, "\"1\"")];
+        script.extend(put_answered_by_a_receipt());
+        script.push(holding(copy, "\"1\""));
+        let world = replying(resend, copy, script);
+        let report = world.push();
+        assert_eq!(
+            (report.pushed, report.conflicts, report.deferred),
+            (0, 0, 1)
+        );
+        assert_eq!(world.requests().len(), 4);
+        assert_eq!(world.only_state(), ChangeState::Pending);
+    }
+}
+
+/// The refusal is about this Reply, not about the Calendar: other changes in
+/// it stay.
+#[test]
+fn a_refused_reply_fails_alone() {
+    let world = replying(
+        false,
+        INVITATION,
+        vec![
+            holding(INVITATION, "\"1\""),
+            answer("PUT", "/cal/a.ics", "403 Forbidden", "", None),
+            answer("PUT", "/cal/b.ics", "500 Internal Server Error", "", None),
+        ],
+    );
+    pending::queue_create(
+        &mut lock(&world.store),
+        world.cal,
+        "/cal/b.ics",
+        &event("b@tca"),
+    )
+    .unwrap();
+    let report = world.push();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    let states: Vec<_> = lock(&world.store)
+        .pending_changes()
+        .unwrap()
+        .into_iter()
+        .map(|change| change.state)
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ChangeState::Conflict(pending::REPLY_REFUSED.into()),
+            ChangeState::Pending
+        ]
+    );
+}
+
+#[test]
+fn a_reply_cannot_be_sent_again_once_the_invitation_names_no_organizer() {
+    let failed = answered_invitation("5.1");
+    let orphaned = failed.replace(
+        "ORGANIZER;SCHEDULE-STATUS=5.1:mailto:boss@example.org\r\n",
+        "",
+    );
+    assert_ne!(orphaned, failed);
+    let world = replying(true, &failed, vec![holding(&orphaned, "\"2\"")]);
+    let report = world.push();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 1, 0)
+    );
+    assert_eq!(world.requests().len(), 1, "nothing was written");
+    assert_eq!(
+        world.only_state(),
+        ChangeState::Conflict(pending::REPLY_NOT_RESENT.into())
+    );
+}
+
+#[test]
+fn an_edit_is_not_written_over_a_copy_that_cannot_be_read() {
+    let world = Meeting::new(FAKE_EVENT, vec![holding("not a calendar", "\"2\"")]);
+    pending::queue_retitle(&lock(&world.store), &world.target(), "Daily").unwrap();
+    let report = world.push();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 1, 0)
+    );
+    assert_eq!(world.requests().len(), 1);
+    assert_eq!(
+        world.only_state(),
+        ChangeState::Conflict(pending::UNREADABLE_COPY.into())
+    );
+}
+
+/// What a Reply's read-back says about the server: whether it reports a
+/// delivery at all. A copy without the answer says nothing.
+#[test]
+fn a_reply_learns_whether_the_server_reports_deliveries() {
+    let silent = answered_invitation("1.2").replace(";SCHEDULE-STATUS=1.2", "");
+    for (stored, learned) in [
+        (answered_invitation("1.2"), Some(true)),
+        (silent, Some(false)),
+        (INVITATION.to_owned(), None),
+    ] {
+        let world = replying(
+            false,
+            INVITATION,
+            vec![
+                holding(INVITATION, "\"1\""),
+                answer("PUT", "/cal/a.ics", "204 No Content", "", None),
+                holding(&stored, "\"2\""),
+            ],
+        );
+        world.push();
+        assert_eq!(world.requests().len(), 3);
+        let accounts = lock(&world.store).accounts().unwrap();
+        assert_eq!(accounts[0].schedule_status_written, learned);
+    }
+}
+
+#[test]
+fn an_edit_of_an_occurrence_the_server_dropped_asks_the_user() {
+    let dropped = SERIES.replace(
+        "EXDATE:20270119T090000Z",
+        "EXDATE:20270119T090000Z,20270126T090000Z",
+    );
+    let world = Meeting::new(SERIES, vec![holding(&dropped, "\"2\"")]);
+    pending::queue_override(
+        &lock(&world.store),
+        &world.target(),
+        "20270126T090000",
+        Changes {
+            summary: Some("Only this".into()),
+            ..Changes::default()
+        },
+    )
+    .unwrap();
+    let report = world.push();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 1, 0)
+    );
+    assert_eq!(world.requests().len(), 1, "nothing was written");
+    assert_eq!(
+        world.only_state(),
+        ChangeState::Conflict(pending::OCCURRENCE_GONE.into())
+    );
+}
+
+/// `SERIES` after somebody made it a single Event.
+fn one_off_series() -> String {
+    let body = SERIES
+        .replace("RRULE:FREQ=WEEKLY;COUNT=6\r\n", "")
+        .replace("20270105T", "20270202T");
+    assert!(!body.contains("RRULE"));
+    body
+}
+
+/// `SERIES` in a time zone nobody knows.
+fn unplaced_series() -> String {
+    let body = SERIES
+        .replace(
+            "DTSTART:20270105T090000Z",
+            "DTSTART;TZID=Nowhere:20270105T090000",
+        )
+        .replace(
+            "DTEND:20270105T093000Z",
+            "DTEND;TZID=Nowhere:20270105T093000",
+        );
+    assert!(body.contains("TZID=Nowhere"));
+    body
+}
+
+/// Ending a Series at an Occurrence, once the server's copy no longer has it
+/// or has times nobody can place.
+#[test]
+fn a_series_is_not_ended_where_the_server_no_longer_has_the_occurrence() {
+    for (copy, reason) in [
+        (one_off_series(), pending::OCCURRENCE_GONE),
+        (unplaced_series(), pending::UNREADABLE_COPY),
+    ] {
+        let world = Meeting::new(SERIES, vec![holding(&copy, "\"2\"")]);
+        pending::queue_truncate(&lock(&world.store), &world.target(), "20270126T090000").unwrap();
+        let report = world.push();
+        assert_eq!(
+            (report.pushed, report.conflicts, report.deferred),
+            (0, 1, 0)
+        );
+        assert_eq!(world.requests().len(), 1, "nothing was written");
+        assert_eq!(world.only_state(), ChangeState::Conflict(reason.into()));
+    }
+}
+
+#[test]
+fn an_edit_taken_back_while_the_event_is_read_is_not_sent() {
+    let (base, server) = threaded_fake(vec![HeldStep {
+        hold: true,
+        ..held_step("GET /cal/a.ics", "200 OK", FAKE_EVENT, "\"1\"")
+    }]);
+    let (dir, store, creds, cal) = fake_store(&base);
+    let change =
+        pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Daily").unwrap();
+    let report = std::thread::scope(|scope| {
+        let push = scope.spawn(|| Sync::new().push_pending(&store, &creds, now()).unwrap());
+        server
+            .arrival_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        lock(&other_process(&dir)).remove_change(change).unwrap();
+        server.release();
+        push.join().unwrap()
+    });
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 0)
+    );
+    assert!(server.unscripted().is_err(), "no PUT was sent");
 }
