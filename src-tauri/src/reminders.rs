@@ -6,7 +6,7 @@
 
 use std::{
     collections::HashMap,
-    path::Path,
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -192,26 +192,30 @@ fn sleep_for(now: Timestamp, upcoming: Option<Timestamp>, cap: Duration) -> Dura
 fn display_zone() -> String {
     zone_named_by(
         std::env::var("TZ").ok().as_deref(),
-        std::fs::read_to_string("/etc/timezone").ok().as_deref(),
-        std::fs::read_link("/etc/localtime").ok().as_deref(),
+        || std::fs::read_to_string("/etc/timezone").ok(),
+        || std::fs::read_link("/etc/localtime").ok(),
     )
 }
 
 /// The first of `TZ`, `/etc/timezone` and the `/etc/localtime` link that
-/// names a zone.
-fn zone_named_by(tz: Option<&str>, timezone: Option<&str>, localtime: Option<&Path>) -> String {
+/// names a zone. A file is read only when nothing before it names one.
+fn zone_named_by(
+    tz: Option<&str>,
+    timezone: impl FnOnce() -> Option<String>,
+    localtime: impl FnOnce() -> Option<PathBuf>,
+) -> String {
     if let Some(zone) = tz
         && !zone.is_empty()
     {
         return zone.trim_start_matches(':').to_owned();
     }
-    if let Some(zone) = timezone {
+    if let Some(zone) = timezone() {
         let zone = zone.trim();
         if !zone.is_empty() {
             return zone.to_owned();
         }
     }
-    if let Some(link) = localtime {
+    if let Some(link) = localtime() {
         let path = link.to_string_lossy();
         if let Some(zone) = path.rsplit_once("/zoneinfo/").map(|(_, zone)| zone)
             && !zone.is_empty()
@@ -747,24 +751,29 @@ mod tests {
 
     #[test]
     fn the_zone_comes_from_tz_then_etc_timezone_then_the_localtime_link() {
-        let berlin = Some(Path::new("/usr/share/zoneinfo/Europe/Berlin"));
-        let paris = Some("Europe/Paris\n");
-        assert_eq!(
-            zone_named_by(Some("Asia/Tokyo"), paris, berlin),
-            "Asia/Tokyo"
-        );
-        assert_eq!(
-            zone_named_by(Some(":Asia/Tokyo"), paris, berlin),
-            "Asia/Tokyo"
-        );
+        let berlin = || Some(PathBuf::from("/usr/share/zoneinfo/Europe/Berlin"));
+        let paris = || Some("Europe/Paris\n".to_owned());
+        let blank = || Some("\n".to_owned());
         assert_eq!(zone_named_by(Some(""), paris, berlin), "Europe/Paris");
         assert_eq!(zone_named_by(None, paris, berlin), "Europe/Paris");
-        assert_eq!(zone_named_by(None, Some("\n"), berlin), "Europe/Berlin");
-        assert_eq!(zone_named_by(None, None, berlin), "Europe/Berlin");
+        assert_eq!(zone_named_by(None, blank, berlin), "Europe/Berlin");
+        assert_eq!(zone_named_by(None, || None, berlin), "Europe/Berlin");
         // A copied file or a link elsewhere names no zone.
-        let elsewhere = Some(Path::new("/etc/my-zone"));
-        assert_eq!(zone_named_by(None, None, elsewhere), "UTC");
-        assert_eq!(zone_named_by(None, None, None), "UTC");
+        let elsewhere = || Some(PathBuf::from("/etc/my-zone"));
+        assert_eq!(zone_named_by(None, || None, elsewhere), "UTC");
+        assert_eq!(zone_named_by(None, || None, || None), "UTC");
+    }
+
+    /// A read that stalls must not hold up a zone that is known without it.
+    #[test]
+    fn no_file_is_read_once_the_zone_is_known() {
+        let timezone = || -> Option<String> { panic!("/etc/timezone was read") };
+        let localtime = || -> Option<PathBuf> { panic!("/etc/localtime was read") };
+        for tz in ["Asia/Tokyo", ":Asia/Tokyo"] {
+            assert_eq!(zone_named_by(Some(tz), timezone, localtime), "Asia/Tokyo");
+        }
+        let paris = || Some("Europe/Paris\n".to_owned());
+        assert_eq!(zone_named_by(None, paris, localtime), "Europe/Paris");
     }
 
     /// A store with an Event for each of `uids` whose Reminder is due at

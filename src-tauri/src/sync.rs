@@ -1402,25 +1402,24 @@ mod tests {
         assert!(!world.needs_login());
     }
 
-    /// Answers every request with `status` until the test ends.
+    /// Answers one request with `status`, then stops.
     fn server_answering(status: &'static str) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let mut seen = Vec::new();
-                let mut chunk = [0; 1024];
-                while !seen.ends_with(b"</d:propfind>") {
-                    match stream.read(&mut chunk) {
-                        Ok(read) if read > 0 => seen.extend_from_slice(&chunk[..read]),
-                        _ => break,
-                    }
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut chunk = [0; 1024];
+            while !seen.ends_with(b"</d:propfind>") {
+                match stream.read(&mut chunk) {
+                    Ok(read) if read > 0 => seen.extend_from_slice(&chunk[..read]),
+                    _ => break,
                 }
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                );
             }
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
         });
         url
     }
