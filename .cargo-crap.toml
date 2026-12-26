@@ -9,7 +9,6 @@
 # An entry matches the function's name in every file.
 allow = [
     # Sync
-    "Sync::push_edit",
     "Sync::push_move",
     "Sync::push_split",
     # Pending changes and their storage
