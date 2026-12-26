@@ -1845,12 +1845,15 @@ impl Store {
             .optional()?;
         if built_at.is_none_or(|built| to.as_second() > built.saturating_add(REMINDER_HORIZON)) {
             built_at = Some(now);
-            self.conn.execute(
+            // Together: a window moved without the marks would claim rows
+            // that were never built.
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute(
                 "INSERT INTO reminder_projection_state (singleton, built_at) VALUES (1, ?1)
                  ON CONFLICT (singleton) DO UPDATE SET built_at = excluded.built_at",
                 [now],
             )?;
-            self.conn.execute(
+            tx.execute(
                 "UPDATE resources SET reminder_known = 0
                   WHERE deleted_at IS NULL AND reminder_known = 1
                     AND (reminder_has_alarms = 1
@@ -1861,6 +1864,7 @@ impl Store {
                                OR calendar_reminder_all_day IS NOT NULL)))",
                 [],
             )?;
+            tx.commit()?;
         }
         let built_at = built_at.unwrap_or(now);
         Ok(
@@ -6347,6 +6351,40 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             )
             .unwrap();
         assert_eq!(in_a_year(), 1, "rebuilt up to the new edge");
+    }
+
+    /// Moved without marking the Events, the window would claim Reminders
+    /// that were never built.
+    #[test]
+    fn a_reminder_window_that_could_not_mark_its_events_does_not_move() {
+        let day = jiff::SignedDuration::from_secs(86_400);
+        let now = Timestamp::now();
+        let start = now.strftime("%Y%m%dT%H%M%SZ");
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_reminders(
+            &dir.path().join("tca.db"),
+            &[(
+                "daily",
+                format!("DTSTART:{start}\r\nDURATION:PT5M\r\nRRULE:FREQ=DAILY\r\n"),
+            )],
+        );
+        let in_a_year =
+            || store.reminder_projection(now + day * 364, now + day * 365, &TimeZone::UTC);
+        assert_eq!(in_a_year().unwrap().unwrap().len(), 1);
+        let built = now.as_second() - 10 * 86_400;
+        store
+            .conn
+            .execute_batch(&format!(
+                "UPDATE reminder_projection_state SET built_at = {built};
+                 DELETE FROM reminder_firings WHERE trigger_at >= {};
+                 CREATE TRIGGER fail BEFORE UPDATE OF reminder_known ON resources
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+                built + REMINDER_HORIZON
+            ))
+            .unwrap();
+        in_a_year().unwrap_err();
+        store.conn.execute_batch("DROP TRIGGER fail").unwrap();
+        assert_eq!(in_a_year().unwrap().unwrap().len(), 1);
     }
 
     #[test]
