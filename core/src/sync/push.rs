@@ -19,7 +19,7 @@ use url::Url;
 
 use crate::{
     account::checked_url,
-    ical::{EditError, EventResource, Patch, SplitError, is_task_only},
+    ical::{Changes, EditError, EventResource, Patch, SplitError, is_task_only},
     intent::{Intent, ReplayError, SplitPhase},
     logging::{Category, Field, Level, Operation, Record},
     mutex::lock,
@@ -1606,526 +1606,247 @@ impl Sync {
             at,
             uid,
             href: tail_href,
-            phase: start_phase,
-            changes: split_changes,
+            phase,
+            changes,
         } = intent
         else {
             unreachable!("push_split is only called for a Split intent")
         };
-        let mut revision = change.revision;
-        let url = resource_url_for(creds, calendar, &change.target.href)?;
-        let tail_url = resource_url_for(creds, calendar, tail_href)?;
-        let mut tail_bytes: Option<Vec<u8>> = None;
-        let mut truncate_done = false;
-        let mut replaced_head = match &change.replaced {
-            Some(Replaced::Split { head, old, .. }) => Some((head.clone(), old.clone())),
-            _ => None,
+        let split = SplitPush {
+            store,
+            creds,
+            calendar,
+            change,
+            at,
+            uid,
+            tail_href,
+            changes: changes.as_ref(),
+            url: resource_url_for(creds, calendar, &change.target.href)?,
+            tail_url: resource_url_for(creds, calendar, tail_href)?,
+            uncertain_outstanding: *phase == SplitPhase::Attempted,
         };
-        let mut phase = *start_phase;
-        // An Attempted phase carried into this push is an earlier
-        // attempt whose outcome was never answered: a 412 on *this*
-        // attempt definitively rejects only this attempt, and must not
-        // clear the earlier uncertainty along with it.
-        let uncertain_outstanding = phase == SplitPhase::Attempted;
-        // Persists this Split's phase evidence, reporting whether the
-        // row was there to mark: a change discarded while its fetch was
-        // in flight has no row left, and the push must stop before any
-        // PUT goes out for it. Attempted is written before the PUT, so
-        // an uncertain outcome (PUT landed, answer lost) still protects
-        // the tail; Confirmed only ever follows a direct 2xx; a
-        // definitively rejected attempt clears back to None at once, so
-        // neither a later fetch nor the user can mistake it for landed.
-        // Compare-and-swap on (phase, revision): transitions only
-        // apply from the exact state this push believes current, so a
-        // concurrent push's Confirmed can never be cleared by this
-        // push's stale snapshot, nor a discarding user's removal
-        // mistaken for one. `attempt_rev` is the revision token of
-        // this push's own Attempted mark.
-        let mut attempt_rev: Option<u32> = None;
-        let phase_text = |phase: SplitPhase| -> &'static str {
-            match phase {
-                SplitPhase::None => "none",
-                SplitPhase::Attempted => "attempted",
-                SplitPhase::Confirmed => "confirmed",
-            }
+        let mut so_far = SplitProgress {
+            revision: change.revision,
+            marked: false,
+            phase: *phase,
+            replaced_head: match &change.replaced {
+                Some(Replaced::Split { head, old, .. }) => Some((head.clone(), old.clone())),
+                _ => None,
+            },
         };
-        let persist_phase = |store: &Mutex<Store>,
-                             expect_rev: u32,
-                             phase: SplitPhase|
-         -> Result<Option<u32>, SyncError> {
-            let split = Intent::Split {
-                at: (*at).clone(),
-                uid: (*uid).clone(),
-                href: (*tail_href).clone(),
-                phase,
-                changes: split_changes.clone(),
-            };
-            Ok(lock(store).set_intent_at_revision(change.id, expect_rev, &split.to_stored().1)?)
+        let composed = match self.split_truncate(&split, &mut so_far, wrote)? {
+            Truncate::Landed(tail) => Some(tail),
+            Truncate::StoodAlready => None,
+            Truncate::Stop(outcome) => return Ok(outcome),
         };
-        for _ in 0..REPLAYS {
-            let before = lock(store).server_copy(calendar.id, &change.target.href)?;
-            let before_etag = before.as_ref().and_then(|row| row.etag.clone());
-            let before_version = before.as_ref().map(|row| row.version);
-            let before_raw = before.map(|row| row.raw);
-            let (fresh, mut event) = match self.fetch_fresh(creds, &url)? {
-                Fresh::Present(fetched) => {
-                    let FetchedEvent { fresh, event } = *fetched;
-                    (fresh, event)
-                }
-                Fresh::Gone => {
-                    // An Attempted phase standing at exactly this push's
-                    // snapshot revision with no recorded attempt outcome
-                    // may still be in flight in a concurrent push (its
-                    // PUT has not answered): a 404 read meanwhile proves
-                    // nothing about that PUT, so the phase and the saved
-                    // tail stay protected and this push simply defers.
-                    // Once a deferral is recorded (attempts > 0) no PUT
-                    // is still outstanding for this revision and the
-                    // settlement below may proceed.
-                    if phase == SplitPhase::Attempted
-                        && attempt_rev.is_none()
-                        && change.attempts == 0
-                    {
-                        return Ok(Outcome::at(OutcomeKind::RetryLater, revision));
-                    }
-                    // A Confirmed truncate whose head was deleted since:
-                    // the confirmation itself is proof, so finish the
-                    // Split from the saved tail instead of clearing the
-                    // phase and stranding its Occurrences. The head's
-                    // deletion is recorded first, under the same ETag,
-                    // bytes, and revision checks as an ordinary 404
-                    // settlement (the intent itself stands: Confirmed
-                    // is not cleared, and its revision does not move) —
-                    // otherwise the cached untruncated head would
-                    // outlive the Split intent and resurrect beside
-                    // the tail in the view.
-                    if phase == SplitPhase::Confirmed && attempt_rev.is_none() {
-                        let recorded = lock(store).settle_gone(
-                            change.id,
-                            change.revision,
-                            calendar.id,
-                            &change.target.href,
-                            before_etag.as_deref(),
-                            before_raw.as_deref(),
-                            before_version,
-                            None,
-                            false,
-                        )?;
-                        if !recorded {
-                            return Ok(Outcome::at(OutcomeKind::Discarded, revision));
-                        }
-                        truncate_done = true;
-                        break;
-                    }
-                    // Settled atomically: ETag comparison, the
-                    // revision-checked phase clear, and the tombstone
-                    // commit in one transaction. A delayed 404 landing
-                    // after a concurrent push confirmed the truncate
-                    // (whose revision moved even when its read-back
-                    // failed and the ETag stayed put) stands down here
-                    // instead of clearing that phase or tombstoning the
-                    // fresh head.
-                    let clear_rev = attempt_rev.unwrap_or(change.revision);
-                    let cleared = Intent::Split {
-                        at: (*at).clone(),
-                        uid: (*uid).clone(),
-                        href: (*tail_href).clone(),
-                        phase: SplitPhase::None,
-                        changes: split_changes.clone(),
-                    };
-                    let settled = lock(store).settle_gone(
-                        change.id,
-                        clear_rev,
-                        calendar.id,
-                        &change.target.href,
-                        before_etag.as_deref(),
-                        before_raw.as_deref(),
-                        before_version,
-                        Some(&cleared.to_stored().1),
-                        false,
-                    )?;
-                    if !settled {
-                        return Ok(Outcome::at(OutcomeKind::Discarded, revision));
-                    }
-                    revision = clear_rev + 1;
-                    return Ok(Outcome::at(
-                        OutcomeKind::Conflict(pending::EVENT_GONE.into()),
-                        revision,
-                    ));
-                }
-                Fresh::Unreadable => {
-                    return Ok(Outcome::at(
-                        OutcomeKind::Conflict(pending::UNREADABLE_COPY.into()),
-                        revision,
-                    ));
-                }
-                Fresh::Unavailable => return Ok(Outcome::at(OutcomeKind::RetryLater, revision)),
-            };
-            // A head that became another organizer's is not the user's to
-            // truncate. One already truncated and confirmed is left alone:
-            // only the saved tail, the user's own Series, is still to land.
-            let me = lock(store).user_addresses(calendar.id)?;
-            let refusal = if event.replaced_for(split_changes.as_ref()) {
-                Some(pending::EVENT_GONE)
-            } else if event.organized_by_another(&me)
-                || event.invites_for_another(split_changes.as_ref(), &me)
-            {
-                Some(pending::READ_ONLY)
-            } else {
-                None
-            };
-            let tail = event.split_tail(at, uid);
-            if let Some(reason) = refusal
-                && (phase != SplitPhase::Confirmed || tail.is_ok())
-            {
-                return Ok(Outcome::at(OutcomeKind::Conflict(reason.into()), revision));
-            }
-            // Compose the tail from this fresh copy before truncating: once
-            // the truncate lands, the cut Occurrence is gone to compose from.
-            match tail {
-                Ok(tail) => {
-                    let mut tail = tail;
-                    if let Some(changes) = split_changes {
-                        let mut parsed = match EventResource::parse(&tail) {
-                            Ok(parsed) => parsed,
-                            Err(_) => {
-                                return Ok(Outcome::at(
-                                    OutcomeKind::Conflict(pending::UNREADABLE_COPY.into()),
-                                    revision,
-                                ));
-                            }
-                        };
-                        if event.retime_tail(&mut parsed, at, changes).is_err() {
-                            return Ok(Outcome::at(
-                                OutcomeKind::Conflict(pending::EDIT_NO_LONGER_APPLIES.into()),
-                                revision,
-                            ));
-                        }
-                        tail = parsed.to_bytes();
-                    }
-                    tail_bytes = Some(tail);
-                }
-                Err(SplitError::CutGone) => {
-                    // The cut is gone from this copy. Only a confirmed
-                    // truncate of *this* Split proves we removed it: an
-                    // attempt — even one whose bound the standing copy
-                    // happens to match — is not proof, because another
-                    // client truncating to the same bound looks exactly
-                    // the same, RDATEs and all. Unconfirmed stays a
-                    // Conflict with the tail preserved locally.
-                    if phase != SplitPhase::Confirmed || !event.ends_before(at).unwrap_or(false) {
-                        return Ok(Outcome::at(
-                            OutcomeKind::Conflict(pending::OCCURRENCE_GONE.into()),
-                            revision,
-                        ));
-                    }
-                    truncate_done = true;
-                }
-                Err(SplitError::NotSeries) => {
-                    // A confirmed truncate can leave a one-off head
-                    // (DTSTART plus partitioned RDATEs, no rule left):
-                    // recognized by the persisted confirmation agreeing
-                    // with a head that ends before the cut — unconfirmed
-                    // one-off heads stay on the conflict path.
-                    if phase == SplitPhase::Confirmed && event.ends_before(at).unwrap_or(false) {
-                        truncate_done = true;
-                    } else {
-                        return Ok(Outcome::at(
-                            OutcomeKind::Conflict(pending::EVENT_GONE.into()),
-                            revision,
-                        ));
-                    }
-                }
-                Err(SplitError::BadCut) => {
-                    return Ok(Outcome::at(
-                        OutcomeKind::Conflict(pending::UNREADABLE_INTENT.into()),
-                        revision,
-                    ));
-                }
-                Err(SplitError::UnresolvedZone) => {
-                    return Ok(Outcome::at(
-                        OutcomeKind::Conflict(pending::UNREADABLE_COPY.into()),
-                        revision,
-                    ));
-                }
-            }
-            if truncate_done {
-                if let Some(tail) = &tail_bytes {
-                    lock(store).record_local_copy(calendar.id, tail_href, tail)?;
-                }
-                lock(store).record_server_copy_keeping_delete(
-                    calendar.id,
-                    &change.target.href,
-                    fresh.etag.as_deref(),
-                    &fresh.raw,
-                    None,
-                )?;
-                break;
-            }
-            let was = event.clone();
-            if let Err(err) = event.truncate_at(at) {
-                return Ok(Outcome::at(
-                    OutcomeKind::Conflict(match err {
-                        SplitError::CutGone | SplitError::NotSeries => {
-                            pending::OCCURRENCE_GONE.into()
-                        }
-                        SplitError::BadCut => pending::UNREADABLE_INTENT.into(),
-                        SplitError::UnresolvedZone => pending::UNREADABLE_COPY.into(),
-                    }),
-                    revision,
-                ));
-            }
-            if fresh.etag.is_none() {
-                // No validator, no safe truncate (same rule as edits):
-                // keep the intent for a sync that can prove its write.
-                return Ok(Outcome::at(OutcomeKind::NoValidator, revision));
-            }
-            // Attempted and the recomposed tail are persisted in ONE
-            // store transaction, checked against this push's expected
-            // phase+revision, BEFORE the PUT goes out: if the user
-            // discarded this Split while the fetch was in flight, no
-            // row remains to mark and neither tail nor PUT may follow;
-            // a concurrent push's transition likewise aborts this one.
-            let Some(tail) = &tail_bytes else {
-                return Ok(Outcome::at(OutcomeKind::RetryLater, revision));
-            };
-            let attempted = Intent::Split {
-                at: (*at).clone(),
-                uid: (*uid).clone(),
-                href: (*tail_href).clone(),
-                phase: SplitPhase::Attempted,
-                changes: split_changes.clone(),
-            };
-            let head = Patch::between(&was, &event);
-            let old = String::from_utf8_lossy(&event.to_bytes()).into_owned();
-            let saved = lock(store).save_split_tail_attempt(
-                change.id,
-                phase_text(phase),
-                attempt_rev.unwrap_or(change.revision),
-                &attempted.to_stored().1,
-                calendar.id,
-                tail_href,
-                tail,
-            )?;
-            let Some(rev) = saved else {
-                return Ok(Outcome::at(OutcomeKind::Discarded, revision));
-            };
-            attempt_rev = Some(rev);
-            revision = rev;
-            phase = SplitPhase::Attempted;
-            // What the truncate takes away, for an Undo to give back.
-            lock(store).note_replaced(
-                change.id,
-                rev,
-                &Replaced::Split {
-                    head: head.clone(),
-                    old: old.clone(),
-                    tail: String::from_utf8_lossy(tail).into_owned(),
-                },
-            )?;
-            replaced_head = Some((head, old));
-            lock(store).record_server_copy_keeping_delete(
-                calendar.id,
-                &change.target.href,
-                fresh.etag.as_deref(),
-                &fresh.raw,
-                None,
-            )?;
-            wrote.set(true);
-            match self.put_resource(creds, &url, &event.to_bytes(), fresh.etag.as_deref()) {
-                Ok((effective, PutConfirmation::Confirmed(put_etag))) => {
-                    // The PUT answered 2xx directly: confirmed, whatever
-                    // the read-back says. Only now does a missing cut
-                    // prove this Split truncated the head. Read back
-                    // from the URL that accepted the write.
-                    let confirmed = match attempt_rev {
-                        Some(rev) => persist_phase(store, rev, SplitPhase::Confirmed)?,
-                        None => None,
-                    };
-                    if let Some(new_rev) = confirmed {
-                        attempt_rev = Some(new_rev);
-                        revision = new_rev;
-                    } else {
-                        // A concurrent push transitioned first (cleared
-                        // or confirmed): our own PUT just answered 2xx
-                        // directly, which is proof regardless — record
-                        // Confirmed unconditionally while the row
-                        // lives, advancing the revision in the same
-                        // operation so the returned token invalidates
-                        // the concurrent attempt's outcome (adopting
-                        // its standing revision would share a token
-                        // with its Attempted outcome instead).
-                        let forced = Intent::Split {
-                            at: (*at).clone(),
-                            uid: (*uid).clone(),
-                            href: (*tail_href).clone(),
-                            phase: SplitPhase::Confirmed,
-                            changes: split_changes.clone(),
-                        };
-                        let Some(forced_rev) = lock(store)
-                            .set_intent_bumping_revision(change.id, &forced.to_stored().1)?
-                        else {
-                            return Ok(Outcome::at(OutcomeKind::Discarded, revision));
-                        };
-                        attempt_rev = Some(forced_rev);
-                        revision = forced_rev;
-                    }
-                    match self.read_resource(creds, &effective) {
-                        Ok(Some(mut stored)) => {
-                            lock(store).record_server_copy_keeping_delete(
-                                calendar.id,
-                                &change.target.href,
-                                stored.etag.as_deref(),
-                                &stored.raw,
-                                None,
-                            )?;
-                            stored.put_etag = put_etag;
-                            if stored.is_what_the_put_wrote()
-                                && let Some((head, old)) = &mut replaced_head
-                            {
-                                *old = String::from_utf8_lossy(&stored.raw).into_owned();
-                                // Kept if the create has to wait.
-                                lock(store).note_replaced(
-                                    change.id,
-                                    revision,
-                                    &Replaced::Split {
-                                        head: head.clone(),
-                                        old: old.clone(),
-                                        tail: String::from_utf8_lossy(tail).into_owned(),
-                                    },
-                                )?;
-                            }
-                        }
-                        Ok(None) => return Ok(Outcome::at(OutcomeKind::RetryLater, revision)),
-                        Err(err) => return settle_failure(err, revision),
-                    }
-                    truncate_done = true;
-                    break;
-                }
-                // A receipt-chain answer does not establish the
-                // mutation: stay Attempted (tail protected) and let a
-                // later sync verify the head before creating anything.
-                Ok((_, PutConfirmation::Uncertain)) => {
-                    return Ok(Outcome::at(OutcomeKind::RetryLater, revision));
-                }
-                Err(SyncError::PreconditionFailed) | Err(SyncError::NotFound) => {
-                    // Definitively rejected: this attempt landed nothing.
-                    // Clear it at once — before the retry's fetch — so a
-                    // later missing cut can never be attributed to it.
-                    // Unless an earlier attempt is still uncertain: its
-                    // PUT may yet land, and clearing would let a later
-                    // discard strand the tail it truncated.
-                    if !uncertain_outstanding
-                        && let Some(rev) = attempt_rev
-                        && let Some(new_rev) = persist_phase(store, rev, SplitPhase::None)?
-                    {
-                        attempt_rev = Some(new_rev);
-                        revision = new_rev;
-                        phase = SplitPhase::None;
-                    }
-                    continue;
-                }
-                Err(err) => {
-                    // A definitive rejection (4xx/403) proves nothing
-                    // landed: clear the attempt so discard works again.
-                    // Anything else (network, 5xx) stays uncertain and
-                    // keeps the Attempted protection.
-                    if !uncertain_outstanding
-                        && matches!(err, SyncError::Rejected(_) | SyncError::Forbidden)
-                        && let Some(rev) = attempt_rev
-                        && let Some(new_rev) = persist_phase(store, rev, SplitPhase::None)?
-                    {
-                        revision = new_rev;
-                    }
-                    return settle_failure(err, revision);
-                }
-            }
-        }
-        if !truncate_done {
-            // Every replay lost its race on the truncate: each PUT was
-            // definitively rejected, so nothing landed and the phase
-            // clears — discard is available again. A 412 here goes
-            // through the Conflict path (issue #7): the Series moved
-            // under the cut three times, and the user decides whether
-            // the Split still applies.
-            if !uncertain_outstanding
-                && let Some(rev) = attempt_rev
-                && let Some(new_rev) = persist_phase(store, rev, SplitPhase::None)?
-            {
-                revision = new_rev;
-            }
-            return Ok(Outcome::at(
-                OutcomeKind::Conflict(pending::SPLIT_RACED.into()),
-                revision,
-            ));
-        }
         // The truncate stands (or stood already); the create is what may
         // still owe. Without composed tail bytes there is nothing to land.
-        let Some(tail) = tail_bytes.or_else(|| {
+        let Some(tail) = composed.or_else(|| {
             lock(store)
                 .server_copy(calendar.id, tail_href)
                 .ok()
                 .flatten()
                 .map(|row| row.raw)
         }) else {
-            return Ok(Outcome::at(OutcomeKind::RetryLater, revision));
+            return Ok(so_far.ends(OutcomeKind::RetryLater));
         };
         wrote.set(true);
-        match self.create_resource(creds, &tail_url, &tail) {
-            Ok(stored) => {
-                let landed_uid = EventResource::parse(&stored.raw)
-                    .map(|event| event.uid().to_owned())
-                    .unwrap_or_default();
-                if landed_uid != *uid {
-                    return Ok(Outcome::at(
-                        OutcomeKind::Conflict(pending::rejected(412)),
-                        revision,
-                    ));
-                }
-                let verified = match (&stored.put_etag, &stored.etag) {
-                    (Some(put), Some(get)) if put == get => Some(put.as_str()),
-                    _ => None,
+        self.split_create(&split, so_far, &tail)
+    }
+
+    /// Truncates the old Series of a Split, unless it is known to be already.
+    fn split_truncate(
+        &self,
+        split: &SplitPush<'_>,
+        so_far: &mut SplitProgress,
+        wrote: &Cell<bool>,
+    ) -> Result<Truncate, SyncError> {
+        let SplitPush {
+            store,
+            creds,
+            calendar,
+            change,
+            ..
+        } = *split;
+        for _ in 0..REPLAYS {
+            let before = lock(store).server_copy(calendar.id, &change.target.href)?;
+            let FetchedEvent { fresh, event: was } =
+                match readable(self.fetch_fresh(creds, &split.url)?) {
+                    Ok(Some(fetched)) => fetched,
+                    Ok(None) => return split.head_gone(so_far, before),
+                    Err(kind) => return Ok(Truncate::Stop(so_far.ends(kind))),
                 };
+            let record_head = || {
                 lock(store).record_server_copy_keeping_delete(
                     calendar.id,
-                    tail_href,
-                    stored.etag.as_deref(),
-                    &stored.raw,
-                    verified,
-                )?;
-                let sent = attempt_rev.unwrap_or(change.revision);
-                if let Some((head, old)) = replaced_head {
-                    lock(store).note_replaced(
-                        change.id,
-                        sent,
-                        &Replaced::Split {
-                            head,
-                            old,
-                            tail: if verified.is_some() {
-                                String::from_utf8_lossy(&stored.raw).into_owned()
-                            } else {
-                                String::from_utf8_lossy(&tail).into_owned()
-                            },
-                        },
-                    )?;
+                    &change.target.href,
+                    fresh.etag.as_deref(),
+                    &fresh.raw,
+                    None,
+                )
+            };
+            // Compose the tail from this fresh copy before truncating: once
+            // the truncate lands, the cut Occurrence is gone to compose from.
+            let tail = match split.compose_tail(&was, so_far.phase)? {
+                Ok(Some(tail)) => tail,
+                Ok(None) => {
+                    record_head()?;
+                    return Ok(Truncate::StoodAlready);
                 }
-                lock(store).remove_change_at_revision(change.id, sent)?;
-                Ok(Outcome::at(
-                    OutcomeKind::Pushed,
-                    attempt_rev.unwrap_or(change.revision),
-                ))
+                Err(reason) => return Ok(Truncate::Stop(so_far.conflict(reason))),
+            };
+            let mut head = was.clone();
+            if let Err(err) = head.truncate_at(split.at) {
+                return Ok(Truncate::Stop(so_far.conflict(split_no_longer_fits(&err))));
             }
-            Err(SyncError::AlreadyExists) => self.adopt_if_landed(
-                store,
-                creds,
-                &tail_url,
-                tail_href,
-                uid,
-                change,
-                attempt_rev.unwrap_or(change.revision),
-            ),
-            Err(err) => settle_failure(err, revision),
+            if fresh.etag.is_none() {
+                // No validator, no safe truncate (same rule as edits):
+                // keep the intent for a sync that can prove its write.
+                return Ok(Truncate::Stop(so_far.ends(OutcomeKind::NoValidator)));
+            }
+            if !split.mark_attempted(so_far, &was, &head, &tail)? {
+                return Ok(Truncate::Stop(so_far.ends(OutcomeKind::Discarded)));
+            }
+            record_head()?;
+            wrote.set(true);
+            match self.put_resource(creds, &split.url, &head.to_bytes(), fresh.etag.as_deref()) {
+                Ok((effective, PutConfirmation::Confirmed(put_etag))) => {
+                    let ended =
+                        self.split_truncate_landed(split, so_far, &tail, &effective, put_etag)?;
+                    return Ok(match ended {
+                        None => Truncate::Landed(tail),
+                        Some(outcome) => Truncate::Stop(outcome),
+                    });
+                }
+                // A receipt-chain answer does not establish the
+                // mutation: stay Attempted (tail protected) and let a
+                // later sync verify the head before creating anything.
+                Ok((_, PutConfirmation::Uncertain)) => {
+                    return Ok(Truncate::Stop(so_far.ends(OutcomeKind::RetryLater)));
+                }
+                // Definitively rejected: this attempt landed nothing.
+                // Clear it at once — before the retry's fetch — so a
+                // later missing cut can never be attributed to it.
+                Err(SyncError::PreconditionFailed) | Err(SyncError::NotFound) => {
+                    split.clear_attempt(so_far)?;
+                }
+                Err(err) => {
+                    // A definitive rejection (4xx/403) proves nothing
+                    // landed: clear the attempt so discard works again.
+                    // Anything else (network, 5xx) stays uncertain and
+                    // keeps the Attempted protection.
+                    if matches!(err, SyncError::Rejected(_) | SyncError::Forbidden) {
+                        split.clear_attempt(so_far)?;
+                    }
+                    return settle_failure(err, so_far.revision).map(Truncate::Stop);
+                }
+            }
         }
+        // Every replay lost its race on the truncate: each PUT was
+        // definitively rejected, so nothing landed and the phase
+        // clears — discard is available again. A 412 here goes
+        // through the Conflict path (issue #7): the Series moved
+        // under the cut three times, and the user decides whether
+        // the Split still applies.
+        split.clear_attempt(so_far)?;
+        Ok(Truncate::Stop(so_far.conflict(pending::SPLIT_RACED)))
+    }
+
+    /// Records a truncate the PUT answered 2xx directly: confirmed, whatever
+    /// the read-back says. Only now does a missing cut prove this Split
+    /// truncated the head. How the push ends when the new Series has to wait,
+    /// `None` when it is next.
+    fn split_truncate_landed(
+        &self,
+        split: &SplitPush<'_>,
+        so_far: &mut SplitProgress,
+        tail: &[u8],
+        effective: &Url,
+        put_etag: Option<String>,
+    ) -> Result<Option<Outcome>, SyncError> {
+        if !split.confirm(so_far)? {
+            return Ok(Some(so_far.ends(OutcomeKind::Discarded)));
+        }
+        // Read back from the URL that accepted the write.
+        let mut stored = match self.read_resource(split.creds, effective) {
+            Ok(Some(stored)) => stored,
+            Ok(None) => return Ok(Some(so_far.ends(OutcomeKind::RetryLater))),
+            Err(err) => return settle_failure(err, so_far.revision).map(Some),
+        };
+        lock(split.store).record_server_copy_keeping_delete(
+            split.calendar.id,
+            &split.change.target.href,
+            stored.etag.as_deref(),
+            &stored.raw,
+            None,
+        )?;
+        stored.put_etag = put_etag;
+        if stored.is_what_the_put_wrote()
+            && let Some((_, old)) = &mut so_far.replaced_head
+        {
+            *old = String::from_utf8_lossy(&stored.raw).into_owned();
+            // Kept if the create has to wait.
+            split.note(so_far, tail)?;
+        }
+        Ok(None)
+    }
+
+    /// Uploads the new Series of a Split whose truncate stands.
+    fn split_create(
+        &self,
+        split: &SplitPush<'_>,
+        so_far: SplitProgress,
+        tail: &[u8],
+    ) -> Result<Outcome, SyncError> {
+        let SplitPush {
+            store,
+            creds,
+            calendar,
+            change,
+            uid,
+            tail_href,
+            ..
+        } = *split;
+        let stored = match self.create_resource(creds, &split.tail_url, tail) {
+            Ok(stored) => stored,
+            Err(SyncError::AlreadyExists) => {
+                return self.adopt_if_landed(
+                    store,
+                    creds,
+                    &split.tail_url,
+                    tail_href,
+                    uid,
+                    change,
+                    so_far.revision,
+                );
+            }
+            Err(err) => return settle_failure(err, so_far.revision),
+        };
+        let landed_uid = EventResource::parse(&stored.raw)
+            .map(|event| event.uid().to_owned())
+            .unwrap_or_default();
+        if landed_uid != uid {
+            return Ok(so_far.ends(OutcomeKind::Conflict(pending::rejected(412))));
+        }
+        let verified = match (&stored.put_etag, &stored.etag) {
+            (Some(put), Some(get)) if put == get => Some(put.as_str()),
+            _ => None,
+        };
+        lock(store).record_server_copy_keeping_delete(
+            calendar.id,
+            tail_href,
+            stored.etag.as_deref(),
+            &stored.raw,
+            verified,
+        )?;
+        let as_kept = if verified.is_some() {
+            &stored.raw
+        } else {
+            tail
+        };
+        split.note(&so_far, as_kept)?;
+        lock(store).remove_change_at_revision(change.id, so_far.revision)?;
+        Ok(so_far.ends(OutcomeKind::Pushed))
     }
 }
 
@@ -2354,11 +2075,7 @@ fn no_longer_applies(err: &ReplayError) -> &'static str {
     match err {
         ReplayError::Replaced => pending::EVENT_GONE,
         ReplayError::Clash => pending::UNDO_CLASH,
-        ReplayError::Split(split) => match split {
-            SplitError::CutGone | SplitError::NotSeries => pending::OCCURRENCE_GONE,
-            SplitError::BadCut => pending::UNREADABLE_INTENT,
-            SplitError::UnresolvedZone => pending::UNREADABLE_COPY,
-        },
+        ReplayError::Split(split) => split_no_longer_fits(split),
         ReplayError::Edit(edit) => match edit {
             EditError::AttendeeGone | EditError::OccurrenceGone => pending::OCCURRENCE_GONE,
             EditError::NotTimed
@@ -2649,6 +2366,311 @@ fn unverified_copy(
     // the delete winning by default.
     let verified = matches!((known_etag, fresh.etag.as_deref()), (Some(a), Some(b)) if a == b);
     (!verified && !force).then(|| OutcomeKind::Conflict(pending::DELETE_RACES_EDIT.into()))
+}
+
+/// A Split while it is pushed: the truncate of the old Series, then the
+/// create of the new one, its tail.
+struct SplitPush<'a> {
+    store: &'a Mutex<Store>,
+    creds: &'a Credentials,
+    calendar: &'a StoredCalendar,
+    change: &'a PendingChange,
+    at: &'a str,
+    uid: &'a str,
+    tail_href: &'a str,
+    changes: Option<&'a Changes>,
+    url: Url,
+    tail_url: Url,
+    /// An Attempted phase carried into this push is an earlier
+    /// attempt whose outcome was never answered: a 412 on *this*
+    /// attempt definitively rejects only this attempt, and must not
+    /// clear the earlier uncertainty along with it.
+    uncertain_outstanding: bool,
+}
+
+/// How far a push of a [`SplitPush`] got.
+///
+/// The phase is evidence, persisted for the next push. Attempted is written
+/// before the PUT, so an uncertain outcome (PUT landed, answer lost) still
+/// protects the tail; Confirmed only ever follows a direct 2xx; a
+/// definitively rejected attempt clears back to None at once, so neither a
+/// later fetch nor the user can mistake it for landed.
+struct SplitProgress {
+    /// The revision this push believes current. Transitions compare-and-swap
+    /// on it, so a concurrent push's Confirmed can never be cleared by this
+    /// push's stale snapshot, nor a discarding user's removal mistaken for
+    /// one.
+    revision: u32,
+    /// Whether `revision` is this push's own Attempted mark, or follows it.
+    marked: bool,
+    phase: SplitPhase,
+    /// What the truncate took away, and the old Series it left behind.
+    replaced_head: Option<(Patch, String)>,
+}
+
+/// How the truncate of a [`SplitPush`] ends.
+enum Truncate {
+    /// This push did it, and composed this new Series from what it cut.
+    Landed(Vec<u8>),
+    /// An earlier push did it, and saved the new Series.
+    StoodAlready,
+    /// The create does not follow.
+    Stop(Outcome),
+}
+
+impl SplitProgress {
+    fn ends(&self, kind: OutcomeKind) -> Outcome {
+        Outcome::at(kind, self.revision)
+    }
+
+    fn conflict(&self, reason: &str) -> Outcome {
+        self.ends(OutcomeKind::Conflict(reason.into()))
+    }
+}
+
+impl SplitPush<'_> {
+    fn stored_in(&self, phase: SplitPhase) -> serde_json::Value {
+        let intent = Intent::Split {
+            at: self.at.to_owned(),
+            uid: self.uid.to_owned(),
+            href: self.tail_href.to_owned(),
+            phase,
+            changes: self.changes.cloned(),
+        };
+        intent.to_stored().1
+    }
+
+    /// Settles a head the server no longer has, given the copy the store held
+    /// `before` the fetch.
+    fn head_gone(
+        &self,
+        so_far: &mut SplitProgress,
+        before: Option<ServerCopy>,
+    ) -> Result<Truncate, SyncError> {
+        // An Attempted phase standing at exactly this push's
+        // snapshot revision with no recorded attempt outcome
+        // may still be in flight in a concurrent push (its
+        // PUT has not answered): a 404 read meanwhile proves
+        // nothing about that PUT, so the phase and the saved
+        // tail stay protected and this push simply defers.
+        // Once a deferral is recorded (attempts > 0) no PUT
+        // is still outstanding for this revision and the
+        // settlement below may proceed.
+        if so_far.phase == SplitPhase::Attempted && !so_far.marked && self.change.attempts == 0 {
+            return Ok(Truncate::Stop(so_far.ends(OutcomeKind::RetryLater)));
+        }
+        // A Confirmed truncate whose head was deleted since:
+        // the confirmation itself is proof, so finish the
+        // Split from the saved tail instead of clearing the
+        // phase and stranding its Occurrences. The head's
+        // deletion is recorded first, under the same ETag,
+        // bytes, and revision checks as an ordinary 404
+        // settlement (the intent itself stands: Confirmed
+        // is not cleared, and its revision does not move) —
+        // otherwise the cached untruncated head would
+        // outlive the Split intent and resurrect beside
+        // the tail in the view.
+        let confirmed = so_far.phase == SplitPhase::Confirmed && !so_far.marked;
+        let cleared = (!confirmed).then(|| self.stored_in(SplitPhase::None));
+        // Settled atomically: ETag comparison, the
+        // revision-checked phase clear, and the tombstone
+        // commit in one transaction. A delayed 404 landing
+        // after a concurrent push confirmed the truncate
+        // (whose revision moved even when its read-back
+        // failed and the ETag stayed put) stands down here
+        // instead of clearing that phase or tombstoning the
+        // fresh head.
+        let settled = lock(self.store).settle_gone(
+            self.change.id,
+            so_far.revision,
+            self.calendar.id,
+            &self.change.target.href,
+            before.as_ref().and_then(|row| row.etag.as_deref()),
+            before.as_ref().map(|row| row.raw.as_slice()),
+            before.as_ref().map(|row| row.version),
+            cleared.as_ref(),
+            false,
+        )?;
+        if !settled {
+            return Ok(Truncate::Stop(so_far.ends(OutcomeKind::Discarded)));
+        }
+        if confirmed {
+            return Ok(Truncate::StoodAlready);
+        }
+        so_far.revision += 1;
+        Ok(Truncate::Stop(so_far.conflict(pending::EVENT_GONE)))
+    }
+
+    /// The new Series, cut off the server's copy `was` of the old one. `None`
+    /// when this Split truncated that copy already, or why it can't.
+    fn compose_tail(
+        &self,
+        was: &EventResource,
+        phase: SplitPhase,
+    ) -> Result<Result<Option<Vec<u8>>, &'static str>, SyncError> {
+        // A head that became another organizer's is not the user's to
+        // truncate. One already truncated and confirmed is left alone:
+        // only the saved tail, the user's own Series, is still to land.
+        let me = lock(self.store).user_addresses(self.calendar.id)?;
+        let refusal = if was.replaced_for(self.changes) {
+            Some(pending::EVENT_GONE)
+        } else if was.organized_by_another(&me) || was.invites_for_another(self.changes, &me) {
+            Some(pending::READ_ONLY)
+        } else {
+            None
+        };
+        let tail = was.split_tail(self.at, self.uid);
+        if let Some(reason) = refusal
+            && (phase != SplitPhase::Confirmed || tail.is_ok())
+        {
+            return Ok(Err(reason));
+        }
+        Ok(match tail {
+            Ok(tail) => self.edit_tail(was, tail).map(Some),
+            // The cut is gone from this copy, or a one-off head is left
+            // (DTSTART plus partitioned RDATEs, no rule left). Only a
+            // confirmed truncate of *this* Split, agreeing with a head that
+            // ends before the cut, proves we removed it: an attempt — even
+            // one whose bound the standing copy happens to match — is not
+            // proof, because another client truncating to the same bound
+            // looks exactly the same, RDATEs and all. Unconfirmed stays a
+            // Conflict with the tail preserved locally.
+            Err(SplitError::CutGone | SplitError::NotSeries)
+                if phase == SplitPhase::Confirmed && was.ends_before(self.at).unwrap_or(false) =>
+            {
+                Ok(None)
+            }
+            Err(SplitError::NotSeries) => Err(pending::EVENT_GONE),
+            Err(err) => Err(split_no_longer_fits(&err)),
+        })
+    }
+
+    /// The new Series with the edit that came with the Split.
+    fn edit_tail(&self, was: &EventResource, tail: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+        let Some(changes) = self.changes else {
+            return Ok(tail);
+        };
+        let mut edited = EventResource::parse(&tail).map_err(|_| pending::UNREADABLE_COPY)?;
+        was.retime_tail(&mut edited, self.at, changes)
+            .map_err(|_| pending::EDIT_NO_LONGER_APPLIES)?;
+        Ok(edited.to_bytes())
+    }
+
+    /// Marks the Split Attempted before its truncate goes out, and notes what
+    /// that takes away. `false` when the change is no longer this push's.
+    ///
+    /// Attempted and the recomposed tail are persisted in ONE store
+    /// transaction, checked against this push's expected phase+revision,
+    /// BEFORE the PUT goes out: if the user discarded this Split while the
+    /// fetch was in flight, no row remains to mark and neither tail nor PUT
+    /// may follow; a concurrent push's transition likewise aborts this one.
+    fn mark_attempted(
+        &self,
+        so_far: &mut SplitProgress,
+        was: &EventResource,
+        head: &EventResource,
+        tail: &[u8],
+    ) -> Result<bool, SyncError> {
+        let expected_phase = match so_far.phase {
+            SplitPhase::None => "none",
+            SplitPhase::Attempted => "attempted",
+            SplitPhase::Confirmed => "confirmed",
+        };
+        let saved = lock(self.store).save_split_tail_attempt(
+            self.change.id,
+            expected_phase,
+            so_far.revision,
+            &self.stored_in(SplitPhase::Attempted),
+            self.calendar.id,
+            self.tail_href,
+            tail,
+        )?;
+        let Some(revision) = saved else {
+            return Ok(false);
+        };
+        so_far.revision = revision;
+        so_far.marked = true;
+        so_far.phase = SplitPhase::Attempted;
+        // What the truncate takes away, for an Undo to give back.
+        so_far.replaced_head = Some((
+            Patch::between(was, head),
+            String::from_utf8_lossy(&head.to_bytes()).into_owned(),
+        ));
+        self.note(so_far, tail)?;
+        Ok(true)
+    }
+
+    /// Clears this push's rejected attempt. Unless an earlier attempt is still
+    /// uncertain: its PUT may yet land, and clearing would let a later discard
+    /// strand the tail it truncated.
+    fn clear_attempt(&self, so_far: &mut SplitProgress) -> Result<(), SyncError> {
+        if self.uncertain_outstanding || !so_far.marked {
+            return Ok(());
+        }
+        let cleared = lock(self.store).set_intent_at_revision(
+            self.change.id,
+            so_far.revision,
+            &self.stored_in(SplitPhase::None),
+        )?;
+        if let Some(revision) = cleared {
+            so_far.revision = revision;
+            so_far.phase = SplitPhase::None;
+        }
+        Ok(())
+    }
+
+    /// Records that this push's truncate landed, `false` when the change is
+    /// gone.
+    fn confirm(&self, so_far: &mut SplitProgress) -> Result<bool, SyncError> {
+        let confirmed = self.stored_in(SplitPhase::Confirmed);
+        let store = lock(self.store);
+        let swapped = store.set_intent_at_revision(self.change.id, so_far.revision, &confirmed)?;
+        // A concurrent push transitioned first (cleared
+        // or confirmed): our own PUT just answered 2xx
+        // directly, which is proof regardless — record
+        // Confirmed unconditionally while the row
+        // lives, advancing the revision in the same
+        // operation so the returned token invalidates
+        // the concurrent attempt's outcome (adopting
+        // its standing revision would share a token
+        // with its Attempted outcome instead).
+        let revision = match swapped {
+            Some(revision) => Some(revision),
+            None => store.set_intent_bumping_revision(self.change.id, &confirmed)?,
+        };
+        let Some(revision) = revision else {
+            return Ok(false);
+        };
+        so_far.revision = revision;
+        so_far.phase = SplitPhase::Confirmed;
+        Ok(true)
+    }
+
+    /// Notes what this Split replaced, with the new Series as `tail`.
+    fn note(&self, so_far: &SplitProgress, tail: &[u8]) -> Result<(), SyncError> {
+        if let Some((head, old)) = &so_far.replaced_head {
+            lock(self.store).note_replaced(
+                self.change.id,
+                so_far.revision,
+                &Replaced::Split {
+                    head: head.clone(),
+                    old: old.clone(),
+                    tail: String::from_utf8_lossy(tail).into_owned(),
+                },
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// What the user is told about a Split whose cut the server's copy no longer
+/// allows.
+fn split_no_longer_fits(err: &SplitError) -> &'static str {
+    match err {
+        SplitError::CutGone | SplitError::NotSeries => pending::OCCURRENCE_GONE,
+        SplitError::BadCut => pending::UNREADABLE_INTENT,
+        SplitError::UnresolvedZone => pending::UNREADABLE_COPY,
+    }
 }
 
 /// What a push can replay onto: the server's copy, `None` when it is gone,
