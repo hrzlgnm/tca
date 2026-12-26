@@ -5546,6 +5546,12 @@ fn shift_rule_until(line: &mut IcalLine<'_>, shift: &SeriesShift) -> Result<(), 
         return Ok(());
     };
     let token = rule[at.clone()].trim();
+    if shift.civil_start_delta == 0 {
+        // Nothing moves: leave the end as written, so a bound in the
+        // second pass of a repeated DST hour is not written back at the
+        // first one.
+        return Ok(());
+    }
     let identity = identity_of(token, None, clock).ok_or(EditError::NotTimed)?;
     let shifted = IcalRecurDateTime::from_seconds(identity.seconds() + shift.civil_start_delta);
     let mut text = if token.ends_with(['Z', 'z']) {
