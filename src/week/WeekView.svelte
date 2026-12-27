@@ -1176,20 +1176,21 @@
     end: placeholder(start, end).end,
   })
 
-  /** Wall start and end of a timed Occurrence, as shown. */
   /** Wall start and end of a timed Occurrence, as shown, and how long it
    * really lasts: across a fall-back the shown end can read before the
-   * start. */
+   * start. `length` is in whole minutes, `elapsed` in exact milliseconds. */
   function span(
     occurrence: OccurrenceView,
-  ): { start: WallTime; end: WallTime; length: number } | null {
+  ): { start: WallTime; end: WallTime; length: number; elapsed: number } | null {
     if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string') return null
     const { instantUtc: from } = occurrence.start
     const { instantUtc: to } = occurrence.end
+    const elapsed = Date.parse(to) - Date.parse(from)
     return {
       start: wallAt(from, zone),
       end: wallAt(to, zone),
-      length: Math.round((Date.parse(to) - Date.parse(from)) / 60_000),
+      length: Math.round(elapsed / 60_000),
+      elapsed,
     }
   }
 
@@ -2406,18 +2407,18 @@
     ...(reminders.length ? { reminders } : {}),
   })
 
-  /** Ends for a new Event that starts at `start` and really lasts `length`
-   * minutes. Wall times, but an end in a repeated hour's second pass is named
-   * by its instant: the label alone means the first. */
-  function endsOf(start: WallTime, length: number): Pick<NewEvent, 'start' | 'end'> {
+  /** Ends for a new Event that starts at `start` and really lasts `elapsed`
+   * milliseconds. Wall times, but an end they can't name is given as its
+   * instant: one off the full minute, or in a repeated hour's second pass. */
+  function endsOf(start: WallTime, elapsed: number): Pick<NewEvent, 'start' | 'end'> {
     const from = zonedInstant(start, zone)
     const named = (instantUtc: string) => {
       const wall = wallAt(instantUtc, zone)
       return zonedInstant(wall, zone) === instantUtc
         ? wall
-        : { local: `${wall}:00`, zoneId: zone, instantUtc }
+        : { local: `${wall}:${instantUtc.slice(17, 19)}`, zoneId: zone, instantUtc }
     }
-    return { start: named(from), end: named(instantAt(Date.parse(from) + length * 60_000)) }
+    return { start: named(from), end: named(instantAt(Date.parse(from) + elapsed)) }
   }
 
   function duplicateTomorrow(occurrence: OccurrenceView) {
@@ -2425,7 +2426,7 @@
     if (!times) return
     const placed = {
       calendarId: occurrence.id.calendarId,
-      ...endsOf(shiftWall(times.start, 24 * 60), times.length),
+      ...endsOf(shiftWall(times.start, 24 * 60), times.elapsed),
     }
     commands
       .getOccurrence(occurrence.id, zone)
@@ -2528,7 +2529,11 @@
     // Everything the key press meant is read now: a copy may still be loading.
     const pointed = byPointer && pointer ? pointAt(pointer.x, pointer.y, Math.floor) : null
     const slot = pointer?.over === 'grid' ? pointed : null
-    const day = focused ? entryDay(focused) : (selectedDay ?? today)
+    const day = pointed
+      ? splitWall(pointed).day
+      : focused
+        ? entryDay(focused)
+        : (selectedDay ?? today)
     const week = days
     const untouched = watchSelection()
     // The copy this paste was for failed, and said so: an older one is not
@@ -2547,7 +2552,7 @@
       if (view === 'entries') return say(() => m.toast.eventsNotShown(m.views.combined))
       const times = span(item.occurrence)
       const start = times && (slot ?? wallTime(day, splitWall(times.start).minutes))
-      const onDay = start ? splitWall(start).day : pointed ? splitWall(pointed).day : day
+      const onDay = start ? splitWall(start).day : day
       if (hiddenWeekend(onDay)) return
       const own = item.occurrence.id.calendarId
       const calendarId = writableCalendars.some((one) => one.id === own)
@@ -2556,7 +2561,7 @@
       if (calendarId === undefined) return say(noWritableReason())
       showWeekOf(onDay)
       const placed = start
-        ? endsOf(start, times.length)
+        ? endsOf(start, times.elapsed)
         : { allDay: true, start: onDay, end: addDays(onDay, allDayLength(item.occurrence)) }
       const result = await createDrawn(
         () => m.toast.pasted(item.title),

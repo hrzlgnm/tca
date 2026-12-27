@@ -121,6 +121,14 @@ async function pointAt(day: number, hours: number, week = '2026-12-16') {
   const clientX = ((column.left + column.width / 2) / 100) * WIDTH
   await fireEvent.pointerMove(grid, { clientX, clientY: hours * HOUR })
 }
+/** Moves the pointer over a day of the all-day strip, above the grid. */
+async function pointAtStrip(day: number) {
+  await pointAt(day, 0)
+  await leaveGrid()
+  const column = columns(weekDays('2026-12-16'), '2026-12-16')[day]
+  const clientX = ((column.left + column.width / 2) / 100) * WIDTH
+  await fireEvent.pointerMove(document.querySelector('.adrow')!, { clientX, clientY: -10 })
+}
 const leaveGrid = () => fireEvent.pointerLeave(document.querySelector('.grid')!)
 
 const press = (key: string, more: KeyboardEventInit = {}, target: Element | Window = window) =>
@@ -288,14 +296,9 @@ test('an All-day Event is pasted on the pointed day, as long as it was', async (
   await selectEvent(/Trip/)
   await press('c')
   await pointAt(3, 14)
-  const over = document.querySelector('.adrow')!
-  const column = columns(weekDays('2026-12-16'), '2026-12-16')[2]
   await press('v')
   await waitFor(() => expect(created()).toHaveLength(1))
-  await fireEvent.pointerMove(over, {
-    clientX: ((column.left + column.width / 2) / 100) * WIDTH,
-    clientY: -10,
-  })
+  await pointAtStrip(2)
   await press('v')
   await waitFor(() => expect(created()).toHaveLength(2))
   expect(created()).toEqual([
@@ -717,4 +720,48 @@ test('a view that does not show the copied kind refuses it, naming one that does
   await says('shows no Events: switch to “Calendar + Time tracking”')
   expect(created()).toEqual([])
   expect(bookings()).toEqual([])
+})
+
+test('over the all-day strip, a timed copy lands on that day at its own time', async () => {
+  serve({ occurrences: [standup()], entries: [mockups], tracker: ada })
+  render(WeekView, { zone: 'UTC' })
+  await selectEvent(/Standup/)
+  await press('c')
+  await pointAtStrip(4)
+  await press('v')
+  await waitFor(() =>
+    expect(created()).toMatchObject([{ start: '2026-12-18T09:00', end: '2026-12-18T09:45' }]),
+  )
+
+  await focusEntry(/Mockups/)
+  await press('c')
+  await says('Copied “Mockups”')
+  await pointAtStrip(3)
+  await press('v')
+  await waitFor(() =>
+    expect(bookings()).toMatchObject([
+      { start: '2026-12-17T08:00:00Z', end: '2026-12-17T09:00:00Z' },
+    ]),
+  )
+})
+
+test('an Event of seconds keeps its exact length, pasted or duplicated', async () => {
+  serve({ occurrences: [timed('Ping', '2026-12-16T09:00:00Z', '2026-12-16T09:00:20Z')] })
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await selectEvent(/Ping/)
+  await command('Duplicate')
+  await waitFor(() => expect(created()).toHaveLength(1))
+  await press('c')
+  await pointAt(4, 14)
+  await press('v')
+  await waitFor(() => expect(created()).toHaveLength(2))
+  const end = (local: string, instantUtc: string) => ({
+    local,
+    zoneId: 'Europe/Berlin',
+    instantUtc,
+  })
+  expect(created()).toMatchObject([
+    { start: '2026-12-17T10:00', end: end('2026-12-17T10:00:20', '2026-12-17T09:00:20Z') },
+    { start: '2026-12-18T14:00', end: end('2026-12-18T14:00:20', '2026-12-18T13:00:20Z') },
+  ])
 })
