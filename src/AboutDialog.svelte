@@ -47,7 +47,7 @@
     {:then version}
       <p>{m.version(version)}</p>
     {:catch}
-      <p role="alert">{m.unreadable}</p>
+      <p class="error" role="alert">{m.unreadable}</p>
     {/await}
     <div class="actions">
       <button class="action" onclick={onclose}>{t().common.close}</button>
@@ -74,6 +74,9 @@
   p {
     margin: 0;
     font-size: 13px;
+  }
+  .error {
+    color: var(--danger);
   }
   .actions {
     display: flex;
