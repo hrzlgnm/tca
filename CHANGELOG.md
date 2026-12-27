@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.9.0](https://github.com/hrzlgnm/tca/compare/v0.8.0...v0.9.0) (2026-12-27)
+
+
+### Features
+
+* **about:** show the app version in an About dialog ([#768](https://github.com/hrzlgnm/tca/issues/768)) ([b1a65a2](https://github.com/hrzlgnm/tca/commit/b1a65a2b5a9a3a85df3018d8da611722de4f9607))
+* **week:** show the keyboard shortcuts with ? ([#766](https://github.com/hrzlgnm/tca/issues/766)) ([da8bae0](https://github.com/hrzlgnm/tca/commit/da8bae02c4c2f9cef93d6ecec2cffbea498dc42d))
+
+
+### Dependencies
+
+* lock file maintenance ([#771](https://github.com/hrzlgnm/tca/issues/771)) ([e13cade](https://github.com/hrzlgnm/tca/commit/e13cadebc5d0dcb587fb4b4c2704baa507b412d2))
+
+
+### Continuous Integration
+
+* skip CI after a release-please release is merged ([#770](https://github.com/hrzlgnm/tca/issues/770)) ([318d79b](https://github.com/hrzlgnm/tca/commit/318d79b815fe3c97e8762c1f32827d1bdaafb4c7))
+
 ## [0.8.0](https://github.com/hrzlgnm/tca/compare/v0.7.0...v0.8.0) (2026-12-27)
 
 
