@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.7.0](https://github.com/hrzlgnm/tca/compare/v0.6.2...v0.7.0) (2026-12-27)
+
+
+### Features
+
+* **i18n:** support German for the interface, tray and shell labels ([#751](https://github.com/hrzlgnm/tca/issues/751)) ([8b1e409](https://github.com/hrzlgnm/tca/commit/8b1e4093536c459b585ab214968af5bdd3b9fc22))
+* **tray:** replace the status menu item with sync-state tray icons ([#757](https://github.com/hrzlgnm/tca/issues/757)) ([c70d1bb](https://github.com/hrzlgnm/tca/commit/c70d1bb8c7a85ecf3f96b70f027a0af0012b0acb))
+
+
+### Bug Fixes
+
+* **week:** wrap the week header in a narrow window ([#756](https://github.com/hrzlgnm/tca/issues/756)) ([1180598](https://github.com/hrzlgnm/tca/commit/1180598ddacf6dff220a995efeb747bd7a8d0008))
+
+
+### Dependencies
+
+* lock file maintenance ([#758](https://github.com/hrzlgnm/tca/issues/758)) ([97479d3](https://github.com/hrzlgnm/tca/commit/97479d3ff22181a008a472e6857d77e6f9ca65ca))
+* update dependency vite to v8.4.6 ([#755](https://github.com/hrzlgnm/tca/issues/755)) ([943babf](https://github.com/hrzlgnm/tca/commit/943babf9f6e50e1d4ea75582c44d26e61d1b31c2))
+
 ## [0.6.2](https://github.com/hrzlgnm/tca/compare/v0.6.1...v0.6.2) (2026-12-26)
 
 
