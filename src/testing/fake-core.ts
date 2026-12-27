@@ -208,6 +208,7 @@ const defaults = (): FakeOverrides => ({
   spell_model_enabled: false,
   check_spelling: null,
   startup_reminders_ready: true,
+  get_app_version: '0.0.0',
   get_time_customer_colors: [],
   get_due_reminders: [],
   recent_reminders: [],

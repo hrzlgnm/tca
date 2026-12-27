@@ -141,6 +141,7 @@
     mdiEye,
     mdiEyeOff,
     mdiFileImport,
+    mdiInformationOutline,
     mdiKeyboardOutline,
     mdiLock,
     mdiCalendarToday,
@@ -208,14 +209,17 @@
     zone,
     paused = false,
     onsettings,
+    onabout,
     localeRule: pinnedRule,
   }: {
     zone: string
-    /** Another screen (Settings) is on top: keys are its own. */
+    /** Another screen (Settings, About) is on top: keys are its own. */
     paused?: boolean
     /** Opens Settings on a tab, from the palette; `subscribe` lands on the
      * Subscription form. */
     onsettings?: (anchor: Element | null, tab: SettingsTab, focus?: AccountsFocus) => void
+    /** Opens the About dialog, from the palette. */
+    onabout?: (anchor: Element | null) => void
     /** The locale's week rule; tests pin one instead. */
     localeRule?: WeekRule
   } = $props()
@@ -3962,6 +3966,15 @@
       shortcut: helpKey,
       run: openHelp,
     },
+    ...(onabout
+      ? [
+          {
+            label: m.palette.about,
+            icon: mdiInformationOutline,
+            run: () => onabout?.(commandsButton ?? null),
+          },
+        ]
+      : []),
     // Last, and always there: closing the window may only hide it, and the
     // tray's Quit needs a tray icon in reach.
     { label: m.palette.quit, icon: mdiPower, run: () => void commands.quit() },

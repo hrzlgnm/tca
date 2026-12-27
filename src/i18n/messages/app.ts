@@ -9,6 +9,11 @@ export const en = {
   openWeek: 'Open the week view',
   settings: 'Settings',
   back: 'Back to the calendar',
+  about: {
+    title: 'About tca',
+    version: (version: string) => `Version ${version}`,
+    unreadable: 'The version could not be read.',
+  },
   tabs: {
     preferences: 'Preferences',
     accounts: 'Accounts',
@@ -24,6 +29,11 @@ export const de: typeof en = {
   openWeek: 'Wochenansicht öffnen',
   settings: 'Einstellungen',
   back: 'Zurück zum Kalender',
+  about: {
+    title: 'Über tca',
+    version: (version) => `Version ${version}`,
+    unreadable: 'Die Version konnte nicht gelesen werden.',
+  },
   tabs: {
     preferences: 'Allgemein',
     accounts: 'Konten',

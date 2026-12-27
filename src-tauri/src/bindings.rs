@@ -166,6 +166,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::import::preview_ics_import,
             crate::import::import_ics,
             crate::import::take_opened_ics,
+            crate::identity::get_app_version,
             crate::update::can_auto_update,
             crate::logging::forward_frontend_log,
         ])

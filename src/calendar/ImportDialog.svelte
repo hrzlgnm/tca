@@ -19,6 +19,7 @@
   import Spinner from '../Spinner.svelte'
   import ListPicker from '../shared/ListPicker.svelte'
   import { addDays } from '../shared/layout'
+  import { wrapTab } from '../shared/focus'
   import Popover from '../shared/Popover.svelte'
   import type { Choice } from '../shared/choice'
 
@@ -120,27 +121,13 @@
     onclose()
   }
 
-  const STOPS =
-    'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
-
   function onkeydown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
       event.stopPropagation()
       close()
       return
     }
-    if (event.key !== 'Tab') return
-    const stops = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(STOPS)]
-    if (!stops.length) return
-    const [first, last] = [stops[0], stops[stops.length - 1]]
-    const at = document.activeElement
-    if (event.shiftKey && (at === first || !stops.includes(at as HTMLElement))) {
-      event.preventDefault()
-      last.focus()
-    } else if (!event.shiftKey && (at === last || !stops.includes(at as HTMLElement))) {
-      event.preventDefault()
-      first.focus()
-    }
+    wrapTab(event)
   }
 
   /** `2026-12-18T13:00` as `2026-12-18 13:00`, or a date alone. */

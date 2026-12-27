@@ -727,3 +727,111 @@ test('first-run setup reads in German when German is active', async () => {
   expect(screen.getByRole('button', { name: 'Weiter' })).toBeTruthy()
   expect(await screen.findByRole('button', { name: 'Verbinden' })).toBeTruthy()
 })
+
+/** Opens About from the palette, the fake answering `get_app_version`. */
+async function openAbout(version: unknown = '9.8.7', query = 'About tca…', name = 'About tca') {
+  const calls = serve([account], { get_app_version: version })
+  render(App)
+  await screen.findByRole('button', { name: /Commands|Befehle/ })
+  await runCommand(query)
+  return { calls, dialog: await screen.findByRole('dialog', { name }) }
+}
+
+const aboutGone = () =>
+  vi.waitFor(() => expect(screen.queryByRole('dialog', { name: /tca/ })).toBeNull())
+
+test('the palette opens About tca, which shows the version the shell answers', async () => {
+  const { calls, dialog } = await openAbout()
+  expect(screen.queryByRole('dialog', { name: 'Commands' })).toBeNull()
+  expect(dialog.getAttribute('aria-modal')).toBe('true')
+  expect(within(dialog).getByText('tca')).toBeTruthy()
+  expect(await within(dialog).findByText('Version 9.8.7')).toBeTruthy()
+  expect(calls.filter(([command]) => command === 'get_app_version')).toHaveLength(1)
+})
+
+test('About lists no shortcut in the palette', async () => {
+  serve([account])
+  render(App)
+  await screen.findByRole('button', { name: /Commands/ })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const option = screen.getByRole('option', { name: 'About tca…' })
+  expect(option.querySelector('kbd')).toBeNull()
+  expect(option.getAttribute('aria-disabled')).not.toBe('true')
+})
+
+test('About keeps the keyboard while it is open', async () => {
+  const { dialog } = await openAbout()
+  const close = within(dialog).getByRole('button', { name: 'Close' })
+  expect(document.activeElement).toBe(close)
+  expect(isInert(screen.getByRole('button', { name: /Commands/, hidden: true }))).toBe(true)
+
+  // Tab wraps around both ways: a default left alone would leave the dialog.
+  for (const shiftKey of [false, true]) {
+    expect(await fireEvent.keyDown(close, { key: 'Tab', shiftKey })).toBe(false)
+    expect(document.activeElement).toBe(close)
+  }
+
+  // Neither the week's shortcuts nor the settings chord open anything.
+  await fireEvent.keyDown(close, { key: 'k', ctrlKey: true })
+  await fireEvent.keyDown(close, { key: ',', ctrlKey: true })
+  expect(screen.getAllByRole('dialog')).toEqual([dialog])
+})
+
+test.each([
+  {
+    way: 'Escape',
+    dismiss: (dialog: HTMLElement) =>
+      fireEvent.keyDown(within(dialog).getByRole('button'), { key: 'Escape' }),
+  },
+  {
+    way: 'the Close button',
+    dismiss: (dialog: HTMLElement) => fireEvent.click(within(dialog).getByRole('button')),
+  },
+  {
+    way: 'a press on the scrim',
+    dismiss: (dialog: HTMLElement) => fireEvent.click(dialog.previousElementSibling as Element),
+  },
+])('$way closes About and hands the focus back to Commands', async ({ dismiss }) => {
+  const { dialog } = await openAbout()
+  await dismiss(dialog)
+  await aboutGone()
+  const button = screen.getByRole('button', { name: /Commands/ })
+  expect(document.activeElement).toBe(button)
+  expect(isInert(button)).toBe(false)
+  // The week's shortcuts are back.
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
+})
+
+test('About opens before the version arrives', async () => {
+  let answer = (_version: string) => {}
+  const { dialog } = await openAbout(() => new Promise((resolve) => (answer = resolve)))
+  expect(within(dialog).getByText('Loading…')).toBeTruthy()
+  expect(within(dialog).queryByText(/^Version/)).toBeNull()
+  answer('9.8.7')
+  expect(await within(dialog).findByText('Version 9.8.7')).toBeTruthy()
+  expect(within(dialog).queryByText('Loading…')).toBeNull()
+})
+
+test('About says when the version cannot be read, and still closes', async () => {
+  const { dialog } = await openAbout(() => Promise.reject(new Error('no answer')))
+  expect((await within(dialog).findByRole('alert')).textContent).toBe(
+    'The version could not be read.',
+  )
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+  await aboutGone()
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: /Commands/ }))
+})
+
+test('About reads in German, and follows a language change while open', async () => {
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  const { dialog } = await openAbout('9.8.7', 'Über tca…', 'Über tca')
+  expect(within(dialog).getByText('tca')).toBeTruthy()
+  expect(await within(dialog).findByText('Version 9.8.7')).toBeTruthy()
+  expect(within(dialog).getByRole('button', { name: 'Schließen' })).toBeTruthy()
+
+  showLanguage({ preference: 'en', locale: 'en-GB' })
+  expect(await screen.findByRole('dialog', { name: 'About tca' })).toBe(dialog)
+  expect(within(dialog).getByText('Version 9.8.7')).toBeTruthy()
+  expect(within(dialog).getByRole('button', { name: 'Close' })).toBeTruthy()
+})

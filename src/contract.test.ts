@@ -54,6 +54,12 @@ test('calendar commands send the argument names the core reads', async () => {
   ])
 })
 
+test('the app version is read without arguments', async () => {
+  const calls = record({ get_app_version: '9.8.7' })
+  expect(await commands.getAppVersion()).toBe('9.8.7')
+  expect(calls.map(([command, args]) => [command, args ?? {}])).toEqual([['get_app_version', {}]])
+})
+
 test('the display zone is the system zone', () => {
   expect(displayZone()).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
 })

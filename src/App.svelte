@@ -1,11 +1,13 @@
 <script lang="ts">
   import { t } from './i18n/i18n.svelte'
   import { tick } from 'svelte'
+  import AboutDialog from './AboutDialog.svelte'
   import Accounts, { type AccountsFocus } from './Accounts.svelte'
   import AccountsLoading from './AccountsLoading.svelte'
   import Settings, { type SettingsTab } from './Settings.svelte'
   import TimeTracker from './time-tracking/TimeTracker.svelte'
   import { commands, displayZone, events, onCoreEvent } from './contract'
+  import { wrapTab } from './shared/focus'
   import Popover from './shared/Popover.svelte'
   import UpdatePrompt from './update/UpdatePrompt.svelte'
   import WeekView from './week/WeekView.svelte'
@@ -26,6 +28,12 @@
   // The same for the two parts of first-run setup.
   let accountsWorking = $state(false)
   let trackerWorking = $state(false)
+  let aboutOpen = $state(false)
+  // Counts openings, as for Settings: each reads the version anew.
+  let aboutOpenings = $state(0)
+  let aboutAnchor = $state<Element | null>(null)
+  /** A dialog of the shell's own is over the week. */
+  const covered = $derived(settingsOpen || aboutOpen)
   let settingsAnchor = $state<Element | null>(null)
   let settingsTab = $state<SettingsTab>('preferences')
   // Where the keyboard lands when Settings opens: the Subscription form
@@ -141,8 +149,20 @@
     calendar?.querySelector<HTMLElement>('.cmd')?.focus()
   }
 
-  const STOPS =
-    'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"], :disabled)'
+  function openAbout(anchor: Element | null) {
+    aboutAnchor = anchor
+    aboutOpenings++
+    aboutOpen = true
+  }
+
+  async function closeAbout() {
+    // Pressed again as it fades out: the focus is already back.
+    if (!aboutOpen) return
+    aboutOpen = false
+    // Once the calendar is no longer inert.
+    await tick()
+    calendar?.querySelector<HTMLElement>('.cmd')?.focus()
+  }
 
   /** The platform's settings chord (Ctrl+, / Cmd+,) opens Settings: never
    * closes it, and never stacks it on a dialog that already has the keyboard
@@ -162,25 +182,14 @@
       closeSettings()
       return
     }
-    if (event.key !== 'Tab') return
-    const stops = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(STOPS)]
-    if (!stops.length) return
-    const [first, last] = [stops[0], stops[stops.length - 1]]
-    const at = document.activeElement
-    if (event.shiftKey && (at === first || !stops.includes(at as HTMLElement))) {
-      event.preventDefault()
-      last.focus()
-    } else if (!event.shiftKey && (at === last || !stops.includes(at as HTMLElement))) {
-      event.preventDefault()
-      first.focus()
-    }
+    wrapTab(event)
   }
 </script>
 
 <svelte:window onfocus={checkZone} onkeydown={openOnSettingsChord} />
 
 <main>
-  <div inert={settingsOpen}>
+  <div inert={covered}>
     <UpdatePrompt />
   </div>
   <div class="screen">
@@ -202,9 +211,14 @@
         </p>
       </div>
     {:else if screen === 'week'}
-      <div class="calendar" inert={settingsOpen} bind:this={calendar}>
-        <WeekView {zone} paused={settingsOpen} onsettings={openSettings} />
+      <div class="calendar" inert={covered} bind:this={calendar}>
+        <WeekView {zone} paused={covered} onsettings={openSettings} onabout={openAbout} />
       </div>
+      {#if aboutOpen}
+        {#key aboutOpenings}
+          <AboutDialog anchor={aboutAnchor} onclose={closeAbout} />
+        {/key}
+      {/if}
       {#if settingsOpen}
         <Popover
           anchor={settingsAnchor}
