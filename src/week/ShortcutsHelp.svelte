@@ -121,7 +121,15 @@
 
 <!-- The week behind takes no mouse either, as it takes no keys. -->
 <div class="scrim" role="presentation"></div>
-<Popover {anchor} label={m.help.title} width={680} {onclose} modal={true} className="config">
+<Popover
+  {anchor}
+  label={m.help.title}
+  width={680}
+  {onclose}
+  closeOnOutsidePointer={false}
+  modal={true}
+  className="config"
+>
   <header>
     <h2>{m.help.title}</h2>
     <button bind:this={closeButton} onclick={onclose}>{t().common.close}</button>

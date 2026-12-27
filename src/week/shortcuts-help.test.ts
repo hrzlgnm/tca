@@ -160,6 +160,24 @@ test('a focused Time entry has the focus again', async () => {
   expect(document.activeElement).toBe(entry)
 })
 
+test('a press beside the help leaves it open, and a second Close keeps the focus returned', async () => {
+  await open(withTracker)
+  const entry = await waitFor(() => {
+    const run = document.querySelector<HTMLElement>('button.run')
+    expect(run).toBeTruthy()
+    return run!
+  })
+  entry.focus()
+  await press('?')
+  const close = within(await help()).getByRole('button', { name: 'Close' })
+  await fireEvent.pointerDown(document.body)
+  expect(document.activeElement).toBe(close)
+  // A double click: the second one lands while the help fades out.
+  await fireEvent.click(close)
+  await fireEvent.click(close)
+  expect(document.activeElement).toBe(entry)
+})
+
 test('Tab stays inside the help, also from the week behind it', async () => {
   await open()
   await press('?')

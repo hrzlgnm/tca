@@ -3654,6 +3654,8 @@
     helpDialog?.focus()
   }
   function closeHelp() {
+    // Pressed again as it fades out: the focus is already back.
+    if (!help) return
     help = false
     if (helpOpener === document.body) {
       // Nothing had the focus: nor may the Close button keep it as it fades,
