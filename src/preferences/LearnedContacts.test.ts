@@ -199,10 +199,10 @@ test('contacts read in German, their own words as they are', async () => {
   showLanguage({ preference: 'de', locale: 'de-DE' })
   serve({ list_learned_contacts: () => [contact({ edited: true })] })
   render(LearnedContacts)
-  const button = await screen.findByRole('button', { name: 'ann@example.org in Work löschen' })
+  const button = await screen.findByRole('button', { name: 'ann@example.org in „Work“ löschen' })
   expect(button.textContent?.trim()).toBe('Löschen')
   expect(
-    screen.getByRole('textbox', { name: 'E-Mail-Adresse von ann@example.org in Work' }),
+    screen.getByRole('textbox', { name: 'E-Mail-Adresse von ann@example.org in „Work“' }),
   ).toBeTruthy()
   expect(screen.getByText('Bearbeitet')).toBeTruthy()
 })

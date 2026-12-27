@@ -283,12 +283,13 @@
   function commitAttendee(): boolean {
     if (!attendeeInput.trim()) return true
     if (!schedules) {
-      refuse(t().calendar.refusals.noScheduling, 'attendees')
+      refuse(() => t().calendar.refusals.noScheduling, 'attendees')
       return false
     }
     const typed = parseAttendee(attendeeInput)
     if (!typed) {
-      refuse(t().calendar.refusals.notAnAddress(attendeeInput.trim()), 'attendees')
+      const refused = attendeeInput.trim()
+      refuse(() => t().calendar.refusals.notAnAddress(refused), 'attendees')
       return false
     }
     addAttendee(typed)
@@ -413,7 +414,8 @@
   let repeatWeekdays = $state<number[]>([])
   let repeatWeekdaysTouched = $state(false)
   // Why the last selected weekday was not removed: shown, not silent.
-  let weekdayNote = $state('')
+  /** The last weekday cannot be dropped: said until the days change. */
+  let lastWeekdayKept = $state(false)
   let repeatEnd = $state<'never' | 'count' | 'until'>('never')
   let repeatCount = $state(10)
   let repeatUntil = $state('')
@@ -571,14 +573,14 @@
       // fall back to the start's weekday, silently ignoring the choice.
       // Say so instead of leaving the button apparently unresponsive.
       if (days.size === 1) {
-        weekdayNote = t().calendar.repeat.pickAnother
+        lastWeekdayKept = true
         return
       }
       days.delete(iso)
     } else {
       days.add(iso)
     }
-    weekdayNote = ''
+    lastWeekdayKept = false
     repeatWeekdays = [...days].sort((a, b) => a - b)
     repeatWeekdaysTouched = true
     repeatTouched = true
@@ -588,7 +590,7 @@
     repeatInterval = 1
     repeatWeekdays = [startWeekday]
     repeatWeekdaysTouched = false
-    weekdayNote = ''
+    lastWeekdayKept = false
     repeatEnd = 'never'
     customSummary = ''
     repeatTouched = true
@@ -666,13 +668,13 @@
       filled = next
     })
   })
-  let error = $state<string | null>(null)
+  let error = $state<(() => string) | null>(null)
   /** Which repeat control the shown refusal is about, when it names one. */
   let errorField = $state<ErrorField | 'attendees' | 'reminder' | null>(null)
   const errorId = 'popover-error'
   /** Shows a refusal, and marks the control it is about: the field is set
    * where the refusal is made, never read back out of its prose. */
-  function refuse(message: string | null, field: typeof errorField = null) {
+  function refuse(message: (() => string) | null, field: typeof errorField = null) {
     error = message
     errorField = field
   }
@@ -1001,7 +1003,10 @@
       ? parseAllDayReminder(customReminderDays, customReminderTime)
       : timedCustomReminder()
     if (minutes === null) {
-      refuse(allDay ? t().reminders.allDayRefused : t().calendar.refusals.wholeMinutes, 'reminder')
+      refuse(
+        allDay ? () => t().reminders.allDayRefused : () => t().calendar.refusals.wholeMinutes,
+        'reminder',
+      )
       return
     }
     clearReminderRefusal()
@@ -1022,21 +1027,21 @@
 
   function fields(): Saved | null {
     if (isNew && !choices.some((calendar) => calendar.id === calendarId)) {
-      refuse(t().calendar.refusals.noCalendar)
+      refuse(() => t().calendar.refusals.noCalendar)
       return null
     }
     if (!title.trim()) {
-      refuse(t().calendar.refusals.noTitle)
+      refuse(() => t().calendar.refusals.noTitle)
       return null
     }
     if (allDay && (!day || !endDay || endDay < day)) {
-      refuse(t().calendar.refusals.endDateBeforeStart)
+      refuse(() => t().calendar.refusals.endDateBeforeStart)
       return null
     }
     // Enter saves without the form's own checks: an emptied field is
     // caught here, before it is read as a date.
     if (!allDay && (!day || !from || !to || !toDay)) {
-      refuse(t().calendar.refusals.noTimes)
+      refuse(() => t().calendar.refusals.noTimes)
       return null
     }
     // Only a time the user changed must land on the quarter-hour grid: an
@@ -1048,7 +1053,7 @@
         keptOrOnQuarterHour(to, draft.end.slice(11, 16))
       )
     ) {
-      refuse(t().calendar.refusals.offGrid)
+      refuse(() => t().calendar.refusals.offGrid)
       return null
     }
     const start = `${day}T${from}`
@@ -1128,7 +1133,7 @@
         told.end !== null &&
         Date.parse(told.end.instantUtc) <= Date.parse(told.start.instantUtc)
       ) {
-        refuse(t().calendar.refusals.endBeforeStart)
+        refuse(() => t().calendar.refusals.endBeforeStart)
         return null
       }
     }
@@ -1149,14 +1154,14 @@
     // The repeat: a bad end keeps the popover open with a message.
     if (repeatFreq !== 'none' && repeatFreq !== 'custom') {
       if (!Number.isInteger(repeatInterval) || repeatInterval < 1 || repeatInterval > 99) {
-        refuse(t().calendar.refusals.interval, 'interval')
+        refuse(() => t().calendar.refusals.interval, 'interval')
         return null
       }
       if (
         repeatEnd === 'count' &&
         (!Number.isInteger(repeatCount) || repeatCount < 1 || repeatCount > 999)
       ) {
-        refuse(t().calendar.refusals.count, 'count')
+        refuse(() => t().calendar.refusals.count, 'count')
         return null
       }
       if (repeatEnd === 'until') {
@@ -1164,11 +1169,11 @@
           /^\d{4}-\d{2}-\d{2}$/.test(repeatUntil) &&
           new Date(`${repeatUntil}T00:00:00Z`).toISOString().slice(0, 10) === repeatUntil
         if (!valid) {
-          refuse(t().calendar.refusals.noUntil, 'until')
+          refuse(() => t().calendar.refusals.noUntil, 'until')
           return null
         }
         if (repeatFrom && repeatUntil < repeatFrom) {
-          refuse(t().calendar.refusals.untilBeforeStart, 'until')
+          refuse(() => t().calendar.refusals.untilBeforeStart, 'until')
           return null
         }
       }
@@ -1195,7 +1200,7 @@
         ? recurrence.rule.end.date
         : null
     if (until && scope === 'thisAndFollowing' && until < seriesStartDate) {
-      refuse(t().calendar.refusals.untilBeforeStart, 'until')
+      refuse(() => t().calendar.refusals.untilBeforeStart, 'until')
       asking = null
       return
     }
@@ -1220,8 +1225,8 @@
     ) {
       refuse(
         staysPut
-          ? t().calendar.refusals.attendeesStayPut
-          : t().calendar.refusals.calendarUnavailable,
+          ? () => t().calendar.refusals.attendeesStayPut
+          : () => t().calendar.refusals.calendarUnavailable,
       )
       return
     }
@@ -1719,8 +1724,8 @@
                 {/if}
               </p>
             {/if}
-            {#if weekdayNote}<p id={weekdayNoteId} class="repeat-note" role="status">
-                {weekdayNote}
+            {#if lastWeekdayKept}<p id={weekdayNoteId} class="repeat-note" role="status">
+                {t().calendar.repeat.pickAnother}
               </p>{/if}
           {:else if repeatFreq === 'monthly' && startDayOfMonth > 28}
             <p class="repeat-note">{t().calendar.repeat.monthsSkipped}</p>
@@ -2080,7 +2085,7 @@
         </p>
       {/if}
       {#if error || saveError}<p id={errorId} class="error" role="alert">
-          {error || saveError?.message}
+          {error?.() ?? saveError?.message}
         </p>{/if}
       <div class="actions">
         {#if !isNew}

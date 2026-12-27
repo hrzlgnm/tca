@@ -252,7 +252,7 @@ test('the import reads in German, its Events as they are', async () => {
     onclose: () => {},
   })
   expect(await screen.findByText('Lunch')).toBeTruthy()
-  expect(screen.getByRole('dialog', { name: 'feier.ics importieren' })).toBeTruthy()
+  expect(screen.getByRole('dialog', { name: '„feier.ics“ importieren' })).toBeTruthy()
   expect(screen.getByText('Termin ohne Titel')).toBeTruthy()
   expect(screen.getByText('18.12.2026 13:00 – 18.12.2026 14:00')).toBeTruthy()
   // The core words why: that stays English.

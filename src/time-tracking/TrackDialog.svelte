@@ -18,6 +18,7 @@
   import {
     commands,
     apiError,
+    messageOf,
     timeEntrySnapshot,
     type AbsenceView,
     type Booked,
@@ -52,6 +53,7 @@
     coveredEntries,
     entryLabel,
     entryReadOnlyReason,
+    entryReadOnlyText,
     overlapText,
     singletonService,
     stepsFor,
@@ -147,21 +149,26 @@
   /** An entry being edited pre-fills from its own choice instead. */
   let changing = $state(false)
   let busy = $state(false)
-  let error = $state<string | null>(null)
+  let error = $state<(() => string) | null>(null)
   /** One message per independently failing list read: a later failure
    * never hides an earlier one (#243). */
-  let pickerError = $state<string | null>(null)
-  let preferenceError = $state<string | null>(null)
+  let pickerError = $state<(() => string) | null>(null)
+  let preferenceError = $state<(() => string) | null>(null)
   let hiddenRememberedCustomer = $state(false)
   let hiddenRememberedName = $state('')
-  let preferenceNotices = $state<string[]>([])
+  /** The saved defaults that no longer apply, by the message that says so. */
+  type PreferenceNotice = {
+    kind: 'projectUnavailable' | 'serviceUnavailable'
+    name: string | null
+  }
+  let preferenceNotices = $state<PreferenceNotice[]>([])
   let customerPickedExplicitly = $state(false)
   /** Whether the Customer step lists Customers hidden from the booking
    * picker (#254): a local, never persisted escape hatch. */
   let showHiddenCustomers = $state(false)
   /** A reveal's list read is in flight: the checkbox waits for it. */
   let hiddenLoading = $state(false)
-  let showHiddenError = $state<string | null>(null)
+  let showHiddenError = $state<(() => string) | null>(null)
   /** Bumped on every reveal toggle: a list read started before it answers
    * into a state it no longer describes (#254). */
   let revealEpoch = 0
@@ -441,7 +448,7 @@
         })
         .catch((err) => {
           listFailures = { ...listFailures, pickers: true }
-          pickerError = apiError(err).message
+          pickerError = messageOf(err)
         })
     }
     if (choices.cachedPreferences() === null) {
@@ -472,7 +479,8 @@
         })
         .catch((err) => {
           listFailures = { ...listFailures, preferences: true }
-          preferenceError = m.preferencesFailed(apiError(err).message)
+          const failure = messageOf(err)
+          preferenceError = () => m.preferencesFailed(failure())
         })
     }
   }
@@ -500,7 +508,7 @@
           if (suggested) offerSeed(suggested.choice)
         })
         .catch((err) => {
-          error = apiError(err).message
+          error = messageOf(err)
         })
     } else if (!entryTarget) {
       void commands
@@ -510,7 +518,7 @@
           if (choice) offerSeed(choice)
         })
         .catch((err) => {
-          error = apiError(err).message
+          error = messageOf(err)
         })
     }
   }
@@ -866,12 +874,13 @@
     if (project) {
       projectId = project.id
     } else {
-      notePreference(m.projectUnavailable(preference.project ?? null))
+      notePreference({ kind: 'projectUnavailable', name: preference.project ?? null })
     }
   }
 
-  function notePreference(message: string) {
-    if (!preferenceNotices.includes(message)) preferenceNotices = [...preferenceNotices, message]
+  function notePreference(notice: PreferenceNotice) {
+    if (!preferenceNotices.some(({ kind, name }) => kind === notice.kind && name === notice.name))
+      preferenceNotices = [...preferenceNotices, notice]
   }
 
   function applyCustomerServiceDefault() {
@@ -900,7 +909,7 @@
       serviceId = service.id
       billable = defaultBillable()
     } else {
-      notePreference(m.serviceUnavailable(preference.service ?? null))
+      notePreference({ kind: 'serviceUnavailable', name: preference.service ?? null })
     }
   }
 
@@ -950,7 +959,7 @@
       const undo = await commands.deleteTimeEntry(entryId, zone)
       ondeleted?.(entryId, undo)
     } catch (err) {
-      error = apiError(err).message
+      error = messageOf(err)
       busy = false
       onfailed?.({ kind: 'deletion', entryId })
     }
@@ -1015,7 +1024,7 @@
       else onbooked(result, pendingKey, outcome)
     } catch (err) {
       const failed = apiError(err)
-      error = failed.message
+      error = () => failed.message
       if (failed.kind === 'bookingUncertain') uncertain = true
       // Never keep claiming a write that failed: the lane reconciles from
       // Clockodo, which may still have landed it (#221).
@@ -1107,7 +1116,7 @@
         keepPicked(fresh)
       }
     } catch (err) {
-      showHiddenError = apiError(err).message
+      showHiddenError = messageOf(err)
       showHiddenCustomers = previous
     } finally {
       hiddenLoading = false
@@ -1332,7 +1341,7 @@
           <Billable />{/if}
         {entryTarget.entry.text ? ` · ${entryTarget.entry.text}` : ''}
       </p>
-      <p class="warn" role="note">{entryTarget.reason}</p>
+      <p class="warn" role="note">{entryReadOnlyText(entryTarget.reason)}</p>
       <div class="actions">
         <button type="button" onclick={() => onclose()}>{t().common.close}</button>
       </div>
@@ -1363,7 +1372,7 @@
       {/if}
       {#if confirmNote}<p class="muted">{confirmNote}</p>{/if}
       {#if entryTarget?.reason && entryTarget.apply === 'create'}<p class="warn" role="note">
-          {m.copyRefused(entryTarget.reason)}
+          {m.copyRefused(entryReadOnlyText(entryTarget.reason))}
         </p>{/if}
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
       {@render coveredField()}
@@ -1400,8 +1409,8 @@
           {m.hiddenRemembered(hiddenRememberedName)}
         </p>
       {/if}
-      {#each preferenceNotices as notice (notice)}
-        <p class="warn" role="note">{notice}</p>
+      {#each preferenceNotices as { kind, name } (`${kind} ${name}`)}
+        <p class="warn" role="note">{m[kind](name)}</p>
       {/each}
       {#if listsFailed}
         <div class="actions">{@render retryButton()}</div>
@@ -1451,7 +1460,7 @@
           </p>
         {/if}
         {#if entryTarget?.reason && entryTarget.apply === 'create'}<p class="warn" role="note">
-            {m.copyRefused(entryTarget.reason)}
+            {m.copyRefused(entryReadOnlyText(entryTarget.reason))}
           </p>{/if}
         {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
         {@render coveredField()}
@@ -1477,10 +1486,10 @@
       </div>
     {/if}
     {#if refusal}<p class="error" role="alert">{refusal}</p>{/if}
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
-    {#if pickerError}<p class="error" role="alert">{pickerError}</p>{/if}
-    {#if showHiddenError}<p class="error" role="alert">{showHiddenError}</p>{/if}
-    {#if preferenceError}<p class="error" role="alert">{preferenceError}</p>{/if}
+    {#if error}<p class="error" role="alert">{error()}</p>{/if}
+    {#if pickerError}<p class="error" role="alert">{pickerError()}</p>{/if}
+    {#if showHiddenError}<p class="error" role="alert">{showHiddenError()}</p>{/if}
+    {#if preferenceError}<p class="error" role="alert">{preferenceError()}</p>{/if}
   </div>
 </Popover>
 

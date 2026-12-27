@@ -77,7 +77,7 @@ export const de: typeof en = {
   categories: {
     title: 'Kategorien',
     none: 'Keine',
-    noColor: (name) => `Keine Farbe für ${name}`,
+    noColor: (name) => `Keine Farbe für „${name}“`,
     empty: 'Hier stehen die Kategorien deiner Termine und alle, denen du hier eine Farbe gibst.',
   },
   knownWords: {
@@ -90,7 +90,7 @@ export const de: typeof en = {
     import: 'Importieren',
     importing: 'Wird importiert…',
     count: (count) => `${count} ${dePlural(count, 'bekanntes Wort', 'bekannte Wörter')}.`,
-    last: (key, file, added) => `Letzter Import: ${added} neu durch ${key} aus ${file}.`,
+    last: (key, file, added) => `Letzter Import: ${added} neu durch ${key} aus „${file}“.`,
     clear: 'Bekannte Wörter löschen',
     tooLarge: 'Die Datei ist zu groß für den Import.',
     unreadable: 'Die Datei konnte nicht gelesen werden.',
@@ -99,7 +99,7 @@ export const de: typeof en = {
     title: 'Gelernte Kontakte',
     help: 'Die Personen, die tca in den Terminen der einzelnen Kalender gefunden hat und als Teilnehmende vorschlägt. Ein hier gespeicherter Kontakt wird nicht mehr automatisch aktualisiert, ein gelöschter kommt nur zurück, wenn du die Person wieder einlädst. Deine Änderungen bleiben auf diesem Computer.',
     empty: 'Keine gelernten Kontakte. Personen aus deinen Terminen werden hier aufgeführt.',
-    contactIn: (email, calendar) => `${email} in ${calendar}`,
+    contactIn: (email, calendar) => `${email} in „${calendar}“`,
     confirmDelete: (contact) =>
       `${contact} löschen? Der Kontakt kommt nur zurück, wenn du diese Adresse wieder einlädst.`,
     name: 'Name',

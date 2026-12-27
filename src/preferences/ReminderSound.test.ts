@@ -3,6 +3,7 @@
 
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { expect, test, vi } from 'vitest'
+import { showLanguage } from '../i18n/i18n.svelte'
 import ReminderSound from './ReminderSound.svelte'
 import { useFakeCore } from '../accounts/testing'
 
@@ -87,4 +88,15 @@ test('a rejected save puts the stored value back and shows the error', async () 
   await fireEvent.click(toggle())
   expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'the store is busy')
   expect(toggle().checked).toBe(false)
+})
+
+test('the confirmation follows a language change', async () => {
+  serve({ get_reminder_sound: false, set_reminder_sound: null })
+  render(ReminderSound)
+  await vi.waitFor(() => expect(toggle().checked).toBe(false))
+  await fireEvent.click(toggle())
+  const status = await screen.findByRole('status')
+  expect(status.textContent).toBe('Reminder sounds are on.')
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  await vi.waitFor(() => expect(status.textContent).toBe('Erinnerungstöne sind eingeschaltet.'))
 })

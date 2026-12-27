@@ -3,6 +3,7 @@
 
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
+import { showLanguage } from '../i18n/i18n.svelte'
 import KnownWords from './KnownWords.svelte'
 import { forgetKnownWords, rememberKnownWord } from '../spell/known'
 import { useFakeCore, type Args } from '../accounts/testing'
@@ -112,6 +113,10 @@ test('an oversized file is refused on Import, before it is read', async () => {
   expect(screen.getByRole('alert')).toHaveProperty(
     'textContent',
     'The file is too large to import.',
+  )
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  await vi.waitFor(() =>
+    expect(screen.getByRole('alert').textContent).toBe('Die Datei ist zu groß für den Import.'),
   )
   expect(calls).toEqual([])
 })

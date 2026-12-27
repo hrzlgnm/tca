@@ -329,7 +329,7 @@ export const de: typeof en = {
     cancelled: 'Abgesagt',
     categories: 'Kategorien',
     category: 'Kategorie',
-    removeCategory: (name) => `Kategorie ${name} entfernen`,
+    removeCategory: (name) => `Kategorie „${name}“ entfernen`,
     categorySuggestions: 'Kategorievorschläge',
     freeNote: 'Frei: blockiert deine Zeit nicht',
     reminders: 'Erinnerungen',
@@ -474,7 +474,7 @@ export const de: typeof en = {
       `Zeiten in ${zone}; sie werden nicht gespeichert. Bis zum Speichern wird nichts gesendet.`,
   },
   import: {
-    label: (file) => `${file} importieren`,
+    label: (file) => `„${file}“ importieren`,
     title: (file) => `„${file}“ importieren`,
     import: 'Importieren',
     imported: 'Importiert',

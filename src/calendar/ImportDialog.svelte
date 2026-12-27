@@ -9,7 +9,7 @@
   import { untrack } from 'svelte'
   import {
     commands,
-    apiError,
+    messageOf,
     type CalendarView,
     type ImportPreview,
     type ImportPreviewEvent,
@@ -63,9 +63,9 @@
     }
   })
   let preview = $state<ImportPreview | null>(null)
-  let previewError = $state('')
+  let previewError = $state<(() => string) | null>(null)
   let report = $state<ImportReport | null>(null)
-  let importError = $state('')
+  let importError = $state<(() => string) | null>(null)
   let body = $state<HTMLElement>()
   // An async state replaces the controls that had focus (loading's Cancel,
   // the disabled Import): keep the keyboard inside the modal.
@@ -87,14 +87,14 @@
     if (file.problem || !file.bytes) return
     // A new attempt replaces the last answer, error included: a recovered
     // preview must not stay hidden behind an older error.
-    previewError = ''
+    previewError = null
     commands.previewIcsImport(file.bytes, zone).then(
       (answer) => {
         if (!current) return
         preview = answer
-        previewError = ''
+        previewError = null
       },
-      (cause) => current && (previewError = apiError(cause).message),
+      (cause) => current && (previewError = messageOf(cause)),
     )
     return () => {
       current = false
@@ -104,11 +104,11 @@
   async function runImport() {
     if (!file.bytes || busy) return
     busy = true
-    importError = ''
+    importError = null
     try {
       report = await commands.importIcs(calendarId, file.bytes, zone)
     } catch (cause) {
-      importError = apiError(cause).message
+      importError = messageOf(cause)
     } finally {
       busy = false
     }
@@ -205,7 +205,7 @@
         <button class="action" onclick={close}>{t().common.close}</button>
       </div>
     {:else if previewError}
-      <p class="problem" role="alert">{previewError}</p>
+      <p class="problem" role="alert">{previewError()}</p>
       <div class="actions">
         <button class="action" onclick={close}>{t().common.close}</button>
       </div>
@@ -256,7 +256,7 @@
           <p>{m.noCalendar}</p>
         {/if}
       </div>
-      {#if importError}<p class="problem" role="alert">{importError}</p>{/if}
+      {#if importError}<p class="problem" role="alert">{importError()}</p>{/if}
       <div class="actions">
         <button class="action" onclick={close} disabled={busy}>{t().common.cancel}</button>
         <button class="action primary" onclick={runImport} disabled={busy || choices.length === 0}>

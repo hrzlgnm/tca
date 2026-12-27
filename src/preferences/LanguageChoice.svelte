@@ -26,15 +26,25 @@
     working = pending.working
   })
 
-  const save = (preference: LanguagePreference) =>
-    pending.run(async () => {
+  let saving: LanguagePreference | null = null
+  const save = (preference: LanguagePreference) => {
+    // One save at a time: a choice made meanwhile is dropped. Not a disabled
+    // picker, which would lose the keyboard's focus.
+    if (pending.busy) {
+      picked = saving ?? languagePreference()
+      return
+    }
+    saving = preference
+    void pending.run(async () => {
       try {
         await chooseLanguage(preference)
       } finally {
         // A failed save leaves the language as it was.
         picked = languagePreference()
+        saving = null
       }
     })
+  }
 </script>
 
 <section class="language" aria-labelledby="language-title">

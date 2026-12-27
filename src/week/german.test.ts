@@ -107,7 +107,7 @@ test('the palette lists German commands, its shortcuts unchanged', async () => {
     target: { value: 'Zahnarzt morgen um 9' },
   })
   expect(
-    await screen.findByRole('option', { name: '„Zahnarzt“ erstellen, Do 09:00–10:00 in Work' }),
+    await screen.findByRole('option', { name: '„Zahnarzt“ erstellen, Do 09:00–10:00 in „Work“' }),
   ).toBeTruthy()
 })
 
@@ -228,4 +228,53 @@ test('a US system shows days in US order', async () => {
   await open()
   await fireEvent.click(screen.getByRole('button', { name: /W51/ }))
   expect(screen.getByRole('button', { name: 'Wednesday, December 16, 2026' })).toBeTruthy()
+})
+
+test('refusals, read-only reasons and late toasts follow a language change', async () => {
+  showLanguage(ENGLISH)
+  let answer = () => {}
+  await open({
+    create_event: async () => {
+      await new Promise<void>((resolve) => (answer = resolve))
+      return { upserted: [anOccurrence({ title: 'Dentist' })], removed: [] }
+    },
+  })
+  await fireEvent.click(screen.getByRole('button', { name: 'Book an Absence' }))
+  const absence = await screen.findByRole('dialog')
+  await fireEvent.input(within(absence).getByLabelText(/Start date/), { target: { value: '' } })
+  await fireEvent.submit(absence.querySelector('form')!)
+  const refusal = await within(absence).findByRole('alert')
+  expect(refusal.textContent).toBe('start date is not a valid date')
+  german()
+  await waitFor(() => expect(refusal.textContent).toBe('Das Startdatum ist ungültig'))
+  await fireEvent.keyDown(absence, { key: 'Escape' })
+
+  showLanguage(ENGLISH)
+  await fireEvent.click(await screen.findByRole('button', { name: /Commands/ }))
+  await fireEvent.input(screen.getByRole('combobox', { name: 'Command' }), {
+    target: { value: 'Dentist tomorrow at 9' },
+  })
+  await fireEvent.click(await screen.findByRole('option', { name: /^Create “Dentist”/ }))
+  german()
+  answer()
+  expect(await screen.findByText('„Dentist“ erstellt')).toBeTruthy()
+})
+
+test('the open Track dialog rewords why its entry is read-only', async () => {
+  await open({
+    get_clockodo_status: {
+      email: 'ada@example.org',
+      userName: 'Ada',
+      needsLogin: false,
+      editLock: '2026-12-31',
+    },
+    get_customer_booking_preferences: [],
+  })
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  const dialog = await screen.findByRole('dialog', { name: /Zeiteintrag/ })
+  expect(within(dialog).getByRole('note').textContent).toContain('vor der Bearbeitungssperre')
+  showLanguage(ENGLISH)
+  await waitFor(() =>
+    expect(screen.getByRole('note').textContent).toContain('is before the edit lock'),
+  )
 })

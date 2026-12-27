@@ -8,6 +8,7 @@
     commands,
     events,
     apiError,
+    messageOf,
     onCoreEvent,
     type CustomerBookingPreference,
     type Pickers,
@@ -57,8 +58,8 @@
   let pickersLoading = $state(true)
   let preferencesLoaded = $state(false)
   let savingCustomer = $state<number | null>(null)
-  let error = $state('')
-  let pickerError = $state('')
+  let error = $state<(() => string) | null>(null)
+  let pickerError = $state<(() => string) | null>(null)
   let reads = 0
 
   /** Picker lists are on their way, so saved rows cannot be reconciled yet. */
@@ -132,12 +133,13 @@
         if (current !== reads) return
         preferences = saved
         preferencesLoaded = true
-        error = ''
+        error = null
       })
       .catch((err) => {
         if (current !== reads) return
         preferencesLoaded = false
-        error = m.loadFailed(apiError(err).message)
+        const failure = messageOf(err)
+        error = () => m.loadFailed(failure())
       })
       .finally(() => {
         if (current === reads) preferencesLoading = false
@@ -148,12 +150,12 @@
       .then((currentPickers) => {
         if (current !== reads) return
         pickers = currentPickers
-        pickerError = ''
+        pickerError = null
       })
       .catch((err) => {
         if (current !== reads) return
         pickers = null
-        pickerError = apiError(err).message
+        pickerError = messageOf(err)
       })
       .finally(() => {
         if (current === reads) pickersLoading = false
@@ -169,8 +171,8 @@
       // before reading again.
       preferences = []
       pickers = null
-      error = ''
-      pickerError = ''
+      error = null
+      pickerError = null
       void refresh()
     })
     return () => void stop.then((unlisten) => unlisten())
@@ -183,7 +185,7 @@
   ) {
     if (savingCustomer !== null) return
     savingCustomer = customerId
-    error = ''
+    error = null
     saving = true
     try {
       await update()
@@ -191,7 +193,7 @@
       await refresh()
     } catch (err) {
       rollback()
-      error = apiError(err).message
+      error = messageOf(err)
     } finally {
       saving = false
       savingCustomer = null
@@ -334,12 +336,12 @@
   {/if}
   {#if pickerError}
     <p class="error" role="alert">
-      {m.pickersFailed(pickerError)}
+      {m.pickersFailed(pickerError())}
     </p>
     <button type="button" class="retry" onclick={() => void refresh()}>{m.retryPickers}</button>
   {/if}
   {#if error}
-    <p class="error" role="alert">{error}</p>
+    <p class="error" role="alert">{error()}</p>
     {#if !preferencesLoaded}
       <button type="button" class="retry" onclick={() => void refresh()}>{m.retrySettings}</button>
     {/if}

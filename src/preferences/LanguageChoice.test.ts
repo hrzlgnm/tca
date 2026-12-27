@@ -96,3 +96,20 @@ test('a change from elsewhere relabels the open tab without leaving it', async (
   expect(screen.getByLabelText('Kalender per E-Mail-Adresse oder Server hinzufügen')).toBeTruthy()
   stop()
 })
+
+test('a choice made while one is being saved is dropped', async () => {
+  let settle = () => {}
+  const calls = serve({
+    set_language: async () => {
+      await new Promise<void>((resolve) => (settle = resolve))
+      return { preference: 'de', locale: 'de-DE' }
+    },
+  })
+  render(Settings)
+  await choose('Deutsch')
+  await choose('English')
+  expect(picker().textContent).toContain('Deutsch')
+  settle()
+  expect(await screen.findByRole('heading', { name: 'Sprache' })).toBeTruthy()
+  expect(calls.filter(([command]) => command === 'set_language')).toHaveLength(1)
+})

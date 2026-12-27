@@ -161,6 +161,7 @@
     createChoiceCache,
     editLockFor,
     entryReadOnlyReason,
+    entryReadOnlyText,
     overlapText,
     type CoveredOutcome,
     type PendingFailure,
@@ -383,7 +384,13 @@
     } catch (err) {
       // The file vanished or changed since it was picked: say so in the
       // dialog, as the shell does for a file it cannot read.
-      entry = { name: file.name, bytes: null, problem: m.unreadableFile(String(err)) }
+      entry = {
+        name: file.name,
+        bytes: null,
+        get problem() {
+          return m.unreadableFile(String(err))
+        },
+      }
     }
     importQueue = [...importQueue, entry]
   }
@@ -1383,11 +1390,16 @@
   }
 
   /** Applies a core mutation and reports its result. */
-  async function change(label: string, apply: () => Promise<MutationResult>, selectStart?: string) {
+  async function change(
+    /** Worded once the core answered: the language may change meanwhile. */
+    label: () => string,
+    apply: () => Promise<MutationResult>,
+    selectStart?: string,
+  ) {
     try {
       const result = await apply()
       absorb(result, selectStart)
-      say(label, result.undo)
+      say(label(), result.undo)
       return result
     } catch (err) {
       fail(err)
@@ -1397,7 +1409,7 @@
   }
 
   /** Creates an Event. */
-  function create(label: string, event: NewEvent) {
+  function create(label: () => string, event: NewEvent) {
     return change(label, () => commands.createEvent(event, zone))
   }
 
@@ -1665,8 +1677,7 @@
    * editor, and refused again core-side. The one shared rule lives in the
    * Time tracking domain (#616), so the booking dialog offers no deletion
    * the lane would refuse. */
-  const entryReason = (entry: TimeEntryView): string | null =>
-    entryReadOnlyReason(entry, readOnlyContext)
+  const entryReason = (entry: TimeEntryView) => entryReadOnlyReason(entry, readOnlyContext)
 
   const entryById = (id: number) => shownTimeEntries.find((one) => one.id === id)
 
@@ -1994,7 +2005,7 @@
       ]
       ghost = null
       try {
-        const result = await create(m.toast.created(title), event)
+        const result = await create(() => m.toast.created(title), event)
         if (result?.upserted[0]) select(result.upserted[0])
       } finally {
         pendingCreates = pendingCreates.filter((one) => one.key !== mine)
@@ -2094,8 +2105,9 @@
     const answered =
       partstat === 'accepted' || partstat === 'tentative' ? partstat : ('declined' as const)
     const result = await inReplyOrder(() =>
-      change(m.toast.answered[answered](occurrence.title), () =>
-        commands.replyEvent(occurrence.id, partstat, scope, zone),
+      change(
+        () => m.toast.answered[answered](occurrence.title),
+        () => commands.replyEvent(occurrence.id, partstat, scope, zone),
       ),
     )
     if (result) await refreshDetail()
@@ -2104,8 +2116,9 @@
   /** Re-sends a failed Reply exactly as it was queued. */
   async function retry(occurrence: OccurrenceView) {
     const result = await inReplyOrder(() =>
-      change(m.toast.retriedReply(occurrence.title), () =>
-        commands.retryReply(occurrence.id, zone),
+      change(
+        () => m.toast.retriedReply(occurrence.title),
+        () => commands.retryReply(occurrence.id, zone),
       ),
     )
     if (result) await refreshDetail()
@@ -2113,8 +2126,9 @@
 
   /** Asks the server to send an attendee's failed Invitation again. */
   async function resend(occurrence: OccurrenceView, address: string) {
-    const result = await change(m.toast.resending(address), () =>
-      commands.retryInvitation(occurrence.id, address, zone),
+    const result = await change(
+      () => m.toast.resending(address),
+      () => commands.retryInvitation(occurrence.id, address, zone),
     )
     if (result) await refreshDetail()
   }
@@ -2283,7 +2297,7 @@
     const fields: EventFields = { start, end }
     const sent = moving.then(() =>
       change(
-        m.toast.moved(occurrence.title),
+        () => m.toast.moved(occurrence.title),
         () => commands.updateEvent(occurrence.id, fields, scope, targetZone),
         start,
       ).finally(() => settlePreview(occurrence, owner)),
@@ -2322,8 +2336,9 @@
       // chosen scope covers, and only this request's hide (#241 review).
       const request = { id: occurrence.id, scope }
       deletingScopes = [...deletingScopes, request]
-      return change(m.toast.deleted(occurrence.title), () =>
-        commands.deleteEvent(occurrence.id, scope, zone),
+      return change(
+        () => m.toast.deleted(occurrence.title),
+        () => commands.deleteEvent(occurrence.id, scope, zone),
       ).finally(() => {
         deletingScopes = deletingScopes.filter((one) => one !== request)
       })
@@ -2374,7 +2389,7 @@
     commands
       .getOccurrence(occurrence.id, zone)
       .then((detail) =>
-        create(m.toast.duplicated(occurrence.title), {
+        create(() => m.toast.duplicated(occurrence.title), {
           ...event,
           ...(detail.location ? { location: detail.location } : {}),
           ...(detail.description ? { description: detail.description } : {}),
@@ -2940,7 +2955,7 @@
     const entry = entryById(id)
     if (!entry) return
     const reason = entryReason(entry)
-    if (reason) return say(reason)
+    if (reason) return say(entryReadOnlyText(reason))
     let placed: { start: string; end: string } | null
     const resizing = event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')
     if (resizing) {
@@ -3221,7 +3236,7 @@
           },
         ]
         ghost = null
-        create(m.toast.created(draft.title), event)
+        create(() => m.toast.created(draft.title), event)
           .then((result) => result?.upserted[0] && select(result.upserted[0]))
           .finally(() => {
             pendingCreates = pendingCreates.filter((one) => one.key !== mine)
@@ -4776,7 +4791,7 @@
       </b>
       <span class="when">{entryWhen(focusedEntry)}</span>
       {#if reason}
-        <span>{m.status.readOnly(reason)}</span><kbd>Enter</kbd>
+        <span>{m.status.readOnly(entryReadOnlyText(reason))}</span><kbd>Enter</kbd>
         {m.status.details}
       {:else}
         <kbd>Alt ←↑↓→</kbd>

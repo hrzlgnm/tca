@@ -76,7 +76,7 @@
       } finally {
         saving = null
       }
-      pending.notice = wanted ? m.on : m.off
+      pending.notice = () => (wanted ? m.on : m.off)
     })
   }
 </script>

@@ -10,7 +10,7 @@
   import { untrack } from 'svelte'
   import {
     commands,
-    apiError,
+    messageOf,
     type AttendeeInput,
     type FreeBusyView,
     type OccurrenceId,
@@ -73,7 +73,7 @@
   const wallEnd = $derived(stamp(to))
 
   let view = $state<FreeBusyView | null>(null)
-  let failure = $state('')
+  let failure = $state<(() => string) | null>(null)
   let loading = $state(false)
   let searchedFor = ''
   const attendeesKey = $derived(attendees.map((one) => `${one.address}/${one.role}`).join('\u0000'))
@@ -87,7 +87,7 @@
   async function load() {
     const mine = ++request
     loading = true
-    failure = ''
+    failure = null
     try {
       const answer = await commands.getFreeBusy(calendarId, attendees, from, to, zone, exclude)
       if (mine !== request) return
@@ -95,7 +95,7 @@
     } catch (err) {
       if (mine !== request) return
       view = null
-      failure = apiError(err).message
+      failure = messageOf(err)
     } finally {
       if (mine === request) loading = false
     }
@@ -329,7 +329,7 @@
   {#if loading}
     <p class="note" role="status"><Spinner size="0.9rem" /> {m.loading}</p>
   {:else if failure}
-    <p class="failure" role="alert">{failure}</p>
+    <p class="failure" role="alert">{failure()}</p>
   {:else if view}
     {#if view.unavailable}
       <p class="note">{view.unavailable}</p>

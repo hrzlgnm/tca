@@ -57,7 +57,7 @@
     formRun(async () => {
       if (!preview) return
       const added = await commands.addSubscription(url, name.trim() || null)
-      pending.notice = m.subscribed(added.name)
+      pending.notice = () => m.subscribed(added.name)
       url = name = ''
       preview = null
       await refresh()
@@ -112,7 +112,7 @@
     <button
       type="button"
       class="quiet"
-      aria-label={t().accounts.remove(calendar.name)}
+      aria-label={m.remove(calendar.name)}
       aria-disabled={pending.running(calendar.id)}
       onclick={() => unsubscribe(calendar)}
     >

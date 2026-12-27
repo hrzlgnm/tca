@@ -14,6 +14,7 @@
   import {
     commands,
     apiError,
+    messageOf,
     type AbsenceBooking,
     type AbsenceView,
     type TimeEntryView,
@@ -65,7 +66,7 @@
   let note = $state('')
   let publicNote = $state('')
   let busy = $state(false)
-  let error = $state<string | null>(null)
+  let error = $state<(() => string) | null>(null)
   /** A booking Clockodo never answered for: never offer it again from
    * this form — the lane resync shows what the tracker holds. */
   let uncertain = $state(false)
@@ -112,7 +113,7 @@
    * week, and only a landed read may show the warning. */
   let spanRead = $state<'reading' | 'ready' | 'failed'>('reading')
   let spanEntries = $state<TimeEntryView[]>([])
-  let spanError = $state<string | null>(null)
+  let spanError = $state<(() => string) | null>(null)
   $effect(() => {
     const from = startDate
     const to = resolvedEnd
@@ -146,7 +147,7 @@
           spanRead = 'ready'
         } catch (err) {
           if (cancelled) return
-          spanError = apiError(err).message
+          spanError = messageOf(err)
           spanRead = 'failed'
         }
       })()
@@ -182,7 +183,7 @@
 
   /** Entries whose removal is in flight, and why the last one failed. */
   let removing = $state<ReadonlySet<number>>(new Set())
-  let removalError = $state<string | null>(null)
+  let removalError = $state<(() => string) | null>(null)
   let warningBox = $state<HTMLDivElement>()
   let startInput = $state<HTMLInputElement>()
   /** After a removal, focus the next Remove, else the warning, else the
@@ -207,7 +208,7 @@
       onremoved?.(entry.id)
       await focusAfterRemoval(at)
     } catch (err) {
-      removalError = apiError(err).message
+      removalError = messageOf(err)
       // The DELETE may have landed without an answer: reconcile from
       // Clockodo, keeping the error visible if that fails too.
       onfailed?.()
@@ -220,20 +221,21 @@
 
   /** The form's own refusals, in the core's words (#128): what the form
    * lets through, the core refuses again before asking Clockodo. */
-  function invalid(): string | null {
+  function invalid(): (() => string) | null {
     const iso = /^\d{4}-\d{2}-\d{2}$/
-    if (!iso.test(startDate)) return m.refusals.startDate
-    if (endDate && !iso.test(endDate)) return m.refusals.endDate
-    if (resolvedEnd < startDate) return m.refusals.endBeforeStart
-    if (resolvedEnd.slice(0, 4) !== startDate.slice(0, 4)) return m.refusals.twoYears
+    if (!iso.test(startDate)) return () => m.refusals.startDate
+    if (endDate && !iso.test(endDate)) return () => m.refusals.endDate
+    if (resolvedEnd < startDate) return () => m.refusals.endBeforeStart
+    if (resolvedEnd.slice(0, 4) !== startDate.slice(0, 4)) return () => m.refusals.twoYears
     if (info.hourBased) {
       const value = Number(hours)
-      if (!hours || !Number.isFinite(value) || value < 0.01 || value > 1000) return m.refusals.hours
+      if (!hours || !Number.isFinite(value) || value < 0.01 || value > 1000)
+        return () => m.refusals.hours
     }
     // Counted as the core counts: characters, not UTF-16 units.
-    if ([...note.trim()].length > 512) return m.refusals.noteTooLong
+    if ([...note.trim()].length > 512) return () => m.refusals.noteTooLong
     if ([...publicNote.trim()].length > 512) {
-      return m.refusals.publicNoteTooLong
+      return () => m.refusals.publicNoteTooLong
     }
     return null
   }
@@ -268,7 +270,7 @@
         // The POST may have landed: resync the lane instead of leaving it stale.
         onfailed?.()
       }
-      error = failure.message
+      error = () => failure.message
       busy = false
     }
   }
@@ -418,7 +420,7 @@
       <p class="loading" role="status">{m.reading}</p>
     {:else if spanError}
       <p class="error" role="alert">
-        {m.readFailed(spanError)}
+        {m.readFailed(spanError())}
       </p>
     {/if}
     {#if warning}
@@ -449,10 +451,10 @@
             </li>
           {/each}
         </ul>
-        {#if removalError}<p class="error" role="alert">{removalError}</p>{/if}
+        {#if removalError}<p class="error" role="alert">{removalError()}</p>{/if}
       </div>
     {/if}
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if error}<p class="error" role="alert">{error()}</p>{/if}
     <div class="actions">
       <button type="button" disabled={busy} onclick={onclose}>{t().common.cancel}</button>
       <button type="submit" disabled={busy || uncertain}>

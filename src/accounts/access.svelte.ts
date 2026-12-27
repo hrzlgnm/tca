@@ -71,7 +71,8 @@ export function createAccountAccess(refresh: () => Promise<void>) {
       pending.run(async () => {
         if (!resolvedUrl) return
         const added = await commands.addAccount(form(), resolvedUrl, setup.password)
-        pending.notice = t().accounts.setup.added(setup.address.trim(), added.calendars)
+        const address = setup.address.trim()
+        pending.notice = () => t().accounts.setup.added(address, added.calendars)
         setup.address = setup.username = setup.advancedUrl = setup.password = ''
         setup.usernameEdited = setup.showAdvanced = false
         resolvedUrl = null

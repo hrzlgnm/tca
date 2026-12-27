@@ -15,7 +15,6 @@ import {
   parseAllDayReminder,
 } from '../calendar/reminder-offsets'
 import { createPending } from '../shared/pending.svelte'
-import { de, en } from '../i18n/catalogs'
 import { t } from '../i18n/i18n.svelte'
 
 /** A Read-only Calendar's own Reminders (#375), as the pickers hold them:
@@ -36,12 +35,9 @@ export type Calendars = ReturnType<typeof createCalendars>
 /** Which custom Reminder a row's failure refuses, or `null` when it is about
  * something else: a row has one failure for every setting it saves. */
 export function refusedReminder(failure: ApiError | null): 'timed' | 'allDay' | null {
-  // The language may have changed since the failure was worded.
-  for (const { accounts } of [en, de]) {
-    const { timedBlank, timedFraction, allDayRefused } = accounts.calendar
-    if (failure?.message === timedBlank || failure?.message === timedFraction) return 'timed'
-    if (failure?.message === allDayRefused) return 'allDay'
-  }
+  const { timedBlank, timedFraction, allDayRefused } = t().accounts.calendar
+  if (failure?.message === timedBlank || failure?.message === timedFraction) return 'timed'
+  if (failure?.message === allDayRefused) return 'allDay'
   return null
 }
 
@@ -76,7 +72,9 @@ function timedDraftOffset(draft: ReminderDraft): number | null {
   if (text === '') {
     throw {
       kind: 'validation',
-      message: t().accounts.calendar.timedBlank,
+      get message() {
+        return t().accounts.calendar.timedBlank
+      },
     }
   }
   const minutes = Number(text)
@@ -85,7 +83,9 @@ function timedDraftOffset(draft: ReminderDraft): number | null {
   if (!Number.isInteger(minutes)) {
     throw {
       kind: 'validation',
-      message: t().accounts.calendar.timedFraction,
+      get message() {
+        return t().accounts.calendar.timedFraction
+      },
     }
   }
   return minutes
@@ -99,7 +99,9 @@ function allDayDraftOffset(draft: ReminderDraft): number | null {
   if (minutes === null) {
     throw {
       kind: 'validation',
-      message: t().accounts.calendar.allDayRefused,
+      get message() {
+        return t().accounts.calendar.allDayRefused
+      },
     }
   }
   return minutes
@@ -215,7 +217,9 @@ export function createCalendars(refresh: () => Promise<void>) {
         if (minutes !== null && !Number.isInteger(minutes)) {
           throw {
             kind: 'validation',
-            message: t().accounts.calendar.defaultFraction,
+            get message() {
+              return t().accounts.calendar.defaultFraction
+            },
           }
         }
         try {

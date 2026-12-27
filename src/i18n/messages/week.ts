@@ -455,7 +455,7 @@ export const de: typeof en = {
       placeholder: 'Wochenanfänge filtern',
     },
     create: (title, when, calendar) =>
-      `„${title}“ erstellen, ${when}${calendar ? ` in ${calendar}` : ''}`,
+      `„${title}“ erstellen, ${when}${calendar ? ` in „${calendar}“` : ''}`,
     edit: (title) => `„${title}“ bearbeiten`,
     moveToCalendar: 'In Kalender verschieben…',
     attendees: (title) => `Teilnehmende von „${title}“…`,

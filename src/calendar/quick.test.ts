@@ -222,3 +222,19 @@ test('a short German day after am needs no time beside it', () => {
   ])
   expect(german('Kirche am So')?.[1]).toBe('2026-12-20T09:00')
 })
+
+test.each([
+  ['Call 12 am Mittwoch', 'Call', '2026-12-16T00:00', '2026-12-16T01:00'],
+  ['Call 12 am Mi', 'Call', '2026-12-16T00:00', '2026-12-16T01:00'],
+  ['Call 9:30 am Freitag', 'Call', '2026-12-18T09:30', '2026-12-18T10:30'],
+  // No hour of a 12-hour clock: the `am` is the day's.
+  ['Essen 14 am Freitag', 'Essen', '2026-12-18T14:00', '2026-12-18T15:00'],
+  ['Essen um 14 am Do', 'Essen', '2026-12-17T14:00', '2026-12-17T15:00'],
+])('%s keeps the am that belongs to its time', (text, ...draft) => {
+  expect(german(text)).toEqual(draft)
+})
+
+test('a day is cut out where it stands, not from an earlier word', () => {
+  expect(german('Mittag Mi 13:00')?.[0]).toBe('Mittag')
+  expect(german('Call Mila 12 am Mi')?.[0]).toBe('Call Mila')
+})

@@ -44,14 +44,20 @@ const RELATIVE_DAYS: Record<string, number> = {
 }
 const DAY = [...Object.keys(RELATIVE_DAYS), ...WEEKDAYS].join('|')
 const SHORT_WEEKDAYS = ['mo', 'di', 'mi', 'do', 'fr', 'sa', 'so']
+/** An hour that a following `am` belongs to: `12 am Mittwoch` is midnight,
+ * `14 am Mittwoch` can only be the German `am`. */
+const HOUR = String.raw`(?<![\d:])(?:0?[1-9]|1[0-2])(?::\d{2})?\s*`
 /** A two-letter German day counts only after `am` or right before a time. */
-const SHORT_DAY =
-  /\s(?:am\s+(?:mo|di|mi|fr|sa)\.?(?=\s)|(?:mo|di|mi|fr|sa)\.?(?=\s+(?:(?:um|von)\s+)?\d))/i
+const SHORT_DAY = new RegExp(
+  String.raw`\s(?:(?:(?<!${HOUR})am\s+|(?<=${HOUR}am\s+))(?:mo|di|mi|fr|sa)\.?(?=\s)|(?:mo|di|mi|fr|sa)\.?(?=\s+(?:(?:um|von)\s+)?\d))`,
+  'i',
+)
 /** `do` and `so` are English words too (`I am so tired`, `what to do 14:00`):
  * as days they are capitalized, as German writes them, and before a number
  * only one that is surely a time (not `Do 10 pushups`). */
-const DO_OR_SO =
-  /\s(?:(?<!\d\s*)[Aa]m\s+(?:Do|So)\.?(?=\s)|(?<!\s[Tt]o\s*)(?:Do|So)\.?(?=\s+(?:(?:um|von)\s+\d|\d{1,2}(?::\d{2}|\s*(?:am|pm|[Uu]hr)\s|\s*(?:-|–|(?:to|bis|for|für)\s|$)))))/
+const DO_OR_SO = new RegExp(
+  String.raw`\s(?:(?<!${HOUR})[Aa]m\s+(?:Do|So)\.?(?=\s)|(?<!\s[Tt]o\s*)(?:Do|So)\.?(?=\s+(?:(?:um|von)\s+\d|\d{1,2}(?::\d{2}|\s*(?:am|pm|[Uu]hr)\s|\s*(?:-|–|(?:to|bis|for|für)\s|$)))))`,
+)
 /** The longest Event quick create makes, in minutes. */
 const MAX_MINUTES = 366 * 24 * 60
 const TIME = String.raw`(\d{1,2})(?::(\d{2}))?\s*(?:(am|pm)|uhr)?`
@@ -83,7 +89,8 @@ export function parseQuick(
   const take = (pattern: RegExp, read: (match: RegExpMatchArray) => boolean | void) => {
     const match = rest.match(pattern)
     if (!match || read(match) === false) return false
-    rest = rest.replace(match[0], ' ')
+    // By position: its text may occur earlier (` Mi` in `Mittag Mi 13:00`).
+    rest = `${rest.slice(0, match.index)} ${rest.slice(match.index! + match[0].length)}`
     return true
   }
 
@@ -103,7 +110,10 @@ export function parseQuick(
     toWeekday(SHORT_WEEKDAYS.indexOf(match.trim().replace('.', '').slice(-2).toLowerCase()))
   const dated =
     take(
-      new RegExp(String.raw`\s(?:am\s+(?=\S+tag\s|mittwoch|sonnabend))?(${DAY})(?=\s)`, 'i'),
+      new RegExp(
+        String.raw`\s(?:(?<!${HOUR})am\s+(?=\S+tag\s|mittwoch|sonnabend))?(${DAY})(?=\s)`,
+        'i',
+      ),
       (match) => {
         const word = match[1].toLowerCase()
         const ahead = RELATIVE_DAYS[word]

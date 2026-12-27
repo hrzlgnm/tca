@@ -86,7 +86,7 @@ const DIAGNOSTIC_ID = /^[0-9a-f]{1,16}$/
  * specifics only survive when present. */
 export function apiError(err: unknown): ApiError {
   if (err && typeof err === 'object' && 'kind' in err && 'message' in err) {
-    const { kind, message, field, tried, diagnosticId } = err as Record<string, unknown>
+    const { kind, field, tried, diagnosticId } = err as Record<string, unknown>
     // Only internal failures have a reference.
     const reference =
       kind === 'internal' && typeof diagnosticId === 'string' && DIAGNOSTIC_ID.test(diagnosticId)
@@ -95,11 +95,17 @@ export function apiError(err: unknown): ApiError {
     // The core's internal failures always carry a reference and are never
     // shown raw: the generic message plus the reference that finds the
     // record in the log, if the log can hold it. Without any, the frontend
-    // wrote the message itself.
-    let shown = String(message)
-    if (reference || (kind === 'internal' && diagnosticId != null))
-      shown = t().common.internalFailure(reference)
-    const error: ApiError = { kind, message: shown } as ApiError
+    // wrote the message itself. Worded when read, so an error still shown
+    // follows a language change.
+    const generic = reference || (kind === 'internal' && diagnosticId != null)
+    const error = {
+      kind,
+      get message() {
+        return generic
+          ? t().common.internalFailure(reference)
+          : String((err as { message: unknown }).message)
+      },
+    } as ApiError
     if (typeof field === 'string' && Object.hasOwn(ERROR_FIELDS, field))
       error.field = field as ErrorField
     if (Array.isArray(tried)) error.tried = tried.map(String)
@@ -178,3 +184,10 @@ export const onCoreEvent = <T>(
   },
   handle: (payload: T) => void,
 ) => event.listen((event) => handle(event.payload))
+
+/** How to word a rejected command, for a component that keeps the error on
+ * screen: called where it is shown, it follows a language change. */
+export function messageOf(err: unknown): () => string {
+  const error = apiError(err)
+  return () => error.message
+}

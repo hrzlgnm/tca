@@ -38,7 +38,7 @@ export type TrackTarget =
       /** The entry snapshot used to detect concurrent edits (#126 review). */
       prior: TimeEntryView
       apply: 'update' | 'create'
-      reason: string | null
+      reason: EntryReadOnly | null
     }
 import { duration } from './lane'
 import { wallAt } from '../shared/layout'
@@ -300,32 +300,41 @@ export function coveredOutcome(result: Booked, covered: number, edited: boolean)
   }
 }
 
+/** Why an entry is read-only: `lock` is the edit lock's first open day. */
+export type EntryReadOnly =
+  { why: 'booking' | 'clipped' | 'multiDay' | 'needsLogin' } | { why: 'locked'; lock: string }
+
 /** What keeps a lane Time entry read-only (#126, #616): the one rule the
  * lane and the booking dialog share, so an entry the dialog offers to delete
  * can never be one the lane would refuse to change. */
 export function entryReadOnlyReason(
   entry: TimeEntryView,
   context: EntryReadOnlyContext,
-): string | null {
-  const m = t().tracking.entry.readOnly
-  if (context.projectedIds?.has(entry.id)) return m.booking
+): EntryReadOnly | null {
+  if (context.projectedIds?.has(entry.id)) return { why: 'booking' }
   // A clipped entry's shown times are not its own (#126 review): editing
   // from them would silently shrink it.
   if (entry.clipped) {
-    return m.clipped
+    return { why: 'clipped' }
   }
   const day = (iso: string) => wallAt(iso, context.zone).slice(0, 10)
   if (day(entry.start) !== day(entry.end)) {
-    return m.multiDay
+    return { why: 'multiDay' }
   }
   if (context.needsLogin) {
-    return m.needsLogin
+    return { why: 'needsLogin' }
   }
   const lock = editLockFor(day(entry.start), context.editLock)
   if (lock) {
-    return m.locked(lock)
+    return { why: 'locked', lock }
   }
   return null
+}
+
+/** Words what keeps an entry read-only. */
+export function entryReadOnlyText(reason: EntryReadOnly): string {
+  const m = t().tracking.entry.readOnly
+  return reason.why === 'locked' ? m.locked(reason.lock) : m[reason.why]
 }
 
 /** The amber warning for a booking over already tracked time, phrased as

@@ -11,7 +11,7 @@
   import {
     commands,
     events,
-    apiError,
+    messageOf,
     onCoreEvent,
     type TimeTrackerStatus,
     type TimeCustomerColorView,
@@ -36,9 +36,9 @@
     working = busy || savingPreference
   })
   /** A failed connect or disconnect. */
-  let error = $state('')
+  let error = $state<(() => string) | null>(null)
   /** A failed status lookup, gone with the next that succeeds. */
-  let statusError = $state('')
+  let statusError = $state<(() => string) | null>(null)
 
   // Status reads can finish out of order; only the newest may show.
   let reads = 0
@@ -54,10 +54,10 @@
       colorsLoading = status !== null
       const colors = status ? await commands.getTimeCustomerColors() : []
       if (current !== reads) return
-      statusError = ''
+      statusError = null
       customerColors = colors
     } catch (err) {
-      if (current === reads) statusError = apiError(err).message
+      if (current === reads) statusError = messageOf(err)
     } finally {
       if (current === reads) colorsLoading = false
     }
@@ -79,12 +79,12 @@
   async function run(step: () => Promise<void>) {
     if (busy) return
     busy = true
-    error = ''
+    error = null
     try {
       await step()
       await refresh()
     } catch (err) {
-      error = apiError(err).message
+      error = messageOf(err)
     } finally {
       busy = false
     }
@@ -131,7 +131,7 @@
       {colorsLoading}
       {savingColor}
       colorBusy={busy}
-      colorStatusError={statusError}
+      colorStatusError={statusError?.() ?? ''}
       onChooseCustomerColor={chooseCustomerColor}
       bind:saving={savingPreference}
     />
@@ -180,8 +180,8 @@
     </form>
   {/if}
 
-  {#if statusError}<p class="error" role="alert">{statusError}</p>{/if}
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if statusError}<p class="error" role="alert">{statusError()}</p>{/if}
+  {#if error}<p class="error" role="alert">{error()}</p>{/if}
   {#if statusError}
     <button class="quiet" onclick={() => void refresh()}>{m.tryAgain}</button>
   {/if}

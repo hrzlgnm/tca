@@ -52,13 +52,23 @@
     const hadFocus = document.activeElement === importButton
     await pending.run(async () => {
       if (chosen.size > MAX_IMPORT_BYTES) {
-        throw { kind: 'validation', message: m.tooLarge }
+        throw {
+          kind: 'validation',
+          get message() {
+            return m.tooLarge
+          },
+        }
       }
       let contents: string
       try {
         contents = await chosen.text()
       } catch {
-        throw { kind: 'internal', message: m.unreadable }
+        throw {
+          kind: 'internal',
+          get message() {
+            return m.unreadable
+          },
+        }
       }
       const imported = await commands.importKnownWords(contents, source.key)
       // Merged only after core accepted the document: a failed import

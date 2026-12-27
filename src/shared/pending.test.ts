@@ -33,7 +33,7 @@ test('busy stays set until every overlapping run settles', async () => {
 test('a failed run keeps its error until the next run starts, and clears the notice', async () => {
   const pending = createPending()
   await pending.run(async () => {
-    pending.notice = 'Saved.'
+    pending.notice = () => 'Saved.'
   })
   expect(pending.notice).toBe('Saved.')
   await pending.run(async () => {
@@ -144,7 +144,7 @@ test('dismiss clears what the last global run said', async () => {
   await pending.run(async () => {
     throw { kind: 'validation', message: 'nope' }
   })
-  pending.notice = 'done'
+  pending.notice = () => 'done'
   pending.dismiss()
   expect(pending.error).toBeNull()
   expect(pending.notice).toBe('')

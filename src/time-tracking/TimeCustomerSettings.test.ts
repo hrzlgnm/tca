@@ -539,8 +539,25 @@ test('Customer settings read in German, Customer names as they are', async () =>
   })
   render(TimeCustomerSettings, colorProps)
   expect(
-    await screen.findByRole('checkbox', { name: 'Acme in der Buchungsauswahl ausblenden' }),
+    await screen.findByRole('checkbox', { name: '„Acme“ in der Buchungsauswahl ausblenden' }),
   ).toBeTruthy()
   expect(screen.getByRole('heading', { name: 'Kunden' })).toBeTruthy()
-  expect(screen.getByRole('button', { name: 'Blutorange für Acme' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Blutorange für „Acme“' })).toBeTruthy()
+})
+
+test('a failed read shown before a language change is reworded, its reason kept', async () => {
+  core = fakeCore({
+    get_customer_booking_preferences: () => {
+      throw { kind: 'store', message: 'Local store unavailable', tried: [] }
+    },
+    get_clockodo_pickers: pickersFor(1, 'Acme'),
+  })
+  render(TimeCustomerSettings, colorProps)
+  await screen.findByText(/^Could not load saved booking preferences: Local store/)
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  expect(
+    await screen.findByText(
+      'Gespeicherte Buchungsvorgaben konnten nicht geladen werden: Local store unavailable',
+    ),
+  ).toBeTruthy()
 })
