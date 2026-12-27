@@ -12,3 +12,20 @@ coverage:
     patch:
       default:
         informational: true
+
+# The two uploads from CI stay apart, each scoped to the files it covers.
+flags:
+  rust:
+    paths:
+      - core/**
+      - src-tauri/**
+    carryforward: true
+  frontend:
+    paths:
+      - src/**
+    carryforward: true
+
+# Show a PR's coverage impact with its diff, flags and changed files.
+comment:
+  layout: "diff, flags, files"
+  behavior: default

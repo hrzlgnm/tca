@@ -4,7 +4,7 @@
 import { expect, test } from 'vitest'
 import type { OccurrenceView } from '../contract'
 import { weekDays } from '../shared/layout'
-import { cardBox, placeTimed } from './placement'
+import { cardBox, placeTimed, touchesDays } from './placement'
 
 const week = weekDays('2026-12-16')
 
@@ -165,4 +165,24 @@ test('across the repeated hour, an Occurrence is drawn as long as it lasts, labe
     Earlier: [2.5, 3.25, 2.25],
     Point: [11, 11, 11],
   })
+})
+
+test('touchesDays covers all-day, mixed and zero-length Occurrences', () => {
+  const allDay = {
+    ...timed('All day', '2026-12-14T00:00:00Z', '2026-12-15T00:00:00Z'),
+    allDay: true,
+    start: '2026-12-14',
+    end: '2026-12-15',
+  }
+  expect(touchesDays(allDay, week, 'UTC')).toEqual(['2026-12-14'])
+  const badAllDay = { ...allDay, start: '2026-12-14', end: '2026-12-14' }
+  expect(touchesDays(badAllDay, week, 'UTC')).toEqual(['2026-12-14'])
+  const mixed = {
+    ...timed('Mixed', '2026-12-14T09:00:00Z', '2026-12-14T10:00:00Z'),
+    start: '2026-12-14',
+    end: timed('x', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z').end,
+  }
+  expect(touchesDays(mixed as OccurrenceView, week, 'UTC')).toEqual([])
+  const point = timed('Point', '2026-12-16T10:00:00Z', '2026-12-16T10:00:00Z')
+  expect(touchesDays(point, week, 'UTC')).toEqual(['2026-12-16'])
 })

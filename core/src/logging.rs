@@ -994,3 +994,97 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn operations_and_installed_errors_render_their_names() {
+        let operation = Operation::new("custom_operation");
+        assert_eq!(operation.name(), "custom_operation");
+        assert_eq!(operation.to_string(), "custom_operation");
+        assert_eq!(
+            AlreadyInstalled.to_string(),
+            "a logging sink is already installed"
+        );
+    }
+
+    #[test]
+    fn build_defaults_follow_the_debug_flag() {
+        assert_eq!(
+            Filter::default_for_build(true).default_level(),
+            Level::Debug
+        );
+        assert_eq!(
+            Filter::default_for_build(false).default_level(),
+            Level::Info
+        );
+    }
+
+    #[test]
+    fn ensure_operation_reuses_an_existing_operation() {
+        let id = next_operation_id();
+        let (_, records) = capture(|| {
+            with_operation(id, || {
+                ensure_operation(|| {
+                    Record::new(Level::Info, Category::Sync, Operation::SYNC_RUN).emit();
+                });
+            });
+        });
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].operation_id, id);
+    }
+
+    #[test]
+    fn frontend_forwarding_maps_unhandled_and_unknown_operations() {
+        let (_, records) = capture(|| {
+            forward("info", "frontend", "unhandled", None, None);
+            forward("info", "frontend", "update", None, None);
+            forward("info", "frontend", "something-else", None, None);
+        });
+        assert_eq!(records.len(), 3);
+        assert!(
+            records
+                .iter()
+                .all(|record| record.category == Category::Frontend)
+        );
+        assert_eq!(records[0].operation, Operation::new("unhandled"));
+        assert_eq!(records[1].operation, Operation::new("update"));
+        assert_eq!(records[2].operation, Operation::FRONTEND);
+    }
+
+    #[test]
+    fn io_and_http_errors_are_sanitized() {
+        let io = std::io::Error::other("disk");
+        assert_eq!(Sanitized::kind(&io), "io");
+        assert_eq!(Sanitized::status(&io), None);
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 1024];
+            let _ = std::io::Read::read(&mut stream, &mut buffer);
+            let _ = std::io::Write::write_all(
+                &mut stream,
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        });
+        let err = reqwest::blocking::Client::new()
+            .get(format!("http://{address}/"))
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap_err();
+        assert_eq!(Sanitized::kind(&err), "http");
+        assert_eq!(Sanitized::status(&err), Some(503));
+        let err = reqwest::blocking::Client::new()
+            .get("http://127.0.0.1:9/")
+            .send()
+            .unwrap_err();
+        assert_eq!(Sanitized::kind(&err), "http");
+        assert_eq!(Sanitized::status(&err), None);
+        let _ = server.join();
+    }
+}

@@ -30,7 +30,7 @@ pub enum MeetingAction {
 }
 
 impl MeetingAction {
-    fn run(self, app: &AppHandle, url: &str) -> Result<(), ApiError> {
+    fn run<R: tauri::Runtime>(self, app: &AppHandle<R>, url: &str) -> Result<(), ApiError> {
         let (done, kind) = match self {
             // The function, not the plugin: registering that would give the
             // webview a script and commands for opening links.
@@ -55,7 +55,7 @@ impl MeetingAction {
 
     /// Runs off the notification's thread; a failure shows as a notification
     /// of its own, as the window may be hidden.
-    pub fn run_from_notification(self, app: &AppHandle, url: String) {
+    pub fn run_from_notification<R: tauri::Runtime>(self, app: &AppHandle<R>, url: String) {
         let app = app.clone();
         spawn_blocking(move || {
             let Err(err) = self.run(&app, &url) else {
@@ -86,8 +86,8 @@ fn link_of(
         .ok_or_else(|| ApiError::not_found(language.no_meeting_link()))
 }
 
-async fn run_action(
-    app: AppHandle,
+async fn run_action<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     id: OccurrenceId,
     display_zone: String,
@@ -106,8 +106,8 @@ async fn run_action(
 
 /// Opens the Occurrence's meeting in the system's default browser.
 #[tauri::command]
-pub async fn join_meeting(
-    app: AppHandle,
+pub async fn join_meeting<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     id: OccurrenceId,
     display_zone: String,
@@ -117,8 +117,8 @@ pub async fn join_meeting(
 
 /// Puts the Occurrence's meeting link on the clipboard.
 #[tauri::command]
-pub async fn copy_meeting(
-    app: AppHandle,
+pub async fn copy_meeting<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     id: OccurrenceId,
     display_zone: String,

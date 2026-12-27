@@ -283,7 +283,7 @@ impl ActiveLanguage {
 }
 
 /// The language to compose a message in now.
-pub fn current(app: &AppHandle) -> Language {
+pub fn current<R: tauri::Runtime>(app: &AppHandle<R>) -> Language {
     app.state::<ActiveLanguage>().language()
 }
 
@@ -296,8 +296,8 @@ pub fn get_language(active: State<'_, ActiveLanguage>) -> LanguageState {
 /// Chooses the language of the window, tray and notifications: a local
 /// preference of this installation, never written to a server.
 #[tauri::command]
-pub async fn set_language(
-    app: AppHandle,
+pub async fn set_language<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: State<'_, Arc<Accounts>>,
     preference: LanguagePreference,
 ) -> Result<LanguageState, ApiError> {

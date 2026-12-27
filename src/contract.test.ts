@@ -217,3 +217,25 @@ test('an internal failure is worded in the language it is read in, a core messag
   expect(internal.message).toBe('In tca ist etwas schiefgelaufen (Ref. a1).')
   expect(refusal.message).toBe('the title is empty')
 })
+
+test('a non-object rejection becomes an internal error and an unknown field is dropped', () => {
+  const forwarded: unknown[] = []
+  mockIPC((cmd, args) => {
+    if (cmd === 'forward_frontend_log') forwarded.push(args)
+    return null
+  })
+  expect(apiError('plain failure')).toEqual({ kind: 'internal', message: 'plain failure' })
+  expect(apiError(null)).toEqual({ kind: 'internal', message: 'null' })
+  expect(
+    apiError({ kind: 'validation', message: 'bad', field: 'unknown', tried: [1, 'a'] }),
+  ).toEqual({
+    kind: 'validation',
+    message: 'bad',
+    tried: ['1', 'a'],
+  })
+  expect(
+    apiError({ kind: 'internal', message: 'raw', diagnosticId: '1234567890abcdef' }),
+  ).toMatchObject({ diagnosticId: '1234567890abcdef' })
+  clearMocks()
+  expect(forwarded.length).toBeGreaterThanOrEqual(3)
+})

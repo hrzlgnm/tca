@@ -38,7 +38,11 @@ fn app_url(dev_url: Option<&Url>) -> Url {
 /// there), with the handlers only code can attach: no navigation leaves
 /// tca, and no second window opens. `hidden` starts it in the tray: the
 /// page still loads, only the window stays unseen until the tray shows it.
-pub fn open_main_window(app: &tauri::App, title: &str, hidden: bool) -> tauri::Result<()> {
+pub fn open_main_window<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    title: &str,
+    hidden: bool,
+) -> tauri::Result<()> {
     let config = app.config();
     let window = config
         .app
@@ -67,6 +71,27 @@ mod tests {
     const BUNDLED: &str = "tauri://localhost/";
     const BUNDLED_WINDOWS: &str = "http://tauri.localhost/";
     const DEV: &str = "http://localhost:1420/";
+
+    #[test]
+    fn opens_the_configured_main_window_on_any_runtime() {
+        use tauri::Manager;
+        use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+
+        let bare = mock_builder().build(mock_context(noop_assets())).unwrap();
+        let missing = open_main_window(&bare, "tca", true).unwrap_err();
+        assert!(matches!(missing, tauri::Error::WindowNotFound));
+
+        let mut context = mock_context(noop_assets());
+        let window: tauri::utils::config::WindowConfig =
+            serde_json::from_value(serde_json::json!({"label": "main", "create": false})).unwrap();
+        context.config_mut().app.windows = vec![window];
+        let app: tauri::App<MockRuntime> = mock_builder().build(context).unwrap();
+        open_main_window(&app, "tca (test)", true).unwrap();
+        assert!(
+            app.get_webview_window("main").is_some(),
+            "the main window was created"
+        );
+    }
 
     #[test]
     fn tca_itself_may_load() {

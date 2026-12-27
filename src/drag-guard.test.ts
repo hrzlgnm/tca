@@ -90,3 +90,17 @@ test('pointer events, which the week view drags Events with, are never cancelled
     expect(cancelled(type, '<div id="t"></div>', '#t')).toBe(false)
   }
 })
+
+test('a drag over the document itself is cancelled', () => {
+  const event = new Event('drop', { bubbles: true, cancelable: true })
+  document.dispatchEvent(event)
+  expect(event.defaultPrevented).toBe(true)
+})
+
+test('dragging over text nodes and editable hosts follows the host', () => {
+  document.body.innerHTML = '<div id="host" contenteditable="true"><span id="child">x</span></div>'
+  const text = document.getElementById('child')!.firstChild!
+  const event = new Event('dragenter', { bubbles: true, cancelable: true })
+  text.dispatchEvent(event)
+  expect(event.defaultPrevented).toBe(false)
+})

@@ -149,3 +149,10 @@ test('dismiss clears what the last global run said', async () => {
   expect(pending.error).toBeNull()
   expect(pending.notice).toBe('')
 })
+
+test('a single keyed run clears its key when it settles', async () => {
+  const pending = createPending<string>()
+  await pending.runFor('work', async () => {})
+  expect(pending.running('work')).toBe(false)
+  expect(pending.failure('work')).toBeNull()
+})

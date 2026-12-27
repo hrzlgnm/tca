@@ -2208,3 +2208,71 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn dav_errors_describe_and_report_kinds_and_statuses() {
+        let errors = [
+            DavError::Unauthorized,
+            DavError::StaleSyncToken,
+            DavError::PreconditionFailed,
+            DavError::SyncUnsupported,
+            DavError::Forbidden,
+            DavError::ReadForbidden,
+            DavError::AlreadyExists,
+            DavError::NotFound,
+            DavError::Rejected(409),
+            DavError::BadRedirect("https://example.org/".into()),
+            DavError::Unexpected("weird".into()),
+        ];
+        for error in &errors {
+            assert!(!error.to_string().is_empty());
+            assert!(!Sanitized::kind(error).is_empty());
+        }
+        assert_eq!(Sanitized::status(&DavError::Unauthorized), Some(401));
+        assert_eq!(Sanitized::status(&DavError::StaleSyncToken), Some(403));
+        assert_eq!(Sanitized::status(&DavError::Forbidden), Some(403));
+        assert_eq!(Sanitized::status(&DavError::ReadForbidden), Some(403));
+        assert_eq!(Sanitized::status(&DavError::PreconditionFailed), Some(412));
+        assert_eq!(Sanitized::status(&DavError::NotFound), Some(404));
+        assert_eq!(Sanitized::status(&DavError::Rejected(422)), Some(422));
+        assert_eq!(Sanitized::status(&DavError::Unexpected("x".into())), None);
+    }
+
+    #[test]
+    fn redirects_follow_the_tls_rule_and_drop_the_password_on_another_origin() {
+        let https = Url::parse("https://example.org/cal/").unwrap();
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        assert!(redirect_to(&https, "http://example.org/", None).is_err());
+        assert!(redirect_to(&https, "https://other.example.org/", Some(&login)).is_err());
+        assert!(redirect_to(&https, "https://example.org/other/", Some(&login)).is_ok());
+        let local = Url::parse("http://127.0.0.1:8080/cal/").unwrap();
+        assert!(redirect_to(&local, "http://127.0.0.1:8080/moved/", None).is_ok());
+        assert!(redirect_to(&https, "", None).is_ok());
+    }
+
+    #[test]
+    fn joins_refuse_another_origin_and_broken_xml_is_reported_by_position_only() {
+        let base = Url::parse("https://example.org/cal/").unwrap();
+        assert_eq!(
+            join(&base, "event.ics").unwrap().as_str(),
+            "https://example.org/cal/event.ics"
+        );
+        assert!(join(&base, "https://other.example.org/event.ics").is_err());
+        let err = parse("<d:broken").unwrap_err();
+        assert!(matches!(err, DavError::Unexpected(ref why) if why.contains("broken XML")));
+    }
+
+    #[test]
+    fn last_segment_drops_trailing_slashes_and_handles_bare_names() {
+        assert_eq!(last_segment("/cal/work/"), "work");
+        assert_eq!(last_segment("/cal/work/event.ics"), "event.ics");
+        assert_eq!(last_segment("name"), "name");
+    }
+}

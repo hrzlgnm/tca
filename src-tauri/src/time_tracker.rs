@@ -83,18 +83,22 @@ pub async fn get_clockodo_status(
 /// click. Best effort and off the caller's path: a failure leaves the
 /// dialog's cold-cache fallback to fetch on open, except a refused key,
 /// which `clockodoChanged` announces like a failed refresh.
-pub(crate) fn warm_picker_cache(app: AppHandle, accounts: Arc<Accounts>) {
+pub(crate) fn warm_picker_cache<R: tauri::Runtime>(app: AppHandle<R>, accounts: Arc<Accounts>) {
     warm_up(app, accounts, false);
 }
 
 /// The startup warm-up: reconciles the stored edit lock with Clockodo once
 /// per start (#333), then warms the picker cache as [`warm_picker_cache`]
 /// does. Both run in the background, off the UI path.
-pub(crate) fn warm_up_on_startup(app: AppHandle, accounts: Arc<Accounts>) {
+pub(crate) fn warm_up_on_startup<R: tauri::Runtime>(app: AppHandle<R>, accounts: Arc<Accounts>) {
     warm_up(app, accounts, true);
 }
 
-fn warm_up(app: AppHandle, accounts: Arc<Accounts>, reconcile_edit_lock: bool) {
+fn warm_up<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    accounts: Arc<Accounts>,
+    reconcile_edit_lock: bool,
+) {
     tauri::async_runtime::spawn(async move {
         let _ = spawn_blocking(move || {
             let Ok(store) = accounts.store() else {
@@ -144,8 +148,8 @@ fn warm_up(app: AppHandle, accounts: Arc<Accounts>, reconcile_edit_lock: bool) {
 
 /// Connects, or logs a tracker that needs login in again.
 #[tauri::command]
-pub async fn connect_clockodo(
-    app: AppHandle,
+pub async fn connect_clockodo<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     email: String,
     api_key: String,
@@ -160,7 +164,10 @@ pub async fn connect_clockodo(
 }
 
 #[tauri::command]
-pub async fn disconnect_clockodo(app: AppHandle, accounts: Shared<'_>) -> Result<(), ApiError> {
+pub async fn disconnect_clockodo<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    accounts: Shared<'_>,
+) -> Result<(), ApiError> {
     blocking(&accounts, |a| Ok(a.tracker.disconnect(a.store()?)?)).await?;
     let _ = ClockodoChangedEvent.emit(&app);
     Ok(())
@@ -170,10 +177,10 @@ pub async fn disconnect_clockodo(app: AppHandle, accounts: Shared<'_>) -> Result
 /// week view asks on open, on focus and every few minutes (decision #15).
 /// `timeEntriesChanged` follows a change, `clockodoChanged` a refused key.
 #[tauri::command]
-pub async fn refresh_time_entries(
-    app: AppHandle,
+pub async fn refresh_time_entries<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
-    sync: SharedSync<'_>,
+    sync: SharedSync<'_, R>,
     from_date: String,
     to_date: String,
     display_zone: String,
@@ -219,7 +226,7 @@ pub async fn refresh_time_entries(
 }
 
 /// Tells the lane that its entries moved, and what Undo reaches now.
-fn entries_changed(app: &AppHandle) {
+fn entries_changed<R: tauri::Runtime>(app: &AppHandle<R>) {
     let _ = TimeEntriesChangedEvent.emit(app);
     let _ = UndoStateChangedEvent.emit(app);
 }
@@ -227,8 +234,8 @@ fn entries_changed(app: &AppHandle) {
 /// Runs blocking tracking work off the async runtime. A `needsLogin`
 /// answer may have just marked the tracker, so it announces
 /// `clockodoChanged`.
-pub(crate) async fn tracking<T: Send + 'static>(
-    app: &AppHandle,
+pub(crate) async fn tracking<R: tauri::Runtime, T: Send + 'static>(
+    app: &AppHandle<R>,
     accounts: &Shared<'_>,
     work: impl FnOnce(&Accounts) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
@@ -246,8 +253,8 @@ pub(crate) async fn tracking<T: Send + 'static>(
 
 /// The cached Time entries and Absences of a range.
 #[tauri::command]
-pub async fn get_time_tracking_range(
-    app: AppHandle,
+pub async fn get_time_tracking_range<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     query: TimeTrackingRangeQuery,
 ) -> Result<TimeTrackingRangeView, ApiError> {
@@ -260,8 +267,8 @@ pub async fn get_time_tracking_range(
 /// The customers, projects, subprojects and services to book on, fresh
 /// from Clockodo.
 #[tauri::command]
-pub async fn get_clockodo_pickers(
-    app: AppHandle,
+pub async fn get_clockodo_pickers<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
 ) -> Result<Pickers, ApiError> {
     tracking(&app, &accounts, |a| {
@@ -272,8 +279,8 @@ pub async fn get_clockodo_pickers(
 
 /// Picker lists for new bookings, excluding Customers hidden from them locally.
 #[tauri::command]
-pub async fn get_clockodo_booking_pickers(
-    app: AppHandle,
+pub async fn get_clockodo_booking_pickers<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
 ) -> Result<Pickers, ApiError> {
     tracking(&app, &accounts, |a| {
@@ -284,8 +291,8 @@ pub async fn get_clockodo_booking_pickers(
 
 /// Saved local booking preferences for the connected Clockodo login.
 #[tauri::command]
-pub async fn get_customer_booking_preferences(
-    app: AppHandle,
+pub async fn get_customer_booking_preferences<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
 ) -> Result<Vec<CustomerBookingPreference>, ApiError> {
     tracking(&app, &accounts, |a| {
@@ -295,8 +302,8 @@ pub async fn get_customer_booking_preferences(
 }
 
 #[tauri::command]
-pub async fn set_customer_booking_project_default(
-    app: AppHandle,
+pub async fn set_customer_booking_project_default<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     customer_id: i64,
     project_id: Option<i64>,
@@ -308,8 +315,8 @@ pub async fn set_customer_booking_project_default(
 }
 
 #[tauri::command]
-pub async fn clear_customer_booking_project_default(
-    app: AppHandle,
+pub async fn clear_customer_booking_project_default<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     customer_id: i64,
 ) -> Result<(), ApiError> {
@@ -320,8 +327,8 @@ pub async fn clear_customer_booking_project_default(
 }
 
 #[tauri::command]
-pub async fn set_customer_booking_service_default(
-    app: AppHandle,
+pub async fn set_customer_booking_service_default<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     customer_id: i64,
     service_id: i64,
@@ -333,8 +340,8 @@ pub async fn set_customer_booking_service_default(
 }
 
 #[tauri::command]
-pub async fn clear_customer_booking_service_default(
-    app: AppHandle,
+pub async fn clear_customer_booking_service_default<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     customer_id: i64,
 ) -> Result<(), ApiError> {
@@ -345,8 +352,8 @@ pub async fn clear_customer_booking_service_default(
 }
 
 #[tauri::command]
-pub async fn set_customer_hidden_from_picker(
-    app: AppHandle,
+pub async fn set_customer_hidden_from_picker<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     customer_id: i64,
     hidden_from_picker: bool,
@@ -364,8 +371,8 @@ pub async fn set_customer_hidden_from_picker(
 
 /// Customers whose Clockodo colors are cached for the connected login.
 #[tauri::command]
-pub async fn get_time_customer_colors(
-    app: AppHandle,
+pub async fn get_time_customer_colors<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
 ) -> Result<Vec<TimeCustomerColorView>, ApiError> {
     tracking(&app, &accounts, |a| {
@@ -376,8 +383,8 @@ pub async fn get_time_customer_colors(
 
 /// Sets or resets a local customer color override, then invalidates the lane.
 #[tauri::command]
-pub async fn set_time_customer_color(
-    app: AppHandle,
+pub async fn set_time_customer_color<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     customer_id: i64,
     color_code: Option<i64>,
@@ -393,8 +400,8 @@ pub async fn set_time_customer_color(
 /// The connected login's Tracking mapping for an Event's Leading
 /// Category (ADR 0020).
 #[tauri::command]
-pub async fn get_tracking_suggestion(
-    app: AppHandle,
+pub async fn get_tracking_suggestion<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     category: String,
 ) -> Result<Option<Suggestion>, ApiError> {
@@ -408,8 +415,8 @@ pub async fn get_tracking_suggestion(
 /// occurrence-free booking only. Local only: it answers with no tracker
 /// connected, and `None` before the first booking.
 #[tauri::command]
-pub async fn get_last_used_choice(
-    app: AppHandle,
+pub async fn get_last_used_choice<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
 ) -> Result<Option<Choice>, ApiError> {
     tracking(&app, &accounts, |a| {
@@ -422,8 +429,8 @@ pub async fn get_last_used_choice(
 /// Clockodo's POST is not idempotent. Without an Occurrence it books a
 /// manual Time entry (#126).
 #[tauri::command]
-pub async fn book_tracking(
-    app: AppHandle,
+pub async fn book_tracking<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     booking: Booking,
 ) -> Result<Booked, ApiError> {
@@ -446,8 +453,8 @@ pub async fn book_tracking(
 /// same lost-answer resync as booking. No Tracking mapping or last-used
 /// choice is written.
 #[tauri::command]
-pub async fn update_time_entry(
-    app: AppHandle,
+pub async fn update_time_entry<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     edit: EntryEdit,
 ) -> Result<Booked, ApiError> {
@@ -465,8 +472,8 @@ pub async fn update_time_entry(
 /// assigns the approval status; tca sends none. The tracking event
 /// invalidates the lane, which re-pulls its Absences with its entries.
 #[tauri::command]
-pub async fn book_absence(
-    app: AppHandle,
+pub async fn book_absence<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     booking: AbsenceBooking,
 ) -> Result<AbsenceView, ApiError> {
@@ -488,8 +495,8 @@ pub async fn book_absence(
 /// Deletes a Time entry the user is editing (#126); multi-day and
 /// edit-locked entries refuse here, core-side.
 #[tauri::command]
-pub async fn delete_time_entry(
-    app: AppHandle,
+pub async fn delete_time_entry<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     entry_id: i64,
     zone: String,

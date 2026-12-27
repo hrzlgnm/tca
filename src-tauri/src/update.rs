@@ -31,6 +31,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_command_reports_whether_this_install_updates_itself() {
+        assert_eq!(can_auto_update(), updates_itself(bundle_type()));
+    }
+
+    #[test]
     fn a_restart_drops_the_launch_arguments() {
         let mut env = tauri::Env::default();
         env.args_os = vec!["tca".into(), "--hidden".into(), "event.ics".into()];

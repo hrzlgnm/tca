@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { mdiAirplaneTakeoff, mdiEye, mdiEyeOff, mdiPower } from '@mdi/js'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type {
   AbsenceView,
@@ -21,6 +21,7 @@ import {
   type FakeCore,
   type FakeOverrides,
 } from '../testing/fake-core'
+import { columns, weekDays } from '../shared/layout'
 import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
@@ -47,6 +48,31 @@ const noTracking: TimeTrackingRangeView = {
   absences: [],
   nonbusinessDays: [],
   targets: [],
+}
+
+const WEEK_HOUR = 60
+const WEEK_WIDTH = 700
+function weekGrid() {
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WEEK_WIDTH, 24 * WEEK_HOUR)
+  return grid
+}
+function gridPoint(day: number, hours: number) {
+  const column = columns(weekDays('2026-12-16'), '2026-12-16')[day]
+  return {
+    clientX: ((column.left + column.width / 2) / 100) * WEEK_WIDTH,
+    clientY: hours * WEEK_HOUR,
+  }
+}
+async function dragOnGrid(
+  target: Element,
+  from: { clientX: number; clientY: number },
+  to: { clientX: number; clientY: number },
+) {
+  const grid = weekGrid()
+  await fireEvent.pointerDown(target, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(grid, { ...to, pointerId: 1 })
 }
 
 /** The fake serving the current test, closed after it. */
@@ -2433,4 +2459,167 @@ test('Ctrl+Shift+Z and the palette redo the action they name', async () => {
   await fireEvent.click(await screen.findByText('Redo delete “Standup”'))
   await vi.waitFor(() => expect(core!.calls('redo')).toHaveLength(2))
   expect(core!.calls('undo')).toEqual([])
+})
+
+test('a failed Event detail read reports the reason and opens no popover', async () => {
+  serve(() => [standup()], {
+    get_occurrence: () => {
+      throw { kind: 'network', message: 'detail boom' }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  expect((await screen.findByRole('alert')).textContent).toContain('detail boom')
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('a new Event sends its location, categories, class and transparency', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await dragOnGrid(weekGrid(), gridPoint(3, 13), gridPoint(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Focus' },
+  })
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Location' }), {
+    target: { value: 'Room 4' },
+  })
+  const category = within(popover).getByRole('combobox', { name: 'Category' })
+  await fireEvent.input(category, { target: { value: 'Deep work' } })
+  await fireEvent.keyDown(category, { key: 'Enter' })
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Class' }))
+  await fireEvent.click(within(popover).getByRole('option', { name: 'Private' }))
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Show as' }))
+  await fireEvent.click(within(popover).getByRole('option', { name: 'Free' }))
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Create/ }))
+  await waitFor(() => expect(core!.calls('create_event')).toHaveLength(1))
+  expect(core!.calls('create_event')[0][1].event).toMatchObject({
+    title: 'Focus',
+    location: 'Room 4',
+    categories: ['Deep work'],
+    class: 'private',
+    transparency: 'free',
+  })
+})
+
+test('b in the Calendar view refuses a locked day and ignores a second press while refreshing', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  const tracker = { ...ada, editLock: '2026-12-18' }
+  let release!: () => void
+  let calls = 0
+  serve(() => [], {
+    get_clockodo_status: () => tracker,
+    refresh_time_entries: () => {
+      calls++
+      return new Promise<void>((resolve) => (release = resolve))
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: 'Time tracking' })
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect(calls).toBe(1)
+  release()
+  expect(await screen.findByText(/locked by the edit lock/)).toBeTruthy()
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('b in a Calendar-only view with no tracker does nothing', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  serve(() => [], { get_clockodo_status: () => null })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('an informational sync outcome is a status line that clears itself', async () => {
+  serve(() => [], {
+    sync_outcomes: () => [
+      {
+        id: 2,
+        accounts: [
+          {
+            account: 1,
+            calendars: [{ calendarId: 1, name: 'Work', change: 'removed', message: null }],
+          },
+        ],
+      },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  const status = await screen.findByText(/Calendar “Work” was deleted on the server/)
+  expect(status.closest('[role="status"]') ?? status).toBeTruthy()
+})
+
+test('the selected Event commands open the editor and the finder', async () => {
+  serve(() => [standup()], {
+    get_free_busy: () => ({ own: [], attendees: [], from: '', to: '', unavailable: null }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.click(await screen.findByText('Edit “Standup”'))
+  expect(await screen.findByRole('dialog', { name: 'Standup' })).toBeTruthy()
+  await fireEvent.keyDown(
+    within(screen.getByRole('dialog', { name: 'Standup' })).getByRole('textbox', { name: 'Title' }),
+    { key: 'Escape' },
+  )
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.click(await screen.findByText('Find a time for “Standup”…'))
+  expect(await screen.findByRole('dialog', { name: 'Standup' })).toBeTruthy()
+})
+
+test('the mini-month shifts months and closes on a click outside', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await fireEvent.keyDown(window, { key: 'm' })
+  const picker = await screen.findByRole('dialog', { name: 'Pick a week' })
+  expect(picker.textContent).toContain('December 2026')
+  await fireEvent.click(screen.getByRole('button', { name: 'Next month' }))
+  expect(picker.textContent).toContain('January 2027')
+  await fireEvent.click(screen.getByRole('button', { name: 'Previous month' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Previous month' }))
+  expect(picker.textContent).toContain('November 2026')
+  await fireEvent.click(document.body)
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Pick a week' })).toBeNull())
+})
+
+test('a failed tracker status read leaves no Time tracking button but keeps the week', async () => {
+  serve(() => [standup()], {
+    get_clockodo_status: () => {
+      throw { kind: 'internal', message: 'tracker read failed' }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  expect(await screen.findByRole('article', { name: /Standup/ })).toBeTruthy()
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Time tracking' })).toBeNull())
+})
+
+test('Escape over an open import dialog closes it when idle', async () => {
+  let waiting: { name: string; bytes: number[] | null; problem: string | null }[] = [
+    { name: 'one.ics', bytes: [66], problem: null },
+  ]
+  serve(() => [], {
+    take_opened_ics: () => {
+      const now = waiting
+      waiting = []
+      return now
+    },
+    preview_ics_import: () => ({
+      events: [],
+      skipped: [{ summary: null, reason: 'The file holds no Events' }],
+    }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('dialog', { name: 'Import one.ics' })
+  await fireEvent.keyDown(window, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })

@@ -2674,3 +2674,37 @@ fn a_booking_whose_form_login_was_replaced_is_refused_before_any_request() {
     assert!(err.message.contains("reconnected"), "{}", err.message);
     assert!(drained(&f).is_empty(), "nothing may reach Clockodo");
 }
+
+#[test]
+fn unknown_customers_are_refused_when_saving_customer_preferences() {
+    let picker_round = PICKERS[..4].to_vec();
+    let f = fixture([picker_round.clone(), picker_round.clone(), picker_round].concat());
+    let project =
+        tracking::set_customer_project_default(&f.tracker, &f.store, 99, None).unwrap_err();
+    assert_eq!(project.kind, ErrorKind::Validation);
+    assert!(project.message.contains("not currently bookable"));
+    let service = tracking::set_customer_service_default(&f.tracker, &f.store, 99, 5).unwrap_err();
+    assert_eq!(service.kind, ErrorKind::Validation);
+    assert!(service.message.contains("not currently bookable"));
+    let hidden =
+        tracking::set_customer_hidden_from_picker(&f.tracker, &f.store, 99, true).unwrap_err();
+    assert_eq!(hidden.kind, ErrorKind::Validation);
+    assert!(hidden.message.contains("not currently bookable"));
+}
+
+#[test]
+fn tracking_reads_and_clears_need_a_connected_tracker() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
+    let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+    let tracker = TimeTracker::new(
+        Some(keyring),
+        Url::parse("http://127.0.0.1:9/api/").unwrap(),
+        APP_ID,
+    );
+    let needs_login = |err: api::ApiError| assert_eq!(err.kind, ErrorKind::NeedsLogin);
+    needs_login(tracking::customer_booking_preferences(&store).unwrap_err());
+    needs_login(tracking::clear_customer_project_default(&store, 1).unwrap_err());
+    needs_login(tracking::clear_customer_service_default(&store, 1).unwrap_err());
+    needs_login(tracking::set_customer_hidden_from_picker(&tracker, &store, 1, true).unwrap_err());
+}

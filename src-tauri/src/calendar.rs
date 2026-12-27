@@ -50,15 +50,15 @@ pub(crate) async fn with_store<T: Send + 'static>(
 
 /// Tells every view that a Calendar's Occurrences and the Pending changes
 /// moved. Emitting can only fail once the app is shutting down.
-pub(crate) fn announce(app: &AppHandle, calendar_ids: Vec<i64>) {
+pub(crate) fn announce<R: tauri::Runtime>(app: &AppHandle<R>, calendar_ids: Vec<i64>) {
     let _ = CalendarChangedEvent(CalendarChanged { calendar_ids }).emit(app);
     let _ = PendingChangedEvent.emit(app);
     let _ = UndoStateChangedEvent.emit(app);
 }
 
 #[tauri::command]
-pub async fn remove_calendar(
-    app: AppHandle,
+pub async fn remove_calendar<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     calendar_id: i64,
 ) -> Result<(), ApiError> {
@@ -78,8 +78,8 @@ pub async fn list_calendars(accounts: Shared<'_>) -> Result<Vec<CalendarView>, A
 }
 
 #[tauri::command]
-pub async fn set_calendar_color(
-    app: AppHandle,
+pub async fn set_calendar_color<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     calendar_id: i64,
     color: String,
@@ -150,8 +150,8 @@ pub async fn delete_learned_contact(
 }
 
 #[tauri::command]
-pub async fn set_category_color(
-    app: AppHandle,
+pub async fn set_category_color<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     name: String,
     color: Option<String>,
@@ -170,10 +170,10 @@ pub async fn set_category_color(
 }
 
 #[tauri::command]
-pub async fn set_calendar_disabled(
-    app: AppHandle,
+pub async fn set_calendar_disabled<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
-    background: crate::sync::SharedSync<'_>,
+    background: crate::sync::SharedSync<'_, R>,
     calendar_id: i64,
     disabled: bool,
 ) -> Result<(), ApiError> {
@@ -191,8 +191,8 @@ pub async fn set_calendar_disabled(
 }
 
 #[tauri::command]
-pub async fn set_calendar_display_name(
-    app: AppHandle,
+pub async fn set_calendar_display_name<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     calendar_id: i64,
     display_name: String,
@@ -206,8 +206,8 @@ pub async fn set_calendar_display_name(
 }
 
 #[tauri::command]
-pub async fn set_calendar_default_reminder(
-    app: AppHandle,
+pub async fn set_calendar_default_reminder<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     calendar_id: i64,
     default_reminder: Option<i64>,
@@ -221,8 +221,8 @@ pub async fn set_calendar_default_reminder(
 }
 
 #[tauri::command]
-pub async fn set_calendar_reminder(
-    app: AppHandle,
+pub async fn set_calendar_reminder<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     calendar_id: i64,
     timed: Option<i64>,
@@ -238,8 +238,8 @@ pub async fn set_calendar_reminder(
 }
 
 #[tauri::command]
-pub async fn set_calendar_default(
-    app: AppHandle,
+pub async fn set_calendar_default<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     calendar_id: i64,
 ) -> Result<(), ApiError> {
@@ -252,8 +252,8 @@ pub async fn set_calendar_default(
 }
 
 #[tauri::command]
-pub async fn set_calendar_hidden(
-    app: AppHandle,
+pub async fn set_calendar_hidden<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     calendar_id: i64,
     hidden: bool,
@@ -292,10 +292,10 @@ pub async fn get_occurrence(
 }
 
 #[tauri::command]
-pub async fn create_event(
-    app: AppHandle,
+pub async fn create_event<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
-    background: crate::sync::SharedSync<'_>,
+    background: crate::sync::SharedSync<'_, R>,
     event: NewEvent,
     display_zone: String,
 ) -> Result<MutationResult, ApiError> {
@@ -310,10 +310,10 @@ pub async fn create_event(
 }
 
 #[tauri::command]
-pub async fn update_event(
-    app: AppHandle,
+pub async fn update_event<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
-    background: crate::sync::SharedSync<'_>,
+    background: crate::sync::SharedSync<'_, R>,
     id: OccurrenceId,
     fields: EventFields,
     scope: Scope,
@@ -339,10 +339,10 @@ pub async fn update_event(
 }
 
 #[tauri::command]
-pub async fn reply_event(
-    app: AppHandle,
+pub async fn reply_event<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
-    background: crate::sync::SharedSync<'_>,
+    background: crate::sync::SharedSync<'_, R>,
     id: OccurrenceId,
     partstat: contract::Partstat,
     scope: Scope,
@@ -359,10 +359,10 @@ pub async fn reply_event(
 }
 
 #[tauri::command]
-pub async fn retry_reply(
-    app: AppHandle,
+pub async fn retry_reply<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
-    background: crate::sync::SharedSync<'_>,
+    background: crate::sync::SharedSync<'_, R>,
     id: OccurrenceId,
     display_zone: String,
 ) -> Result<MutationResult, ApiError> {
@@ -379,8 +379,8 @@ pub async fn retry_reply(
 /// Settles an Invitation's changes as seen, unless newer ones than `shown`
 /// have arrived: the announcement then brings those to the popover.
 #[tauri::command]
-pub async fn dismiss_invitation_changes(
-    app: AppHandle,
+pub async fn dismiss_invitation_changes<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     id: OccurrenceId,
     shown: Vec<InvitationChange>,
@@ -396,10 +396,10 @@ pub async fn dismiss_invitation_changes(
 }
 
 #[tauri::command]
-pub async fn retry_invitation(
-    app: AppHandle,
+pub async fn retry_invitation<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
-    background: crate::sync::SharedSync<'_>,
+    background: crate::sync::SharedSync<'_, R>,
     id: OccurrenceId,
     address: String,
     display_zone: String,
@@ -415,10 +415,10 @@ pub async fn retry_invitation(
 }
 
 #[tauri::command]
-pub async fn delete_event(
-    app: AppHandle,
+pub async fn delete_event<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
-    background: crate::sync::SharedSync<'_>,
+    background: crate::sync::SharedSync<'_, R>,
     id: OccurrenceId,
     scope: Scope,
     display_zone: String,
@@ -524,10 +524,10 @@ pub async fn list_pending_changes(
 }
 
 #[tauri::command]
-pub async fn discard_pending_change(
-    app: AppHandle,
+pub async fn discard_pending_change<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
-    background: crate::sync::SharedSync<'_>,
+    background: crate::sync::SharedSync<'_, R>,
     change_id: i64,
 ) -> Result<(), ApiError> {
     let destination = move_destination(&accounts, change_id).await;
@@ -545,10 +545,10 @@ pub async fn discard_pending_change(
 }
 
 #[tauri::command]
-pub async fn retry_pending_change(
-    app: AppHandle,
+pub async fn retry_pending_change<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
-    background: crate::sync::SharedSync<'_>,
+    background: crate::sync::SharedSync<'_, R>,
     change_id: i64,
 ) -> Result<(), ApiError> {
     let calendar = with_store(&accounts, move |store| {

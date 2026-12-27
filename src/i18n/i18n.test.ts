@@ -144,3 +144,89 @@ test('lists join as each language does', () => {
     'Auf dem Server gelöscht: Kalender „A“, „B“ und „C“',
   )
 })
+
+type MessageFunction = (...args: unknown[]) => string
+
+function messageFunctions(catalog: object, path = ''): [string, MessageFunction][] {
+  return Object.entries(catalog).flatMap(([key, value]) => {
+    const here = `${path}${key}`
+    if (typeof value === 'function') return [[here, value as MessageFunction]]
+    if (typeof value === 'object' && value !== null) {
+      return messageFunctions(value, `${here}.`)
+    }
+    return []
+  })
+}
+
+function parameterNames(fn: MessageFunction): string[] {
+  const source = Function.prototype.toString.call(fn)
+  const match = source.match(/\(([^)]*)\)\s*(?:=>|\{)/)
+  if (!match || !match[1].trim()) return []
+  return match[1].split(',').map((param) =>
+    param
+      .trim()
+      .split(/[:=\s]/)[0]
+      .replace(/\?$/, ''),
+  )
+}
+
+const numericParameter =
+  /^(count|days|hours|minutes|added|events|changes|more|completed|planned|deleted|kept|turned|all|week|before|after|number|total|length)$/
+const arrayParameter = /^(calendars|names)$/
+
+function argumentsFor(names: string[], kind: 'primary' | 'one' | 'zero' | 'alt'): unknown[] {
+  const number = kind === 'primary' || kind === 'alt' ? 2 : kind === 'one' ? 1 : 0
+  return names.map((name) => {
+    if (arrayParameter.test(name)) {
+      return kind === 'zero' ? [] : kind === 'one' ? ['One'] : ['One', 'Two']
+    }
+    if (name === 'edited') return kind === 'primary' || kind === 'alt'
+    if (name === 'frequency') {
+      return kind === 'primary' ? 'daily' : kind === 'one' ? 'weekly' : 'monthly'
+    }
+    if (numericParameter.test(name)) return number
+    return kind === 'zero' ? '' : 'Example'
+  })
+}
+
+test('every message function in both catalogs returns a non-empty string', () => {
+  const run = (catalog: object, label: string) => {
+    const found = messageFunctions(catalog)
+    expect(found.length, label).toBeGreaterThan(100)
+    for (const [path, message] of found) {
+      const names = parameterNames(message)
+      const primary = message(...argumentsFor(names, 'primary'))
+      expect(typeof primary, `${label}.${path}`).toBe('string')
+      expect(primary, `${label}.${path}`).not.toBe('')
+      expect(primary, `${label}.${path}`).not.toContain('undefined')
+      for (const kind of ['one', 'zero', 'alt'] as const) {
+        const output = message(...argumentsFor(names, kind))
+        expect(typeof output, `${label}.${path} (${kind})`).toBe('string')
+        expect(output, `${label}.${path} (${kind})`).not.toContain('undefined')
+      }
+      if (names.includes('frequency')) {
+        for (const frequency of ['daily', 'weekly', 'monthly', 'yearly']) {
+          const args = argumentsFor(names, 'primary')
+          args[names.indexOf('frequency')] = frequency
+          expect(message(...args), `${label}.${path} (${frequency})`).not.toBe('')
+        }
+      }
+    }
+  }
+  run(en, 'en')
+  run(de, 'de')
+  expect(en.common.internalFailure()).toContain('tca')
+  expect(de.common.internalFailure()).toContain('tca')
+})
+
+test('a failed language read after an announced change keeps the announced one', async () => {
+  serve({
+    get_language: async () => {
+      await core!.emit('languageChanged', { preference: 'de', locale: 'de-DE' })
+      throw new Error('read failed')
+    },
+  })
+  stop = await followLanguage()
+  expect(locale()).toBe('de-DE')
+  expect(t()).toBe(de)
+})

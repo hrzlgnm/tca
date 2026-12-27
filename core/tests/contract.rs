@@ -10449,3 +10449,191 @@ fn an_invitation_to_single_occurrences_teaches_its_people() {
         json!([{ "email": "olga@example.org", "name": "Olga Boss" }])
     );
 }
+
+#[test]
+fn reply_event_refuses_bad_scopes_partstats_missing_me_and_client_scheduled_organizer() {
+    let mut f = fixture();
+    let invite = id(f.cal, "invite@tca", None);
+
+    let err = contract::reply_event(
+        &mut f.store,
+        &invite,
+        contract::Partstat::Accepted,
+        Scope::ThisAndFollowing,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(
+        err.message.contains("one Occurrence or to all"),
+        "{}",
+        err.message
+    );
+
+    let err = contract::reply_event(
+        &mut f.store,
+        &invite,
+        contract::Partstat::NeedsAction,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(
+        err.message.contains("accepted, tentative or declined"),
+        "{}",
+        err.message
+    );
+
+    let other_only = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:other-only@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261216T090000Z\r\n\
+DTEND:20261216T100000Z\r\n\
+SUMMARY:Not mine\r\n\
+ORGANIZER:mailto:chair@example.org\r\n\
+ATTENDEE;PARTSTAT=ACCEPTED:mailto:other@example.org\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/other-only.ics",
+            Some("\"1\""),
+            other_only.as_bytes(),
+        )
+        .unwrap();
+    let other_only = id(f.cal, "other-only@tca", None);
+    let err = contract::reply_event(
+        &mut f.store,
+        &other_only,
+        contract::Partstat::Accepted,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(
+        err.message.contains("only an Invitation"),
+        "{}",
+        err.message
+    );
+
+    let client_agent = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:client-agent@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261216T090000Z\r\n\
+DTEND:20261216T100000Z\r\n\
+SUMMARY:Client sends\r\n\
+ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:chair@example.org\r\n\
+ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.org\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/client-agent.ics",
+            Some("\"1\""),
+            client_agent.as_bytes(),
+        )
+        .unwrap();
+    let client_agent = id(f.cal, "client-agent@tca", None);
+    let err = contract::reply_event(
+        &mut f.store,
+        &client_agent,
+        contract::Partstat::Accepted,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+    assert!(
+        err.message.contains("left scheduling to the client"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn retrying_a_pending_change_and_this_one_on_a_one_off_are_refused() {
+    let mut f = fixture();
+    let created = contract::create_event(
+        &mut f.store,
+        &NewEvent {
+            calendar_id: f.cal.raw(),
+            title: "One-off".into(),
+            location: None,
+            description: None,
+            categories: None,
+            class: None,
+            transparency: None,
+            all_day: false,
+            start: "2026-12-14T11:00".into(),
+            end: "2026-12-14T12:00".into(),
+            reminders: None,
+            recurrence: None,
+            attendees: vec![],
+        },
+        "UTC",
+    )
+    .unwrap();
+    let event = created.upserted[0].id.clone();
+    let change = f.store.pending_changes().unwrap().last().unwrap().id;
+    let err = contract::retry_pending_change(&f.store, change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(err.message.contains("only a Conflict"), "{}", err.message);
+
+    let err = contract::update_event(
+        &mut f.store,
+        &event,
+        &EventFields {
+            title: Some("Renamed".into()),
+            ..Default::default()
+        },
+        Scope::ThisOne,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(
+        err.message.contains("one Occurrence of a Series"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn reminder_still_planned_returns_false_for_gone_disabled_missing_or_bad_trigger() {
+    let mut f = fixture();
+    let reminder = contract::ReminderView {
+        calendar_id: f.cal.raw(),
+        uid: "nothing@tca".into(),
+        recurrence_id: None,
+        trigger_at: "2026-12-14T09:50:00Z".into(),
+        title: "Nothing".into(),
+        location: None,
+        meeting_url: None,
+        start_at: None,
+        end_at: None,
+    };
+    assert!(!contract::reminder_still_planned(&f.store, &reminder, "UTC").unwrap());
+
+    f.store.set_calendar_disabled(f.cal, true).unwrap();
+    assert!(!contract::reminder_still_planned(&f.store, &reminder, "UTC").unwrap());
+    f.store.mark_calendar_gone(f.cal).unwrap();
+    assert!(!contract::reminder_still_planned(&f.store, &reminder, "UTC").unwrap());
+}
+
+#[test]
+fn an_invitation_to_an_account_without_an_address_has_no_reply_state() {
+    let f = fixture_for_address("");
+    let invite = id(f.cal, "invite@tca", None);
+    let detail = contract::get_occurrence(&f.store, &invite, "UTC").unwrap();
+    assert_eq!(detail.reply_state, None);
+}

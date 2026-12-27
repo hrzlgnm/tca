@@ -1638,3 +1638,190 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    use crate::tracking::clockodo::{
+        PickCustomer, PickProject, PickService, PickSubproject, Pickers,
+    };
+    use crate::tracking::store::StoredAbsence;
+
+    fn absence(since: &str, until: &str) -> StoredAbsence {
+        StoredAbsence {
+            id: 1,
+            since: since.into(),
+            until: until.into(),
+            absence_type: 1,
+            status: 1,
+            half_day: false,
+            count_hours: None,
+            sick_note: None,
+            note: None,
+            public_note: None,
+            count_days: None,
+        }
+    }
+
+    #[test]
+    fn spans_parse_and_refuse_bad_or_reversed_instants() {
+        let ok = span_of("2026-12-14T08:00:00Z", "2026-12-14T09:00:00Z").unwrap();
+        assert_eq!(
+            ok.0.as_second(),
+            "2026-12-14T08:00:00Z"
+                .parse::<Timestamp>()
+                .unwrap()
+                .as_second()
+        );
+        let bad = span_of("nope", "2026-12-14T09:00:00Z").unwrap_err();
+        assert!(bad.message.contains("not a time"), "{}", bad.message);
+        let reversed = span_of("2026-12-14T10:00:00Z", "2026-12-14T09:00:00Z").unwrap_err();
+        assert!(
+            reversed.message.contains("end after"),
+            "{}",
+            reversed.message
+        );
+        assert_eq!(utc_zone(), "UTC");
+    }
+
+    #[test]
+    fn absences_describe_same_day_same_year_and_cross_year_spans() {
+        assert_eq!(
+            absence_span_text(&absence("2026-12-21", "2026-12-21")),
+            "Dec 21, 2026"
+        );
+        assert_eq!(
+            absence_span_text(&absence("2026-12-21", "2026-12-23")),
+            "Dec 21 to Dec 23, 2026"
+        );
+        assert_eq!(
+            absence_span_text(&absence("2026-12-30", "2027-01-02")),
+            "Dec 30, 2026 to Jan 2, 2027"
+        );
+        assert_eq!(absence_span_text(&absence("bad", "bad")), "bad");
+        assert_eq!(absence_span_text(&absence("bad", "worse")), "bad to worse");
+        assert_eq!(
+            plain_date("2026-12-21"),
+            Some(("Dec 21".into(), "2026".into()))
+        );
+        assert_eq!(plain_date("2026-12-21-extra"), None);
+        assert_eq!(plain_date("2026-13-01"), None);
+        assert_eq!(plain_date("2026-12-00"), None);
+    }
+
+    #[test]
+    fn blocking_absences_ignores_empty_or_reversed_spans() {
+        let at = |text: &str| text.parse::<Timestamp>().unwrap();
+        assert!(
+            blocking_absences(
+                &[absence("2026-12-21", "2026-12-21")],
+                at("2026-12-21T10:00:00Z"),
+                at("2026-12-21T10:00:00Z"),
+                "UTC"
+            )
+            .is_empty()
+        );
+        let one = [absence("2026-12-21", "2026-12-21")];
+        let blockers = blocking_absences(
+            &one,
+            at("2026-12-21T08:00:00Z"),
+            at("2026-12-21T09:00:00Z"),
+            "UTC",
+        );
+        assert_eq!(blockers.len(), 1);
+    }
+
+    #[test]
+    fn the_edit_lock_refuses_entries_before_it_and_allows_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+        store
+            .set_time_tracker_then(
+                &crate::tracking::store::StoredTimeTracker {
+                    email: "ada@example.org".into(),
+                    user_id: 1,
+                    user_name: "Ada".into(),
+                    needs_login: false,
+                    edit_lock: Some("2026-12-20".into()),
+                    edit_lock_dyn: None,
+                },
+                true,
+                || Ok::<(), crate::store::StoreError>(()),
+            )
+            .unwrap();
+        let store = Mutex::new(store);
+        let locked =
+            locked_out(&store, "2026-12-19T10:00:00Z".parse().unwrap(), "UTC").unwrap_err();
+        assert!(locked.message.contains("2026-12-20"), "{}", locked.message);
+        assert!(locked_out(&store, "2026-12-20T10:00:00Z".parse().unwrap(), "UTC").is_ok());
+    }
+
+    #[test]
+    fn named_choice_maps_names_and_names_what_is_stale() {
+        let pickers = Pickers {
+            customers: vec![PickCustomer {
+                id: 1,
+                name: "Acme".into(),
+                billable_default: true,
+                service_assignments: vec![5],
+            }],
+            projects: vec![PickProject {
+                id: 10,
+                customer_id: 1,
+                name: "Web".into(),
+                billable_default: true,
+                service_assignments: vec![],
+            }],
+            subprojects: vec![PickSubproject {
+                id: 20,
+                project_id: 10,
+                name: "Sub".into(),
+                billable_default: false,
+                service_assignments: vec![],
+            }],
+            services: vec![
+                PickService {
+                    id: 5,
+                    name: "Dev".into(),
+                },
+                PickService {
+                    id: 6,
+                    name: "Other".into(),
+                },
+            ],
+        };
+        let choice = |customer_id, project_id, subproject_id, service_id| Choice {
+            customer_id,
+            project_id,
+            subproject_id,
+            service_id,
+            billable: true,
+        };
+        let mapped = named(&choice(1, Some(10), Some(20), 5), &pickers).unwrap();
+        assert_eq!(mapped.customer, "Acme");
+        assert_eq!(mapped.project.as_deref(), Some("Web"));
+        assert_eq!(mapped.subproject.as_deref(), Some("Sub"));
+        assert_eq!(mapped.service, "Dev");
+
+        for (choice, needle) in [
+            (choice(99, Some(10), None, 5), "customer"),
+            (choice(1, Some(99), None, 5), "project"),
+            (choice(1, Some(10), Some(99), 5), "subproject"),
+            (choice(1, Some(10), None, 6), "service"),
+        ] {
+            let err = named(&choice, &pickers).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::StaleMapping);
+            assert!(err.message.contains(needle), "{}", err.message);
+        }
+    }
+
+    #[test]
+    fn tracker_errors_for_keyring_and_store_map_to_internal() {
+        let keyring = ApiError::from(TrackerError::Keyring("locked".into()));
+        assert_eq!(keyring.kind, ErrorKind::Internal);
+        let store = ApiError::from(TrackerError::Store(crate::store::StoreError::NotALocalRow(
+            "row".into(),
+        )));
+        assert_eq!(store.kind, ErrorKind::Internal);
+    }
+}

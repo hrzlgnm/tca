@@ -1199,3 +1199,145 @@ fn a_pending_change_with_a_damaged_time_is_an_error_not_a_change_without_one() {
         assert!(store.pending_changes().is_err(), "{column}");
     }
 }
+
+#[test]
+fn a_local_compose_cannot_overwrite_or_remove_server_rows() {
+    use tca_core::store::StoreError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let cal = calendar(&store);
+    store
+        .record_server_copy(cal, "/cal/server.ics", Some("\"1\""), STANDUP.as_bytes())
+        .unwrap();
+
+    let err = store
+        .record_local_copy(cal, "/cal/server.ics", STANDUP.as_bytes())
+        .unwrap_err();
+    assert!(matches!(err, StoreError::NotALocalRow(_)), "{err:?}");
+    let err = store.remove_resource(cal, "/cal/server.ics").unwrap_err();
+    assert!(matches!(err, StoreError::NotALocalRow(_)), "{err:?}");
+    let err = store.remove_resource(cal, "/cal/missing.ics").unwrap_err();
+    assert!(matches!(err, StoreError::NotALocalRow(_)), "{err:?}");
+
+    // A purely local row may be recomposed and removed.
+    store
+        .record_local_copy(cal, "/cal/local.ics", STANDUP.as_bytes())
+        .unwrap();
+    store
+        .record_local_copy(cal, "/cal/local.ics", STANDUP.as_bytes())
+        .unwrap();
+    assert!(
+        store
+            .server_copy(cal, "/cal/local.ics")
+            .unwrap()
+            .unwrap()
+            .local
+    );
+    store.remove_resource(cal, "/cal/local.ics").unwrap();
+    assert!(store.server_copy(cal, "/cal/local.ics").unwrap().is_none());
+}
+
+#[test]
+fn feed_snapshots_only_apply_to_feed_subscriptions_and_round_trip_validators() {
+    use tca_core::store::{FeedValidators, SubscriptionKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let account_calendar = calendar(&store);
+    assert_eq!(
+        store.feed_validators(account_calendar).unwrap(),
+        FeedValidators::default()
+    );
+    let validators = FeedValidators {
+        etag: Some("\"v1\"".into()),
+        last_modified: Some("Mon, 14 Dec 2026 10:00:00 GMT".into()),
+    };
+    let resources = vec![(
+        "feed/a.ics".to_owned(),
+        "a@tca".to_owned(),
+        STANDUP.as_bytes().to_vec(),
+    )];
+    assert_eq!(
+        store
+            .apply_feed_snapshot(
+                account_calendar,
+                &resources,
+                true,
+                &validators,
+                Some("Days")
+            )
+            .unwrap(),
+        (0, 0),
+        "an account Calendar is no feed"
+    );
+
+    let url = "https://example.org/holidays.ics";
+    let feed = store
+        .add_subscription(url, SubscriptionKind::Feed, "Holidays", None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.subscription_calendar(url).unwrap(), Some(feed));
+    assert_eq!(
+        store
+            .add_subscription(url, SubscriptionKind::Feed, "Again", None)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .apply_feed_snapshot(feed, &resources, true, &validators, Some("Days"))
+            .unwrap(),
+        (1, 0)
+    );
+    assert_eq!(store.feed_validators(feed).unwrap(), validators);
+    assert_eq!(
+        store
+            .apply_feed_snapshot(feed, &[], true, &FeedValidators::default(), None)
+            .unwrap(),
+        (0, 1)
+    );
+    assert_eq!(
+        store.feed_validators(feed).unwrap(),
+        FeedValidators::default()
+    );
+}
+
+#[test]
+fn pushing_claims_changes_once_durably_and_reports_busy_or_gone() {
+    use tca_core::pending;
+    use tca_core::store::PushClaim;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tca.db");
+    let mut store = Store::open(&path).unwrap();
+    let cal = calendar(&store);
+    let change =
+        pending::queue_create(&mut store, cal, "/cal/new.ics", STANDUP.as_bytes()).unwrap();
+
+    assert_eq!(store.begin_push(change).unwrap(), PushClaim::Claimed);
+    assert_eq!(store.begin_push(change).unwrap(), PushClaim::Busy);
+    drop(store);
+
+    // A fresh Store inherits the durable claim and must not clear it.
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.begin_push(change).unwrap(), PushClaim::Claimed);
+    assert!(store.is_in_flight(change));
+    store.end_push(change).unwrap();
+    assert!(!store.is_in_flight(change));
+
+    // A change no longer pending is gone.
+    let revision = store
+        .pending_changes()
+        .unwrap()
+        .into_iter()
+        .find(|one| one.id == change)
+        .unwrap()
+        .revision;
+    assert!(
+        store
+            .mark_conflict_at_revision(change, revision, "rejected-409")
+            .unwrap()
+    );
+    assert_eq!(store.begin_push(change).unwrap(), PushClaim::Gone);
+}

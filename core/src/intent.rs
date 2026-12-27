@@ -687,3 +687,29 @@ fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
     payload["v"] = json!(version);
     payload
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn replay_errors_describe_every_variant_and_convert_from_editing() {
+        let errors = [
+            ReplayError::from(EditError::NotTimed),
+            ReplayError::from(SplitError::BadCut),
+            ReplayError::Replaced,
+            ReplayError::Clash,
+        ];
+        for error in errors {
+            assert!(!error.to_string().is_empty());
+        }
+        assert_eq!(
+            Intent::from_stored("unknown", &serde_json::json!({"v": 1})),
+            None
+        );
+        assert_eq!(
+            Intent::from_stored("create", &serde_json::json!({"v": 999})),
+            None
+        );
+    }
+}

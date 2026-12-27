@@ -561,3 +561,97 @@ test('a failed read shown before a language change is reworded, its reason kept'
     ),
   ).toBeTruthy()
 })
+
+test('open customer settings follow a language change', async () => {
+  core = fakeCore({
+    get_customer_booking_preferences: () => [preferenceFor('Acme', 1)],
+    get_clockodo_pickers: pickersFor(1, 'Acme'),
+  })
+  render(TimeCustomerSettings, colorProps)
+  await screen.findByText('Acme')
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  expect(await screen.findByRole('heading', { name: 'Kunden' })).toBeTruthy()
+  showLanguage({ preference: 'en', locale: 'en-GB' })
+  expect(await screen.findByRole('heading', { name: 'Customers' })).toBeTruthy()
+  showLanguage({ preference: 'system', locale: 'en-US' })
+  await Promise.resolve()
+})
+
+test('a stale Service default can be cleared when Clockodo pickers are offline', async () => {
+  let serviceDefaultSet = true
+  core = fakeCore({
+    get_customer_booking_preferences: () => [
+      {
+        customerId: 7,
+        customer: 'Former customer',
+        projectDefaultSet: false,
+        projectId: null,
+        project: null,
+        serviceId: serviceDefaultSet ? 88 : null,
+        service: serviceDefaultSet ? 'Archived service' : null,
+        hiddenFromPicker: false,
+      },
+    ],
+    get_clockodo_pickers: () => {
+      throw { kind: 'network', message: 'Clockodo is offline' }
+    },
+    clear_customer_booking_service_default: () => {
+      serviceDefaultSet = false
+      return null
+    },
+  })
+  render(TimeCustomerSettings, { ...colorProps, customerColors: [] })
+  expect(await screen.findByText('Unavailable: Archived service')).toBeTruthy()
+  const clear = screen.getByRole('button', { name: 'Clear Service default for Former customer' })
+  await fireEvent.click(clear)
+  await waitFor(() =>
+    expect(core!.calls().map(([cmd]) => cmd)).toContain('clear_customer_booking_service_default'),
+  )
+})
+
+test('loading statuses distinguish colors, choices and pending pickers', async () => {
+  let resolvePickers!: (value: unknown) => void
+  core = fakeCore({
+    get_customer_booking_preferences: () => [],
+    get_clockodo_pickers: () => new Promise((resolve) => (resolvePickers = resolve)),
+  })
+  const { rerender } = render(TimeCustomerSettings, {
+    ...colorProps,
+    colorsLoading: true,
+    customerColors: [],
+  })
+  expect(screen.getByRole('status').textContent).toContain('Loading customer colors')
+  await rerender({ ...colorProps, colorsLoading: false, customerColors: [] })
+  await waitFor(() =>
+    expect(screen.getByRole('status').textContent).toContain('Loading current Clockodo choices'),
+  )
+  await rerender({
+    ...colorProps,
+    colorsLoading: false,
+    savingColor: true,
+    customerColors: [],
+  })
+  expect(screen.getByRole('status').textContent).toContain('Saving customer color')
+  resolvePickers(pickersFor(1, 'Acme'))
+})
+
+test('a customer whose name or service has no colour shows the neutral color name', async () => {
+  core = fakeCore({
+    get_customer_booking_preferences: () => [preferenceFor('Acme', 1)],
+    get_clockodo_pickers: () => pickersFor(1, 'Acme'),
+  })
+  render(TimeCustomerSettings, {
+    ...colorProps,
+    customerColors: [
+      {
+        customerId: 1,
+        customer: 'Acme',
+        clockodoColor: null,
+        overrideColor: 99,
+        colorCode: 3,
+      },
+    ],
+  })
+  expect(await screen.findByText('Acme')).toBeTruthy()
+  expect(screen.getByText(/No color/)).toBeTruthy()
+})

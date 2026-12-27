@@ -3322,3 +3322,578 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    use crate::{
+        ical::{Party, People},
+        store::{NewAccount, Store},
+    };
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        (dir, store)
+    }
+
+    #[test]
+    fn time_edits_read_zoned_and_wall_values_and_validate_pairs() {
+        let from_string: TimeEdit = "2026-12-14T10:00".to_owned().into();
+        assert_eq!(from_string, TimeEdit::Wall("2026-12-14T10:00".into()));
+        let display = TimeZone::UTC;
+
+        let err = changes_of(
+            &EventFields {
+                start: Some(TimeEdit::Wall("2026-12-14T10:00".into())),
+                ..Default::default()
+            },
+            &display,
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("a start needs an end"),
+            "{}",
+            err.message
+        );
+
+        let bad = ZonedTime {
+            local: "2026-12-14T10:00:00".into(),
+            zone_id: Some("UTC".into()),
+            instant_utc: "not an instant".into(),
+        };
+        let err = changes_of(
+            &EventFields {
+                start: Some(TimeEdit::Zoned(bad.clone())),
+                end: Some(TimeEdit::Zoned(bad.clone())),
+                ..Default::default()
+            },
+            &display,
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("not an RFC 3339 instant"),
+            "{}",
+            err.message
+        );
+
+        let err = changes_of(
+            &EventFields {
+                start: Some(TimeEdit::Zoned(bad)),
+                end: Some(TimeEdit::Zoned(ZonedTime {
+                    local: "2026-12-14T11:00:00".into(),
+                    zone_id: Some("UTC".into()),
+                    instant_utc: "2026-12-14T11:00:00Z".into(),
+                })),
+                ..Default::default()
+            },
+            &display,
+            true,
+        )
+        .unwrap_err();
+        assert!(err.message.contains("DATE endpoints"), "{}", err.message);
+
+        let good = changes_of(
+            &EventFields {
+                start: Some(TimeEdit::Zoned(ZonedTime {
+                    local: "2026-12-14T10:00:00".into(),
+                    zone_id: Some("UTC".into()),
+                    instant_utc: "2026-12-14T10:00:00Z".into(),
+                })),
+                end: Some(TimeEdit::Zoned(ZonedTime {
+                    local: "2026-12-14T11:00:00".into(),
+                    zone_id: Some("UTC".into()),
+                    instant_utc: "2026-12-14T11:00:00Z".into(),
+                })),
+                ..Default::default()
+            },
+            &display,
+            false,
+        )
+        .unwrap();
+        assert!(good.times.is_some());
+    }
+
+    #[test]
+    fn reminder_writes_validate_their_instants() {
+        let (_dir, store) = store();
+        let err = ReminderSource::read(&store, "bad", "2026-12-14T09:50:01Z", "UTC")
+            .err()
+            .unwrap();
+        assert!(err.message.contains("bad from instant"), "{}", err.message);
+        let err = ReminderSource::read(&store, "2026-12-14T09:49:59Z", "bad", "UTC")
+            .err()
+            .unwrap();
+        assert!(err.message.contains("bad to instant"), "{}", err.message);
+
+        let bad = "not an instant";
+        assert!(
+            snooze_reminder(&store, 1, "uid", None, bad, "2026-12-14T09:55:00Z")
+                .unwrap_err()
+                .message
+                .contains("bad trigger instant")
+        );
+        assert!(
+            snooze_reminder(&store, 1, "uid", None, "2026-12-14T09:50:00Z", bad)
+                .unwrap_err()
+                .message
+                .contains("bad snooze instant")
+        );
+        assert!(
+            mark_reminder_fired(&store, 1, "uid", None, bad, None)
+                .unwrap_err()
+                .message
+                .contains("bad trigger instant")
+        );
+        assert!(
+            dismiss_reminder(&store, 1, "uid", None, bad)
+                .unwrap_err()
+                .message
+                .contains("bad trigger instant")
+        );
+    }
+
+    #[test]
+    fn reminder_still_planned_handles_missing_calendar_event_and_trigger() {
+        let (_dir, store) = store();
+        let reminder = ReminderView {
+            calendar_id: 1,
+            uid: "missing@tca".into(),
+            recurrence_id: None,
+            trigger_at: "2026-12-14T09:50:00Z".into(),
+            title: "Missing".into(),
+            location: None,
+            meeting_url: None,
+            start_at: None,
+            end_at: None,
+        };
+        assert!(!reminder_still_planned(&store, &reminder, "UTC").unwrap());
+    }
+
+    #[test]
+    fn a_newer_dismiss_keeps_its_record_when_a_firing_is_marked() {
+        let (_dir, store) = store();
+        let account = store
+            .add_account(&NewAccount {
+                base_url: "https://dav.example.org/".into(),
+                username: "me@example.org".into(),
+                email_address: "me@example.org".into(),
+            })
+            .unwrap();
+        let calendar = store.add_calendar(account, "/cal/", "Work").unwrap();
+        let trigger = "2026-12-14T09:50:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_second();
+        store
+            .set_reminder_action(calendar, "a@tca", "", trigger, "dismiss", None)
+            .unwrap();
+        let marked = mark_fired_in(
+            &store,
+            calendar,
+            "a@tca",
+            None,
+            "2026-12-14T09:50:00Z",
+            None,
+        )
+        .unwrap();
+        assert!(matches!(marked, Marked::Kept));
+        assert_eq!(
+            store
+                .reminder_action(calendar, "a@tca", "", trigger)
+                .unwrap()
+                .unwrap()
+                .action,
+            "dismiss"
+        );
+
+        store
+            .set_reminder_action(calendar, "b@tca", "", trigger, "fired", None)
+            .unwrap();
+        let marked = mark_fired_in(
+            &store,
+            calendar,
+            "b@tca",
+            None,
+            "2026-12-14T09:50:00Z",
+            None,
+        )
+        .unwrap();
+        assert!(matches!(marked, Marked::Fired(Some(_))));
+    }
+
+    #[test]
+    fn organizer_scheduling_blocks_and_party_answers_are_read() {
+        let party = |agent: Option<&str>| Party {
+            address: "mailto:chair@example.org".into(),
+            name: None,
+            role: None,
+            partstat: None,
+            schedule_status: None,
+            schedule_agent: agent.map(str::to_owned),
+        };
+        let people = |agent| People {
+            organizer: Some(party(agent)),
+            attendees: vec![],
+        };
+        assert!(organizer_blocks_scheduling(&people(Some("NONE"))).is_some());
+        assert!(organizer_blocks_scheduling(&people(Some("CLIENT"))).is_some());
+        assert!(organizer_blocks_scheduling(&people(Some("SERVER"))).is_none());
+        assert!(organizer_blocks_scheduling(&people(None)).is_none());
+
+        let mut mine = party(None);
+        mine.partstat = Some("ACCEPTED".into());
+        assert!(answered(&mine));
+        mine.partstat = Some("NEEDS-ACTION".into());
+        assert!(!answered(&mine));
+        mine.partstat = None;
+        assert!(!answered(&mine));
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests_more {
+    use super::*;
+    use crate::store::{CalendarId, NewAccount, Store, StoredReminderAction};
+
+    const ALARMED: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+        BEGIN:VEVENT\r\nUID:alarm@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+        DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Alarm\r\n\
+        RRULE:FREQ=DAILY;COUNT=3\r\n\
+        BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+        END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    fn alarmed_store() -> (tempfile::TempDir, Store, CalendarId) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = store
+            .add_account(&NewAccount {
+                base_url: "https://dav.example.org/".into(),
+                username: "me@example.org".into(),
+                email_address: "me@example.org".into(),
+            })
+            .unwrap();
+        let calendar = store.add_calendar(account, "/cal/", "Work").unwrap();
+        store
+            .record_server_copy(
+                calendar,
+                "/cal/alarm.ics",
+                Some("\"1\""),
+                ALARMED.as_bytes(),
+            )
+            .unwrap();
+        (dir, store, calendar)
+    }
+
+    #[test]
+    fn held_back_matches_only_its_own_reminder_and_known_actions() {
+        let action = |kind: &str, snooze_until| StoredReminderAction {
+            calendar: CalendarId::from_raw(1),
+            uid: "a@tca".into(),
+            recurrence_id: String::new(),
+            trigger_at: 100,
+            action: kind.into(),
+            snooze_until,
+        };
+        let to: Timestamp = "2026-12-14T10:00:00Z".parse().unwrap();
+        let at = to.as_second();
+        assert!(held_back(&[action("dismiss", None)], "a@tca", "", 100, to));
+        assert!(held_back(&[action("fired", None)], "a@tca", "", 100, to));
+        assert!(held_back(
+            &[action("snooze", Some(at + 1))],
+            "a@tca",
+            "",
+            100,
+            to
+        ));
+        assert!(!held_back(
+            &[action("snooze", Some(at - 1))],
+            "a@tca",
+            "",
+            100,
+            to
+        ));
+        assert!(!held_back(&[action("other", None)], "a@tca", "", 100, to));
+        assert!(!held_back(&[action("dismiss", None)], "b@tca", "", 100, to));
+        assert!(!held_back(&[action("dismiss", None)], "a@tca", "", 101, to));
+        assert!(!held_back(&[], "a@tca", "", 100, to));
+    }
+
+    #[test]
+    fn categories_are_trimmed_deduplicated_and_refuse_controls() {
+        assert_eq!(categories_of(None).unwrap(), None);
+        assert_eq!(
+            categories_of(Some(&[
+                " Work ".into(),
+                "".into(),
+                "work".into(),
+                "Private".into()
+            ]))
+            .unwrap(),
+            Some(vec!["Work".to_owned(), "Private".to_owned()])
+        );
+        let err = categories_of(Some(&["Bad\nname".into()])).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation);
+    }
+
+    #[test]
+    fn reminder_span_reads_a_series_occurrence_or_the_primary() {
+        let (_dir, store, _calendar) = alarmed_store();
+        let local = store
+            .local_events()
+            .unwrap()
+            .into_iter()
+            .next()
+            .expect("the seeded Event");
+        let to: Timestamp = "2026-12-14T10:00:00Z".parse().unwrap();
+        let span = reminder_span(&local, "", &TimeZone::UTC, to, to).expect("its times");
+        assert_eq!(
+            span.0.as_second(),
+            "2026-12-14T10:00:00Z"
+                .parse::<Timestamp>()
+                .unwrap()
+                .as_second()
+        );
+        assert!(
+            reminder_span(
+                &local,
+                "20261214T100000Z",
+                &TimeZone::UTC,
+                to,
+                to + jiff::SignedDuration::from_hours(1),
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn settling_marks_fired_and_undo_restores_and_reports_store_errors() {
+        let (dir, store, _calendar) = alarmed_store();
+        let source = ReminderSource::read(
+            &store,
+            "2026-12-14T09:49:00Z",
+            "2026-12-14T09:52:00Z",
+            "UTC",
+        )
+        .unwrap();
+        let due = source.due().unwrap();
+        assert_eq!(due.len(), 1);
+        let settled = source.settle(&store, &due[0]).unwrap();
+        assert!(!settled.replaced.is_empty());
+        settled.undo(&store).unwrap();
+
+        let settled = source.settle(&store, &due[0]).unwrap();
+        rusqlite::Connection::open(dir.path().join("tca.db"))
+            .unwrap()
+            .execute_batch("DROP TABLE reminder_actions;")
+            .unwrap();
+        assert!(settled.undo(&store).is_err());
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests_even_more {
+    use super::*;
+    use crate::store::{NewAccount, Store};
+
+    const ALARMED: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+        BEGIN:VEVENT\r\nUID:alarm@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+        DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Alarm\r\n\
+        BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+        END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    fn setup() -> (tempfile::TempDir, Store, CalendarId) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = store
+            .add_account(&NewAccount {
+                base_url: "https://dav.example.org/".into(),
+                username: "me@example.org".into(),
+                email_address: "me@example.org".into(),
+            })
+            .unwrap();
+        store.set_account_scheduling(account, true).unwrap();
+        let calendar = store.add_calendar(account, "/cal/", "Work").unwrap();
+        (dir, store, calendar)
+    }
+
+    #[test]
+    fn free_href_in_with_a_missing_calendar_is_not_found() {
+        let (_dir, store, _calendar) = setup();
+        let err = free_href_in(&store, CalendarId::from_raw(999), "new@tca").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn reminder_span_handles_an_all_day_series_occurrence() {
+        let (_dir, store, calendar) = setup();
+        let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+            BEGIN:VEVENT\r\nUID:day@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART;VALUE=DATE:20261214\r\nDTEND;VALUE=DATE:20261215\r\n\
+            RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Days\r\nEND:VEVENT\r\n\
+            END:VCALENDAR\r\n";
+        store
+            .record_server_copy(calendar, "/cal/day.ics", Some("\"1\""), raw.as_bytes())
+            .unwrap();
+        let local = store.local_events().unwrap().pop().unwrap();
+        let to: Timestamp = "2026-12-14T10:00:00Z".parse().unwrap();
+        let span =
+            reminder_span(&local, "20261215", &TimeZone::UTC, to, to).expect("the second day");
+        assert_eq!(
+            span.0.as_second(),
+            "2026-12-15T00:00:00Z"
+                .parse::<Timestamp>()
+                .unwrap()
+                .as_second()
+        );
+        assert!(
+            reminder_span(&local, "20261220", &TimeZone::UTC, to, to).is_none(),
+            "an Occurrence the rule does not generate has no span"
+        );
+    }
+
+    #[test]
+    fn a_broken_projection_is_logged_and_the_canonical_plan_is_used() {
+        let (dir, store, calendar) = setup();
+        store
+            .record_server_copy(
+                calendar,
+                "/cal/alarm.ics",
+                Some("\"1\""),
+                ALARMED.as_bytes(),
+            )
+            .unwrap();
+        rusqlite::Connection::open(dir.path().join("tca.db"))
+            .unwrap()
+            .execute_batch("DROP TABLE reminder_firings; DROP TABLE reminder_projection_state;")
+            .unwrap();
+        let (source, records) = crate::logging::capture(|| {
+            ReminderSource::read(
+                &store,
+                "2026-12-14T09:49:00Z",
+                "2026-12-14T09:52:00Z",
+                "UTC",
+            )
+            .unwrap()
+        });
+        assert!(records.iter().any(|record| record.level == Level::Warn));
+        assert_eq!(source.due().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_snooze_action_without_an_until_instant_is_skipped() {
+        let (_dir, store, calendar) = setup();
+        store
+            .record_server_copy(
+                calendar,
+                "/cal/alarm.ics",
+                Some("\"1\""),
+                ALARMED.as_bytes(),
+            )
+            .unwrap();
+        let trigger = "2026-12-14T09:50:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_second();
+        store
+            .set_reminder_action(calendar, "alarm@tca", "", trigger, "snooze", None)
+            .unwrap();
+        let source = ReminderSource::read(
+            &store,
+            "2026-12-14T09:49:00Z",
+            "2026-12-14T09:52:00Z",
+            "UTC",
+        )
+        .unwrap();
+        // The untimed Snooze is not delivered, but the ordinary firing stands.
+        assert_eq!(source.due().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_reverted_change_lists_as_reverted() {
+        let (_dir, mut store, calendar) = setup();
+        let change =
+            crate::pending::queue_create(&mut store, calendar, "/cal/new.ics", ALARMED.as_bytes())
+                .unwrap();
+        store.mark_reverted(change).unwrap();
+        let listed = list_pending_changes(&store).unwrap();
+        assert_eq!(listed[0].state, "reverted");
+        assert_eq!(listed[0].conflict_reason, None);
+    }
+
+    #[test]
+    fn a_reply_from_an_attendee_whose_client_schedules_is_refused() {
+        let (_dir, mut store, calendar) = setup();
+        let raw = ALARMED
+            .replace(
+                "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n",
+                "",
+            )
+            .replace(
+                "UID:alarm@tca\r\n",
+                "UID:alarm@tca\r\n\
+                ORGANIZER:mailto:chair@example.org\r\n\
+                ATTENDEE;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=CLIENT:mailto:me@example.org\r\n",
+            );
+        store
+            .record_server_copy(calendar, "/cal/invite.ics", Some("\"1\""), raw.as_bytes())
+            .unwrap();
+        let id = OccurrenceId {
+            calendar_id: calendar.raw(),
+            uid: "alarm@tca".into(),
+            recurrence_id: None,
+        };
+        let err = reply_event(&mut store, &id, Partstat::Accepted, Scope::All, "UTC").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::ReadOnly);
+        assert!(
+            err.message.contains("asks the calendar client"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn a_declined_invitation_is_not_still_planned() {
+        let (_dir, store, calendar) = setup();
+        let raw = ALARMED.replace(
+            "UID:alarm@tca\r\n",
+            "UID:alarm@tca\r\n\
+             ORGANIZER:mailto:chair@example.org\r\n\
+             ATTENDEE;PARTSTAT=DECLINED:mailto:me@example.org\r\n",
+        );
+        store
+            .record_server_copy(calendar, "/cal/alarm.ics", Some("\"1\""), raw.as_bytes())
+            .unwrap();
+        let reminder = ReminderView {
+            calendar_id: calendar.raw(),
+            uid: "alarm@tca".into(),
+            recurrence_id: None,
+            trigger_at: "2026-12-14T09:50:00Z".into(),
+            title: "Alarm".into(),
+            location: None,
+            meeting_url: None,
+            start_at: None,
+            end_at: None,
+        };
+        assert!(!reminder_still_planned(&store, &reminder, "UTC").unwrap());
+    }
+
+    #[test]
+    fn answer_stored_handles_a_missing_server_copy() {
+        let (_dir, mut store, calendar) = setup();
+        let raw = ALARMED.replace(
+            "UID:alarm@tca\r\n",
+            "UID:alarm@tca\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.org\r\n",
+        );
+        store
+            .record_local_copy(calendar, "/cal/alarm.ics", raw.as_bytes())
+            .unwrap();
+        let local = store.local_events().unwrap().pop().unwrap();
+        assert!(answer_stored(&store, &local, "mailto:me@example.org", "ACCEPTED", "").unwrap());
+        store.remove_resource(calendar, "/cal/alarm.ics").unwrap();
+        // A missing copy is not an error, just not stored.
+        assert!(!answer_stored(&store, &local, "mailto:me@example.org", "ACCEPTED", "").unwrap());
+    }
+}

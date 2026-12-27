@@ -786,3 +786,84 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn setup_errors_describe_and_convert_from_every_source() {
+        assert!(
+            SetupError::Keyring("locked".into())
+                .to_string()
+                .contains("locked")
+        );
+        let store = SetupError::from(StoreError::NotALocalRow("row".into()));
+        assert!(store.to_string().contains("row"));
+        assert_eq!(
+            ApiError::from(SetupError::Keyring("x".into())).kind,
+            ErrorKind::Internal
+        );
+        assert_eq!(
+            ApiError::from(SetupError::from(StoreError::NotALocalRow("x".into()))).kind,
+            ErrorKind::Internal
+        );
+
+        let unauthorized = SetupError::from(DavError::Unauthorized);
+        assert!(matches!(unauthorized, SetupError::WrongLogin));
+        let server = SetupError::from(DavError::Unexpected("boom".into()));
+        assert!(matches!(&server, SetupError::Server(message) if message == "boom"));
+        assert_eq!(ApiError::from(server).kind, ErrorKind::Network);
+
+        assert!(matches!(
+            SetupError::from(keyring_core::Error::NoStorageAccess("locked".into())),
+            SetupError::NoKeyring
+        ));
+        let other_keyring = SetupError::from(keyring_core::Error::NoEntry);
+        assert!(matches!(other_keyring, SetupError::Keyring(_)));
+        assert_eq!(Sanitized::kind(&other_keyring), "keyring");
+        assert_eq!(Sanitized::kind(&store), "store");
+        assert_eq!(Sanitized::status(&SetupError::WrongLogin), Some(401));
+        assert_eq!(Sanitized::status(&SetupError::NoKeyring), None);
+
+        let _ = AccountSetup::with_default_keyring("com.example.test");
+    }
+
+    #[test]
+    fn checked_url_handles_parser_credentials_and_unsupported_hosts() {
+        let sneaky = checked_url("https:/user:secret@example.org/").unwrap_err();
+        assert!(matches!(sneaky, SetupError::CredentialsInUrl), "{sneaky:?}");
+        let no_host = checked_url("mailto:user@example.org").unwrap_err();
+        assert!(
+            matches!(no_host, SetupError::InvalidAddress(_)),
+            "{no_host:?}"
+        );
+        assert!(!is_local(&Url::parse("mailto:user@example.org").unwrap()));
+    }
+
+    #[test]
+    fn every_setup_error_has_a_kind() {
+        let errors = [
+            SetupError::InvalidAddress("url".into()),
+            SetupError::Insecure("http://example.org".into()),
+            SetupError::CredentialsInUrl,
+            SetupError::NoKeyring,
+            SetupError::NeedsServerUrl {
+                tried: vec!["https://example.org".into()],
+            },
+            SetupError::WrongLogin,
+            SetupError::NoCalendars("https://example.org".into()),
+            SetupError::NoEmailAddress,
+            SetupError::InvalidEmailAddress("bad".into()),
+            SetupError::AccountExists,
+            SetupError::UnknownAccount,
+            SetupError::Server("down".into()),
+            SetupError::Keyring("locked".into()),
+            SetupError::Store(StoreError::NotALocalRow("row".into())),
+        ];
+        for error in &errors {
+            assert!(!error.to_string().is_empty());
+            assert!(!Sanitized::kind(error).is_empty());
+        }
+    }
+}

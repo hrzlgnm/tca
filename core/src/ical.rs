@@ -7102,3 +7102,932 @@ END:VEVENT\r\n",
         ));
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn edit_and_split_errors_describe_every_variant() {
+        for err in [
+            EditError::AttendeeGone,
+            EditError::NotTimed,
+            EditError::NotSeries,
+            EditError::OccurrenceGone,
+            EditError::UnsupportedRuleShift,
+            EditError::UnrepresentableSeriesStart,
+            EditError::SeriesKindChange,
+            EditError::BadRecurrence,
+            EditError::RecurrenceBeforeStart,
+            EditError::RecurrenceOnOccurrence,
+        ] {
+            assert!(!err.to_string().is_empty());
+        }
+        for err in [
+            SplitError::NotSeries,
+            SplitError::BadCut,
+            SplitError::CutGone,
+            SplitError::UnresolvedZone,
+        ] {
+            assert!(!err.to_string().is_empty());
+        }
+    }
+
+    #[test]
+    fn relative_triggers_read_weeks_days_hours_minutes_seconds_and_refuse_junk() {
+        assert_eq!(parse_relative_trigger("-P1W"), Some(10080));
+        assert_eq!(parse_relative_trigger("-P1DT1H"), Some(1500));
+        assert_eq!(parse_relative_trigger("-PT15M"), Some(15));
+        assert_eq!(parse_relative_trigger("-PT90S"), Some(1));
+        assert_eq!(parse_relative_trigger("PT30S"), Some(0));
+        assert_eq!(parse_relative_trigger("P"), Some(0));
+        assert_eq!(parse_relative_trigger("P1X"), None);
+        assert_eq!(parse_relative_trigger("nonsense"), None);
+        assert_eq!(parse_relative_trigger("--PT5M"), Some(5));
+    }
+
+    #[test]
+    fn text_unescaping_handles_known_and_unknown_escapes() {
+        assert_eq!(unescape_text(r"a\nb\Nc\;d\,e\\f"), "a\nb\nc;d,e\\f");
+        assert_eq!(unescape_text(r"keep\xand\"), r"keep\xand\");
+    }
+
+    #[test]
+    fn ordinal_suffixes_and_weekdays_map_round_trip() {
+        let suffixes = [
+            (1, "st"),
+            (2, "nd"),
+            (3, "rd"),
+            (4, "th"),
+            (11, "th"),
+            (12, "th"),
+            (13, "th"),
+            (21, "st"),
+            (22, "nd"),
+            (23, "rd"),
+            (101, "st"),
+            (111, "th"),
+            (-1, "st"),
+            (-11, "th"),
+            (-12, "th"),
+            (-13, "th"),
+        ];
+        for (ordinal, expected) in suffixes {
+            assert_eq!(ordinal_suffix(ordinal), expected, "{ordinal}");
+        }
+        let weekdays = [
+            IcalRecurWeekday::Monday,
+            IcalRecurWeekday::Tuesday,
+            IcalRecurWeekday::Wednesday,
+            IcalRecurWeekday::Thursday,
+            IcalRecurWeekday::Friday,
+            IcalRecurWeekday::Saturday,
+            IcalRecurWeekday::Sunday,
+        ];
+        for (index, weekday) in weekdays.into_iter().enumerate() {
+            assert_eq!(iso_of(weekday), index as u8 + 1);
+            assert_eq!(weekday_of_iso(index as u8 + 1), weekday);
+            assert!(!weekday_name(weekday).is_empty());
+        }
+        assert_eq!(pretty_date("2026-12-05"), "5 Dec 2026");
+        assert_eq!(pretty_date("short"), "short");
+        assert_eq!(pretty_date("not-a-date"), "date  not");
+    }
+
+    #[test]
+    fn moz_lastack_takes_the_latest_readable_acknowledgement() {
+        let expected = "2026-12-14T10:00:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_second();
+        assert_eq!(
+            moz_lastack(
+                b"X-MOZ-LASTACK:20261214T095000Z\r\n\
+                  X-MOZ-LASTACK:20261214T100000Z\r\n\
+                  X-MOZ-LASTACK:not-a-time\r\n\
+                  X-OTHER:20261214T110000Z\r\n"
+            ),
+            Some(expected)
+        );
+        assert_eq!(moz_lastack(b"X-OTHER:20261214T100000Z\r\n"), None);
+    }
+
+    #[test]
+    fn a_firing_is_filtered_before_it_becomes_a_reminder() {
+        let firing = |repeat, action: Option<&str>, acknowledged, instant| IcalAlarmFiring {
+            alarm: 0,
+            uid: None,
+            over: None,
+            occurrence: None,
+            repeat,
+            action: action.map(str::to_owned),
+            instant,
+            acknowledged,
+        };
+        let summaries = Summaries {
+            series: "Series",
+            overrides: Vec::new(),
+        };
+        let zone = ical::recur::set::IcalRecurZone::default();
+        let at = |seconds| Timestamp::from_second(seconds).unwrap();
+        let instant = at(1_700_000_000).as_second();
+
+        assert!(
+            reminder_of(
+                &firing(1, None, None, instant),
+                &summaries,
+                None,
+                false,
+                &zone
+            )
+            .is_none()
+        );
+        assert!(
+            reminder_of(
+                &firing(0, Some("EMAIL"), None, instant),
+                &summaries,
+                None,
+                false,
+                &zone
+            )
+            .is_none()
+        );
+        assert!(
+            reminder_of(
+                &firing(0, None, Some(instant), instant),
+                &summaries,
+                None,
+                false,
+                &zone
+            )
+            .is_none()
+        );
+        assert!(
+            reminder_of(
+                &firing(0, None, None, instant),
+                &summaries,
+                Some(instant),
+                false,
+                &zone
+            )
+            .is_none()
+        );
+        let kept = reminder_of(
+            &firing(0, Some("DISPLAY"), None, instant),
+            &summaries,
+            Some(instant - 1),
+            false,
+            &zone,
+        )
+        .expect("a display firing is kept");
+        assert_eq!(kept.at, at(instant));
+        assert_eq!(kept.summary, "Series");
+    }
+
+    #[test]
+    fn recurrence_view_words_custom_rules_extra_dates_and_exclusions() {
+        let event = |body: &str| {
+            EventResource::parse(format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:r@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+                 DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\n{body}\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            ))
+            .unwrap()
+        };
+
+        let custom = event("RRULE:FREQ=BOGUS\r\n").recurrence_view(None);
+        assert_eq!(custom.kind, RecurrenceKind::Custom);
+        assert!(
+            custom.summary.starts_with("Custom repeat ("),
+            "{}",
+            custom.summary
+        );
+
+        let extra = event("RDATE:20261216T100000Z,20261218T100000Z\r\nEXDATE:20261217T100000Z\r\n")
+            .recurrence_view(None);
+        assert_eq!(extra.kind, RecurrenceKind::Custom);
+        assert_eq!(
+            extra.summary,
+            "No repeat rule, plus 2 extra dates, 1 excluded"
+        );
+
+        let editable = event("RRULE:FREQ=DAILY;COUNT=3\r\n").recurrence_view(None);
+        assert_eq!(editable.kind, RecurrenceKind::Editable);
+        assert!(editable.rule.is_some());
+    }
+
+    #[test]
+    fn search_span_gives_up_on_malformed_or_unbounded_rdate_values() {
+        let event = |rdate: &str| {
+            EventResource::parse(format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+                 DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\n\
+                 RDATE:{rdate}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            ))
+            .unwrap()
+        };
+        for value in [
+            "2026121",
+            "notadate",
+            "20261214/P1X",
+            "20261214/P1M",
+            "20261214/notadate",
+        ] {
+            assert_eq!(event(value).search_span(), SearchSpan::UNBOUNDED, "{value}");
+        }
+        let bounded = event("20261220/20261221");
+        assert!(bounded.search_span().overlaps(
+            &(Timestamp::from_second(1_798_000_000).unwrap()
+                ..Timestamp::from_second(1_799_000_000).unwrap())
+        ));
+    }
+
+    #[test]
+    fn import_and_feed_snapshots_name_non_event_components_and_refuse_messages() {
+        let file = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+            BEGIN:VEVENT\r\nUID:e@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Event\r\n\
+            END:VEVENT\r\n\
+            BEGIN:VTODO\r\nUID:t@tca\r\nSUMMARY:Task\r\nEND:VTODO\r\n\
+            BEGIN:VJOURNAL\r\nUID:j@tca\r\nSUMMARY:Journal\r\nEND:VJOURNAL\r\n\
+            BEGIN:VFREEBUSY\r\nUID:f@tca\r\nEND:VFREEBUSY\r\n\
+            BEGIN:VUNKNOWN\r\nUID:u@tca\r\nEND:VUNKNOWN\r\n\
+            END:VCALENDAR\r\n";
+        let import = import_calendar(file.as_bytes()).unwrap();
+        assert_eq!(import.events.len(), 1);
+        let reasons: Vec<_> = import
+            .skipped
+            .iter()
+            .map(|skip| skip.reason.as_str())
+            .collect();
+        assert!(reasons.contains(&"a task can't be imported"), "{reasons:?}");
+        assert!(
+            reasons.contains(&"a journal entry can't be imported"),
+            "{reasons:?}"
+        );
+        assert!(
+            reasons.contains(&"free/busy data can't be imported"),
+            "{reasons:?}"
+        );
+        assert!(
+            reasons.contains(&"a VUNKNOWN component can't be imported"),
+            "{reasons:?}"
+        );
+
+        let message = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+            METHOD:CANCEL\r\nBEGIN:VEVENT\r\nUID:e@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert!(matches!(
+            feed_snapshot(message.as_bytes()),
+            Err(SnapshotError::Message(method)) if method == "CANCEL"
+        ));
+    }
+
+    #[test]
+    fn an_invitation_to_a_single_occurrence_without_a_primary_reports_none() {
+        let event = EventResource::parse(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             BEGIN:VEVENT\r\nUID:o@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             RECURRENCE-ID:20261214T100000Z\r\n\
+             DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n",
+        )
+        .unwrap();
+        let view = event.recurrence_view(None);
+        assert_eq!(view.kind, RecurrenceKind::None);
+        assert_eq!(view.effective_weekdays, None);
+    }
+}
+
+#[cfg(test)]
+mod edit_coverage_tests {
+    use super::*;
+
+    fn event(body: &str) -> EventResource {
+        EventResource::parse(format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             BEGIN:VEVENT\r\nUID:e@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Event\r\n\
+             {body}END:VEVENT\r\nEND:VCALENDAR\r\n"
+        ))
+        .unwrap()
+    }
+
+    fn series() -> EventResource {
+        event("RRULE:FREQ=DAILY;COUNT=3\r\n")
+    }
+
+    #[test]
+    fn composing_refuses_out_of_range_times_and_bad_all_day_dates() {
+        let stamp = "2026-12-14T10:00:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_second();
+        let bad_time = EventResource::compose(
+            "c@tca",
+            stamp,
+            &Changes {
+                times: Some((i64::MAX, i64::MAX)),
+                ..Default::default()
+            },
+            "UTC",
+        );
+        assert!(bad_time.is_err());
+        let bad_date = EventResource::compose_all_day(
+            "c@tca",
+            stamp,
+            &Changes::default(),
+            "not-a-date",
+            "2026-12-15",
+        );
+        assert!(bad_date.is_err());
+        let fine = EventResource::compose_all_day(
+            "c@tca",
+            stamp,
+            &Changes::default(),
+            "2026-12-14",
+            "2026-12-15",
+        )
+        .unwrap();
+        assert!(String::from_utf8(fine).unwrap().contains("VALUE=DATE"));
+    }
+
+    #[test]
+    fn updating_timed_and_all_day_events_with_duration_writes_an_end() {
+        let timed = EventResource::parse(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             BEGIN:VEVENT\r\nUID:d@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:20261214T100000Z\r\nDURATION:PT1H\r\nSUMMARY:Timed\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n",
+        )
+        .unwrap();
+        let mut edited = timed.clone();
+        edited
+            .try_apply(&Edit::Update(Changes {
+                times: Some((
+                    "2026-12-14T10:00:00Z"
+                        .parse::<Timestamp>()
+                        .unwrap()
+                        .as_second(),
+                    "2026-12-14T11:30:00Z"
+                        .parse::<Timestamp>()
+                        .unwrap()
+                        .as_second(),
+                )),
+                ..Default::default()
+            }))
+            .unwrap();
+        let text = String::from_utf8(edited.to_bytes()).unwrap();
+        assert!(text.contains("DURATION:PT5400S"), "{text}");
+
+        let all_day = EventResource::parse(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             BEGIN:VEVENT\r\nUID:a@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART;VALUE=DATE:20261214\r\nDURATION:P1D\r\nSUMMARY:All day\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n",
+        )
+        .unwrap();
+        let mut edited = all_day.clone();
+        edited
+            .try_apply(&Edit::Update(Changes {
+                times: Some((
+                    "2026-12-14T00:00:00Z"
+                        .parse::<Timestamp>()
+                        .unwrap()
+                        .as_second(),
+                    "2026-12-16T00:00:00Z"
+                        .parse::<Timestamp>()
+                        .unwrap()
+                        .as_second(),
+                )),
+                all_day: true,
+                ..Default::default()
+            }))
+            .unwrap();
+        let text = String::from_utf8(edited.to_bytes()).unwrap();
+        assert!(text.contains("DURATION:P2D"), "{text}");
+    }
+
+    #[test]
+    fn override_and_exclusion_refusals_cover_their_errors() {
+        let mut s = series();
+        assert_eq!(
+            s.apply_override(
+                "20261215T100000Z",
+                &Changes {
+                    kind: Some(Kind::AllDay),
+                    ..Default::default()
+                }
+            ),
+            Err(EditError::SeriesKindChange)
+        );
+        assert_eq!(
+            s.apply_override(
+                "20261215T100000Z",
+                &Changes {
+                    recurrence: Some(RecurrenceChange::Remove),
+                    ..Default::default()
+                }
+            ),
+            Err(EditError::RecurrenceOnOccurrence)
+        );
+        assert_eq!(
+            s.apply_override(
+                "20261215T100000Z",
+                &Changes {
+                    times: Some((0, 86_400)),
+                    all_day: true,
+                    ..Default::default()
+                }
+            ),
+            Err(EditError::NotTimed)
+        );
+        assert_eq!(
+            s.apply_override("not-a-time", &Changes::default()),
+            Err(EditError::NotTimed)
+        );
+
+        assert_eq!(s.drop_override("not-a-time"), Err(EditError::NotTimed));
+        assert_eq!(s.exclude_occurrence("not-a-time"), Err(EditError::NotTimed));
+        assert_eq!(s.truncate_at("not-a-time"), Err(SplitError::BadCut));
+        assert_eq!(s.ends_before("not-a-time"), Err(SplitError::BadCut));
+        assert_eq!(s.truncate_bound("not-a-time"), Err(SplitError::BadCut));
+        assert_eq!(
+            s.split_tail("not-a-time", "tail@tca"),
+            Err(SplitError::BadCut)
+        );
+
+        let mut one_off = event("");
+        assert_eq!(
+            one_off.truncate_at("20261214T100000Z"),
+            Err(SplitError::NotSeries)
+        );
+        assert_eq!(
+            one_off.split_tail("20261214T100000Z", "tail@tca"),
+            Err(SplitError::NotSeries)
+        );
+
+        let mut unresolved = EventResource::parse(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART;TZID=No/Such:20261214T100000\r\nDTEND;TZID=No/Such:20261214T110000\r\n\
+             RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Unresolved\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            unresolved.ends_before("20261215T100000"),
+            Err(SplitError::UnresolvedZone)
+        );
+        assert_eq!(
+            unresolved.truncate_at("20261215T100000"),
+            Err(SplitError::UnresolvedZone)
+        );
+    }
+
+    #[test]
+    fn retiming_a_tail_covers_kind_change_bad_cut_and_overrides() {
+        let s = series();
+        let mut tail =
+            EventResource::parse(s.split_tail("20261215T100000Z", "tail@tca").unwrap()).unwrap();
+        assert_eq!(
+            s.retime_tail(
+                &mut tail,
+                "20261215T100000Z",
+                &Changes {
+                    kind: Some(Kind::AllDay),
+                    times: Some((0, 86_400)),
+                    ..Default::default()
+                }
+            ),
+            Err(EditError::SeriesKindChange)
+        );
+        assert_eq!(
+            s.retime_tail(
+                &mut tail,
+                "not-a-time",
+                &Changes {
+                    times: Some((0, 3600)),
+                    ..Default::default()
+                }
+            ),
+            Err(EditError::NotTimed)
+        );
+        s.retime_tail(
+            &mut tail,
+            "20261215T100000Z",
+            &Changes {
+                times: Some((
+                    "2026-12-15T11:00:00Z"
+                        .parse::<Timestamp>()
+                        .unwrap()
+                        .as_second(),
+                    "2026-12-15T12:00:00Z"
+                        .parse::<Timestamp>()
+                        .unwrap()
+                        .as_second(),
+                )),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let text = String::from_utf8(tail.to_bytes()).unwrap();
+        assert!(text.contains("20261215T110000Z"), "{text}");
+    }
+
+    #[test]
+    fn setting_reminders_replaces_missing_and_unsupported_actions() {
+        let mut alarm = event(
+            "BEGIN:VALARM\r\nDESCRIPTION:No action\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n\
+             BEGIN:VALARM\r\nACTION:EMAIL\r\nDESCRIPTION:Mail\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n",
+        );
+        alarm
+            .try_apply(&Edit::Update(Changes {
+                reminders: Some(vec![7, -3]),
+                ..Default::default()
+            }))
+            .unwrap();
+        assert_eq!(alarm.reminder_offsets(""), vec![-3, 7]);
+        assert!(
+            String::from_utf8(alarm.to_bytes())
+                .unwrap()
+                .contains("ACTION:EMAIL")
+        );
+    }
+
+    #[test]
+    fn updating_attendees_roles_and_resending_sets_schedule_params() {
+        let mut invited = event(
+            "ORGANIZER:mailto:me@example.org\r\n\
+             ATTENDEE;CN=Ann;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;SCHEDULE-STATUS=2.0:mailto:ann@example.org\r\n",
+        );
+        invited
+            .try_apply(&Edit::Update(Changes {
+                attendees: vec![AttendeeChange::Update {
+                    address: "ann@example.org".into(),
+                    name: Some("Ann".into()),
+                    role: Some(AttendeeRole::Optional),
+                }],
+                ..Default::default()
+            }))
+            .unwrap();
+        let text = String::from_utf8(invited.to_bytes()).unwrap();
+        assert!(text.contains("ROLE=OPT-PARTICIPANT"), "{text}");
+
+        invited
+            .try_apply(&Edit::Update(Changes {
+                attendees: vec![AttendeeChange::Resend {
+                    address: "ann@example.org".into(),
+                }],
+                ..Default::default()
+            }))
+            .unwrap();
+        let text = String::from_utf8(invited.to_bytes())
+            .unwrap()
+            .replace("\r\n ", "");
+        assert!(text.contains("SCHEDULE-FORCE-SEND=REQUEST"), "{text}");
+        assert!(!text.contains("SCHEDULE-STATUS"), "{text}");
+    }
+
+    #[test]
+    fn recurrence_view_words_monthly_and_yearly_until_and_custom_weekdays() {
+        let monthly = event("RRULE:FREQ=MONTHLY;BYMONTHDAY=15;UNTIL=20261215T100000Z\r\n");
+        let view = monthly.recurrence_view(None);
+        assert!(view.summary.contains("Monthly"), "{}", view.summary);
+        let yearly = event("RRULE:FREQ=YEARLY;UNTIL=20271215T100000Z\r\n");
+        let view = yearly.recurrence_view(None);
+        assert!(view.summary.contains("Yearly"), "{}", view.summary);
+        let weekly = event("RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR\r\n");
+        let view = weekly.recurrence_view(None);
+        assert_eq!(view.kind, RecurrenceKind::Editable);
+    }
+}
+
+#[cfg(test)]
+mod more_coverage_tests {
+    use super::*;
+
+    fn ics(body: &str) -> EventResource {
+        EventResource::parse(format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             {body}END:VCALENDAR\r\n"
+        ))
+        .unwrap()
+    }
+
+    fn at(text: &str) -> Timestamp {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn calendar_reminders_fire_for_timed_floating_all_day_and_silenced_events() {
+        let window = at("2026-12-14T09:54:59Z")..at("2026-12-14T09:55:01Z");
+        let timed = ics("BEGIN:VEVENT\r\nUID:t@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Timed\r\nEND:VEVENT\r\n");
+        let calendar = CalendarReminder {
+            timed: Some(5),
+            all_day: Some(60),
+            silenced: false,
+        };
+        let fired = timed.reminders_with_calendar(window.clone(), &TimeZone::UTC, calendar);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].at, at("2026-12-14T09:55:00Z"));
+        let clocked =
+            timed.reminders_with_calendar_clocked(window.clone(), &TimeZone::UTC, calendar);
+        assert_eq!(clocked[0].wall, None);
+
+        let floating = ics("BEGIN:VEVENT\r\nUID:f@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T100000\r\nDTEND:20261214T110000\r\nSUMMARY:Floating\r\nEND:VEVENT\r\n");
+        let fired = floating.reminders_clocked(window.clone(), &TimeZone::UTC);
+        assert!(fired.is_empty());
+        let fired =
+            floating.reminders_with_calendar_clocked(window.clone(), &TimeZone::UTC, calendar);
+        assert_eq!(fired.len(), 1);
+        assert!(fired[0].wall.is_some());
+
+        let all_day = ics("BEGIN:VEVENT\r\nUID:a@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART;VALUE=DATE:20261215\r\nDTEND;VALUE=DATE:20261216\r\nSUMMARY:Day\r\nEND:VEVENT\r\n");
+        let day_window = at("2026-12-14T22:59:59Z")..at("2026-12-14T23:00:01Z");
+        assert_eq!(
+            all_day
+                .reminders_with_calendar(day_window, &TimeZone::UTC, calendar)
+                .len(),
+            1
+        );
+
+        let alarmed = ics(
+            "BEGIN:VEVENT\r\nUID:alarm@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Alarm\r\n\
+            BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\nEND:VEVENT\r\n",
+        );
+        let alarm_window = at("2026-12-14T09:49:59Z")..at("2026-12-14T09:50:01Z");
+        let own = alarmed.reminders_with_calendar(alarm_window, &TimeZone::UTC, calendar);
+        assert_eq!(own[0].at, at("2026-12-14T09:50:00Z"));
+        let silenced = CalendarReminder {
+            silenced: true,
+            ..calendar
+        };
+        let replaced = alarmed.reminders_with_calendar(window, &TimeZone::UTC, silenced);
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(replaced[0].at, at("2026-12-14T09:55:00Z"));
+    }
+
+    #[test]
+    fn reminder_plans_prefer_alarms_unless_silenced_or_absent() {
+        let alarmed = ics("BEGIN:VEVENT\r\nUID:a@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Alarm\r\n\
+            BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\nEND:VEVENT\r\n");
+        let calendar = CalendarReminder {
+            timed: Some(5),
+            all_day: Some(60),
+            silenced: false,
+        };
+        let plan = alarmed.reminder_plan("", false, calendar);
+        assert_eq!(plan.len(), 1);
+        assert!(!plan[0].from_calendar);
+        let plan = alarmed.reminder_plan(
+            "",
+            false,
+            CalendarReminder {
+                silenced: true,
+                ..calendar
+            },
+        );
+        assert_eq!(plan[0].minutes, 5);
+        assert!(plan[0].from_calendar);
+        let plain = ics("BEGIN:VEVENT\r\nUID:p@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Plain\r\nEND:VEVENT\r\n");
+        let plan = plain.reminder_plan("", true, calendar);
+        assert_eq!(plan[0].minutes, 60);
+        assert!(plan[0].from_calendar);
+    }
+
+    #[test]
+    fn frequency_names_and_wall_helpers_cover_their_fallbacks() {
+        assert_eq!(RecurrenceFrequency::Yearly.as_ical(), "YEARLY");
+        assert_eq!(
+            wall_of(&TimeZone::UTC, at("2026-12-14T10:00:00Z")),
+            at("2026-12-14T10:00:00Z").as_second()
+        );
+        assert_eq!(
+            wall_of(
+                &TimeZone::get("Europe/Berlin").unwrap(),
+                at("2026-12-14T10:00:00Z")
+            ),
+            at("2026-12-14T10:00:00Z").as_second() + 3600
+        );
+    }
+
+    #[test]
+    fn search_span_refuses_missing_start_and_bare_periods_and_import_skips_journal_only() {
+        let no_start = ics(
+            "BEGIN:VEVENT\r\nUID:n@tca\r\nDTSTAMP:20261201T000000Z\r\nSUMMARY:No start\r\nEND:VEVENT\r\n",
+        );
+        assert_eq!(no_start.search_span(), SearchSpan::UNBOUNDED);
+        let bare_period = ics("BEGIN:VEVENT\r\nUID:p@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nRDATE:20261214/1234567\r\n\
+            SUMMARY:Bare\r\nEND:VEVENT\r\n");
+        assert_eq!(bare_period.search_span(), SearchSpan::UNBOUNDED);
+
+        let journal = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+            BEGIN:VJOURNAL\r\nUID:j@tca\r\nSUMMARY:Journal\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n";
+        let import = import_calendar(journal.as_bytes()).unwrap();
+        assert!(import.events.is_empty());
+        assert_eq!(import.skipped[0].reason, "The file holds no Events");
+    }
+}
+
+#[cfg(test)]
+mod more_edit_coverage_tests {
+    use super::*;
+
+    fn parse(body: &str) -> EventResource {
+        EventResource::parse(format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             {body}END:VCALENDAR\r\n"
+        ))
+        .unwrap()
+    }
+
+    const SERIES: &str = "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+        DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Series\r\n\
+        RRULE:FREQ=DAILY;COUNT=4\r\nEND:VEVENT\r\n";
+
+    #[test]
+    fn kind_switch_errors_are_reported_for_series_and_bare_events() {
+        let mut series = parse(SERIES);
+        let start = "2026-12-14T10:00:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_second();
+        let end = "2026-12-14T11:00:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_second();
+        assert_eq!(
+            series.try_apply(&Edit::Update(Changes {
+                kind: Some(Kind::Timed("UTC".into())),
+                times: Some((start, end)),
+                ..Default::default()
+            })),
+            Err(EditError::SeriesKindChange)
+        );
+
+        let mut no_start = parse(
+            "BEGIN:VEVENT\r\nUID:n@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            SUMMARY:No start\r\nEND:VEVENT\r\n",
+        );
+        assert_eq!(
+            no_start.try_apply(&Edit::Update(Changes {
+                kind: Some(Kind::Timed("UTC".into())),
+                times: Some((start, end)),
+                ..Default::default()
+            })),
+            Err(EditError::NotTimed)
+        );
+
+        let mut all_day = parse(
+            "BEGIN:VEVENT\r\nUID:d@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART;VALUE=DATE:20261214\r\nDTEND;VALUE=DATE:20261215\r\nSUMMARY:Day\r\n\
+            END:VEVENT\r\n",
+        );
+        assert_eq!(
+            all_day.try_apply(&Edit::Update(Changes {
+                times: Some((start + 60, end + 60)),
+                all_day: true,
+                ..Default::default()
+            })),
+            Err(EditError::NotTimed)
+        );
+    }
+
+    #[test]
+    fn shifting_a_series_moves_rdate_periods_and_durations() {
+        let mut series = parse(
+            "BEGIN:VEVENT\r\nUID:r@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:RDates\r\n\
+            RRULE:FREQ=DAILY;COUNT=2\r\n\
+            RDATE:20261220T100000Z/20261221T100000Z\r\n\
+            RDATE:20261222T100000Z/PT1H\r\nEND:VEVENT\r\n",
+        );
+        let start = "2026-12-14T11:00:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_second();
+        let end = "2026-12-14T12:00:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_second();
+        series
+            .try_apply(&Edit::Update(Changes {
+                times: Some((start, end)),
+                ..Default::default()
+            }))
+            .unwrap();
+        let text = String::from_utf8(series.to_bytes()).unwrap();
+        assert!(text.contains("20261220T110000Z/20261221T110000Z"), "{text}");
+        assert!(text.contains("20261222T110000/PT1H"), "{text}");
+    }
+
+    #[test]
+    fn an_override_can_be_dropped_and_a_series_can_be_truncated_and_split() {
+        let mut series = parse(SERIES);
+        series
+            .apply_override(
+                "20261215T100000Z",
+                &Changes {
+                    summary: Some("Changed".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(
+            String::from_utf8(series.to_bytes())
+                .unwrap()
+                .contains("RECURRENCE-ID:20261215T100000Z")
+        );
+        series.drop_override("20261215T100000Z").unwrap();
+        assert!(
+            !String::from_utf8(series.to_bytes())
+                .unwrap()
+                .contains("RECURRENCE-ID")
+        );
+
+        let mut to_truncate = parse(SERIES);
+        to_truncate.truncate_at("20261216T100000Z").unwrap();
+        assert_eq!(
+            to_truncate
+                .placed(
+                    "2026-12-13T00:00:00Z".parse().unwrap()
+                        .."2026-12-20T00:00:00Z".parse().unwrap(),
+                    &TimeZone::UTC
+                )
+                .len(),
+            2
+        );
+
+        let tail = series.split_tail("20261216T100000Z", "tail@tca").unwrap();
+        assert!(String::from_utf8(tail).unwrap().contains("UID:tail@tca"));
+    }
+
+    #[test]
+    fn meeting_links_are_found_in_text_and_plain_urls_are_not_meetings() {
+        let with_meeting = parse(
+            "BEGIN:VEVENT\r\nUID:m@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Meeting\r\n\
+            DESCRIPTION:Join <https://meet.jit.si/team-standup>.\r\nEND:VEVENT\r\n",
+        );
+        assert_eq!(
+            with_meeting.meeting_url("").as_deref(),
+            Some("https://meet.jit.si/team-standup")
+        );
+        let plain = parse(
+            "BEGIN:VEVENT\r\nUID:p@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Plain\r\n\
+            DESCRIPTION:See https://example.org/docs.\r\nEND:VEVENT\r\n",
+        );
+        assert_eq!(plain.meeting_url(""), None);
+    }
+
+    #[test]
+    fn override_standing_checks_refuse_an_excluded_occurrence() {
+        let mut series = parse(SERIES);
+        series.exclude_occurrence("20261215T100000Z").unwrap();
+        let err = series
+            .apply_override(
+                "20261215T100000Z",
+                &Changes {
+                    summary: Some("Hidden".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err, EditError::OccurrenceGone);
+    }
+
+    #[test]
+    fn update_with_a_duration_or_without_dtend_keeps_seconds() {
+        let mut timed = parse(
+            "BEGIN:VEVENT\r\nUID:t@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T100000Z\r\nSUMMARY:Running\r\nEND:VEVENT\r\n",
+        );
+        let start = "2026-12-14T10:30:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_second();
+        let end = "2026-12-14T11:00:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_second();
+        timed
+            .try_apply(&Edit::Update(Changes {
+                times: Some((start, end)),
+                ..Default::default()
+            }))
+            .unwrap();
+        let text = String::from_utf8(timed.to_bytes()).unwrap();
+        assert!(text.contains("PT1800S"), "{text}");
+    }
+}

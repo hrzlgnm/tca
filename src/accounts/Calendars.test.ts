@@ -1027,3 +1027,81 @@ test('the custom All-day fields read "day before" for one day', async () => {
     expect(wording()?.trim().startsWith(text)).toBe(true)
   }
 })
+
+test('the Default Reminder summary covers invalid, zero, negative and multi-part values', async () => {
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [calendarRow({ defaultReminder: null })],
+    set_calendar_default_reminder: () => null,
+  })
+  render(Accounts)
+  const field = (await screen.findByLabelText('Default Reminder for Work')) as HTMLInputElement
+  const save = within(field.closest('form')!).getByRole('button', {
+    name: 'Save Default Reminder for Work',
+  })
+  field.closest('form')!.noValidate = true
+  for (const [value, text] of [
+    ['1.5', 'Whole minutes only'],
+    ['0', 'At start'],
+    ['-90', '1 h 30 min after start'],
+    ['1500', '1 day 1 h before start'],
+    ['1440', '1 day before start'],
+    ['', 'No default'],
+  ] as const) {
+    await fireEvent.input(field, { target: { value } })
+    expect(screen.getByText(text)).toBeTruthy()
+  }
+
+  await fireEvent.input(field, { target: { value: '1.5' } })
+  await fireEvent.click(save)
+  expect((await screen.findByRole('alert')).textContent).toContain('whole minutes')
+  expect(calls.some(([cmd]) => cmd === 'set_calendar_default_reminder')).toBe(false)
+
+  await fireEvent.input(field, { target: { value: '' } })
+  await fireEvent.click(save)
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual([
+      'set_calendar_default_reminder',
+      { calendarId: 1, defaultReminder: null },
+    ]),
+  )
+})
+
+test('a subscription with an unreadable URL or refresh date shows what it can', async () => {
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [
+      calendarRow({
+        id: 5,
+        name: 'Broken feed',
+        readOnly: true,
+        subscription: {
+          url: 'not a url',
+          kind: 'feed',
+          lastRefresh: 'not a date',
+          lastError: null,
+        },
+      }),
+    ],
+  })
+  render(Accounts)
+  const row = (await screen.findByText('Broken feed')).closest('li') as HTMLElement
+  expect(row.textContent).toContain('iCalendar feed')
+  expect(row.textContent).toContain('Not refreshed yet')
+  expect(row.textContent).not.toContain('not a url')
+})
+
+test('saving a blank Display name sends an empty name', async () => {
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [calendarRow({ displayNameOverride: 'Mine' })],
+    set_calendar_display_name: () => null,
+  })
+  render(Accounts)
+  const input = await screen.findByLabelText('Display name for Work')
+  await fireEvent.input(input, { target: { value: '   ' } })
+  await fireEvent.click(within(input.closest('form')!).getByRole('button', { name: 'Save' }))
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual(['set_calendar_display_name', { calendarId: 1, displayName: '' }]),
+  )
+})

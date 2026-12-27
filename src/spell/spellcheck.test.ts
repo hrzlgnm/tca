@@ -710,3 +710,91 @@ test('a line break that scrolls the field keeps the mirror aligned with it', () 
   // The empty last line only has height when another break follows it.
   expect(mirror.textContent).toBe('helo\n\n')
 })
+
+test('a field with a label instead of an aria-label is still named by its label', async () => {
+  serve()
+  const label = document.createElement('label')
+  label.textContent = 'Summary'
+  const input = document.createElement('input')
+  label.append(input)
+  document.body.append(label)
+  const cleanup = spellcheck(input) as () => void
+  cleanups.push(cleanup)
+  input.dispatchEvent(new Event('input'))
+  const button = await aiReady(input)
+  expect(button.getAttribute('aria-label')).toBe('Check Summary spelling with AI')
+})
+
+test('a field without a label keeps the generic AI name', async () => {
+  serve()
+  const input = document.createElement('input')
+  document.body.append(input)
+  const cleanup = spellcheck(input) as () => void
+  cleanups.push(cleanup)
+  input.dispatchEvent(new Event('input'))
+  const button = await aiReady(input)
+  expect(button.getAttribute('aria-label')).toBe('Check spelling with AI')
+})
+
+test('the suggestions menu opens above the field when there is no room below', async () => {
+  serve()
+  const input = field('recieve')
+  vi.spyOn(input, 'getBoundingClientRect').mockReturnValue({
+    top: 700,
+    bottom: 730,
+    left: 0,
+    right: 100,
+    width: 100,
+    height: 30,
+    x: 0,
+    y: 700,
+    toJSON: () => ({}),
+  })
+  open(input)
+  expect(menu(input).hidden).toBe(false)
+  expect(parseFloat(menu(input).style.bottom)).toBeGreaterThanOrEqual(0)
+})
+
+test('wrong event types, no flag and blur are handled safely', async () => {
+  const { checks } = serve()
+  const input = field('clean text')
+  await aiReady(input)
+  input.dispatchEvent(new Event('keydown'))
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: '.', ctrlKey: true, bubbles: true }))
+  expect(menu(input).hidden).toBe(true)
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  expect(checks).toEqual([])
+
+  const flaggedInput = field('recieve')
+  open(flaggedInput)
+  flaggedInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  expect(menu(flaggedInput).hidden).toBe(true)
+  flaggedInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+})
+
+test('a destroyed field ignores a late model availability answer and late events', async () => {
+  let answer: ((value: boolean) => void) | undefined
+  core = fakeCore({
+    spell_model_enabled: () => new Promise<boolean>((resolve) => (answer = resolve)),
+  })
+  const input = field('recieve')
+  const cleanup = cleanups.pop()!
+  cleanup()
+  answer?.(true)
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(document.querySelector('.spell-ai')).toBeNull()
+})
+
+test('an answer arriving while a flag stays open keeps the selected option', async () => {
+  const answers: ((answer: SpellingSuggestion[] | null) => void)[] = []
+  serve({ answer: () => new Promise((resolve) => answers.push(resolve)) })
+  const input = field('Qwertzuiop recieve')
+  const button = await aiReady(input)
+  open(input)
+  const first = menu(input).querySelector('[role="option"]') as HTMLElement
+  first.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  button.click()
+  await vi.waitFor(() => expect(answers).toHaveLength(1))
+  answers[0]([{ start: 0, end: 10, replacement: 'Quartz' }])
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+})

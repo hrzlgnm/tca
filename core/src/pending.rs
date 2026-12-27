@@ -1182,3 +1182,69 @@ impl Sanitized for PendingError {
         }
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    use crate::store::NewAccount;
+
+    const ICS: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+        BEGIN:VEVENT\r\nUID:pending@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+        DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Pending\r\n\
+        END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    #[test]
+    fn rejected_status_reads_only_the_rejected_prefix() {
+        assert_eq!(rejected_status("rejected-409"), Some(409));
+        assert_eq!(rejected_status("rejected-nope"), None);
+        assert_eq!(rejected_status("other"), None);
+    }
+
+    #[test]
+    fn pending_errors_describe_and_report_kinds() {
+        let errors = [
+            PendingError::Store(StoreError::NotALocalRow("x".into())),
+            PendingError::from(EventResource::parse(b"not an event").unwrap_err()),
+            PendingError::from(SplitError::BadCut),
+            PendingError::WrongState("wrong".into()),
+            PendingError::InFlight,
+        ];
+        for error in errors {
+            assert!(!error.to_string().is_empty());
+            assert!(!Sanitized::kind(&error).is_empty());
+        }
+    }
+
+    fn store_with_create() -> (tempfile::TempDir, Store, ChangeId) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = store
+            .add_account(&NewAccount {
+                base_url: "https://dav.example.org/".into(),
+                username: "me@example.org".into(),
+                email_address: "me@example.org".into(),
+            })
+            .unwrap();
+        let calendar = store.add_calendar(account, "/cal/", "Work").unwrap();
+        let change =
+            queue_create(&mut store, calendar, "/cal/pending.ics", ICS.as_bytes()).unwrap();
+        (dir, store, change)
+    }
+
+    #[test]
+    fn resolutions_refuse_an_intent_of_the_wrong_kind() {
+        let (_dir, mut store, change) = store_with_create();
+
+        let err = resolve_delete_anyway(&store, change).unwrap_err();
+        assert!(err.to_string().contains("only a delete"), "{err}");
+        let err = resolve_restore(&mut store, change, "/cal/restored.ics").unwrap_err();
+        assert!(err.to_string().contains("only an edit"), "{err}");
+        let err = resolve_confirm_truncate(&store, change).unwrap_err();
+        assert!(err.to_string().contains("only a Split"), "{err}");
+
+        retry_change(&store, change).unwrap();
+        let bytes = change_bytes(&store, change).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("UID:pending@tca"), "{text}");
+    }
+}

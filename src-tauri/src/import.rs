@@ -143,7 +143,10 @@ fn read_file(path: &Path, language: Language) -> OpenedIcs {
 /// whether anything was queued. Files arriving before the webview listens are
 /// kept: the frontend drains the queue with [`take_opened_ics`] after it
 /// subscribes, the same replay as sync outcomes.
-pub fn queue_paths(app: &AppHandle, paths: impl IntoIterator<Item = PathBuf>) -> bool {
+pub fn queue_paths<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    paths: impl IntoIterator<Item = PathBuf>,
+) -> bool {
     let Some(queue) = app.try_state::<IcsQueue>() else {
         return false;
     };
@@ -163,8 +166,8 @@ pub fn queue_paths(app: &AppHandle, paths: impl IntoIterator<Item = PathBuf>) ->
 }
 
 /// Queues the iCalendar files among a launch's arguments.
-pub fn queue_launch_args(
-    app: &AppHandle,
+pub fn queue_launch_args<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     args: impl IntoIterator<Item = String>,
     cwd: &Path,
 ) -> bool {
@@ -173,7 +176,10 @@ pub fn queue_launch_args(
 
 /// [`queue_paths`] for the URLs a macOS `Opened` event carries.
 #[cfg(target_os = "macos")]
-pub fn queue_urls(app: &AppHandle, urls: impl IntoIterator<Item = tauri::Url>) -> bool {
+pub fn queue_urls<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    urls: impl IntoIterator<Item = tauri::Url>,
+) -> bool {
     queue_paths(app, url_paths(urls))
 }
 
@@ -193,10 +199,10 @@ pub async fn preview_ics_import(
 
 /// Imports an `.ics` file's Events into one Calendar as Pending Creates.
 #[tauri::command]
-pub async fn import_ics(
-    app: AppHandle,
+pub async fn import_ics<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: calendar::Shared<'_>,
-    background: SharedSync<'_>,
+    background: SharedSync<'_, R>,
     calendar_id: i64,
     content: Vec<u8>,
     display_zone: String,

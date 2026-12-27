@@ -112,9 +112,10 @@ pub async fn preview_account_setup(accounts: Shared<'_>, form: Form) -> Result<P
 }
 
 #[tauri::command]
-pub async fn add_account(
+pub async fn add_account<R: tauri::Runtime>(
+    _app: AppHandle<R>,
     accounts: Shared<'_>,
-    background: crate::sync::SharedSync<'_>,
+    background: crate::sync::SharedSync<'_, R>,
     form: Form,
     url: String,
     password: String,
@@ -162,9 +163,10 @@ pub async fn list_accounts(accounts: Shared<'_>) -> Result<Vec<Account>, ApiErro
 }
 
 #[tauri::command]
-pub async fn log_in_again(
+pub async fn log_in_again<R: tauri::Runtime>(
+    _app: AppHandle<R>,
     accounts: Shared<'_>,
-    background: crate::sync::SharedSync<'_>,
+    background: crate::sync::SharedSync<'_, R>,
     id: i64,
     password: String,
 ) -> Result<(), ApiError> {
@@ -187,8 +189,8 @@ pub async fn log_in_again(
 }
 
 #[tauri::command]
-pub async fn set_account_alias_addresses(
-    app: AppHandle,
+pub async fn set_account_alias_addresses<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
     id: i64,
     aliases: Vec<String>,
@@ -208,7 +210,11 @@ pub async fn set_account_alias_addresses(
 }
 
 #[tauri::command]
-pub async fn remove_account(app: AppHandle, accounts: Shared<'_>, id: i64) -> Result<(), ApiError> {
+pub async fn remove_account<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    accounts: Shared<'_>,
+    id: i64,
+) -> Result<(), ApiError> {
     blocking(&accounts, move |a| {
         Ok(a.setup
             .remove(&mut lock(a.store()?), AccountId::from_raw(id))?)

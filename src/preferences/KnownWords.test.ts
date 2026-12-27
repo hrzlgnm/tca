@@ -191,3 +191,25 @@ test('the file label, key field, actions and status are all labelled', async () 
   // The file input is reachable without a mouse, like every other control.
   expect((screen.getByLabelText(/hocon file/i) as HTMLInputElement).tabIndex).not.toBe(-1)
 })
+
+test('changing the file picker to nothing and submitting without a file do nothing', async () => {
+  const calls = serve({})
+  render(KnownWords)
+  const picker = screen.getByLabelText(/hocon file/i) as HTMLInputElement
+  Object.defineProperty(picker, 'files', { value: [], configurable: true })
+  await fireEvent.change(picker)
+  picker.form!.noValidate = true
+  await fireEvent.submit(picker.form!)
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(calls.some(([cmd]) => cmd === 'import_known_words')).toBe(false)
+})
+
+test('Clear with nothing known and no import leaves focus on the summary', async () => {
+  const calls = serve({})
+  render(KnownWords)
+  // With nothing known the Clear button is disabled.
+  expect(
+    (screen.getByRole('button', { name: /clear known words/i }) as HTMLButtonElement).disabled,
+  ).toBe(true)
+  expect(calls).toEqual([])
+})

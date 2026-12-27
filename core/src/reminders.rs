@@ -614,3 +614,181 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    use crate::store::{CalendarId, NewAccount, Store};
+
+    fn reminder(uid: &str) -> ReminderView {
+        ReminderView {
+            calendar_id: 1,
+            uid: uid.into(),
+            recurrence_id: None,
+            trigger_at: "2026-12-14T09:50:00Z".into(),
+            title: uid.into(),
+            location: None,
+            meeting_url: None,
+            start_at: Some("2026-12-14T10:00:00Z".into()),
+            end_at: Some("2026-12-14T11:00:00Z".into()),
+        }
+    }
+
+    fn event(uid: &str) -> String {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:{uid}\r\n\
+             BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+    }
+
+    fn seeded_store() -> (tempfile::TempDir, Mutex<Store>, CalendarId) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = store
+            .add_account(&NewAccount {
+                base_url: "https://dav.example.org/".into(),
+                username: "me@example.org".into(),
+                email_address: "me@example.org".into(),
+            })
+            .unwrap();
+        let calendar = store.add_calendar(account, "/cal/", "Work").unwrap();
+        for uid in ["a@tca", "b@tca", "c@tca"] {
+            store
+                .record_server_copy(
+                    calendar,
+                    &format!("/cal/{uid}.ics"),
+                    Some("\"1\""),
+                    event(uid).as_bytes(),
+                )
+                .unwrap();
+        }
+        (dir, Mutex::new(store), calendar)
+    }
+
+    #[test]
+    fn reminder_bodies_format_times_locations_and_fallbacks() {
+        let now: Timestamp = "2026-12-14T09:50:00Z".parse().unwrap();
+        let mut one = reminder("a@tca");
+        one.location = Some("Room 1".into());
+        let body = reminder_body(&one, "UTC", now);
+        assert!(body.contains("in 10 min"), "{body}");
+        assert!(body.contains("10:00–11:00"), "{body}");
+        assert!(body.contains("Room 1"), "{body}");
+
+        one.start_at = Some("garbage".into());
+        one.end_at = Some("also-garbage".into());
+        let body = reminder_body(&one, "Not/AZone", now);
+        assert!(body.contains("garbage–also-garbage"), "{body}");
+
+        let mut located = reminder("b@tca");
+        located.start_at = None;
+        located.end_at = None;
+        located.location = Some("Room 2".into());
+        assert_eq!(reminder_body(&located, "UTC", now), "Room 2");
+
+        assert_eq!(display_time("2026-12-14T10:00:00Z", "Not/AZone"), "10:00");
+        assert_eq!(display_time("nonsense", "UTC"), "nonsense");
+    }
+
+    #[test]
+    fn a_summary_that_shrinks_to_three_reminders_falls_back_to_singles() {
+        let (_dir, store, _calendar) = seeded_store();
+        let source = ReminderSource::read(
+            &store.lock().unwrap(),
+            "2026-12-14T09:49:00Z",
+            "2026-12-14T09:52:00Z",
+            "UTC",
+        )
+        .unwrap();
+        let mut due = source.due().unwrap();
+        assert_eq!(due.len(), 3);
+        let mut stale = reminder("stale@tca");
+        stale.calendar_id = 999;
+        due.push(stale);
+        assert!(due.len() > 3);
+
+        let now: Timestamp = "2026-12-14T09:51:00Z".parse().unwrap();
+        let mut planner = Planner::new(
+            "2026-12-14T09:49:00Z".parse().unwrap(),
+            Duration::from_secs(15),
+        );
+        let mut notifications = Vec::new();
+        let mut failures = Vec::new();
+        planner.plan_summary(
+            &store,
+            &source,
+            "UTC",
+            now,
+            &due,
+            &mut notifications,
+            &mut failures,
+        );
+        assert_eq!(notifications.len(), 3);
+        assert!(notifications.iter().all(|one| !one.summary));
+        assert!(failures.is_empty());
+    }
+
+    #[test]
+    fn a_single_recheck_error_is_logged_and_planned_for_retry() {
+        let (_dir, store, _calendar) = seeded_store();
+        let source = ReminderSource::read(
+            &store.lock().unwrap(),
+            "2026-12-14T09:49:00Z",
+            "2026-12-14T09:52:00Z",
+            "UTC",
+        )
+        .unwrap();
+        let due = source.due().unwrap();
+        rusqlite::Connection::open(_dir.path().join("tca.db"))
+            .unwrap()
+            .execute_batch("DROP TABLE calendars;")
+            .unwrap();
+        let now: Timestamp = "2026-12-14T09:51:00Z".parse().unwrap();
+        let mut planner = Planner::new(
+            "2026-12-14T09:49:00Z".parse().unwrap(),
+            Duration::from_secs(15),
+        );
+        let mut notifications = Vec::new();
+        let mut failures = Vec::new();
+        planner.plan_singles(
+            &store,
+            &source,
+            "UTC",
+            now,
+            &due[..1],
+            &mut notifications,
+            &mut failures,
+        );
+        assert!(notifications.is_empty());
+        assert_eq!(failures.len(), 1);
+    }
+
+    #[test]
+    fn recheck_logging_and_failed_undo_errors_are_recorded() {
+        let one = reminder("a@tca");
+        let err = contract::ApiError::new(contract::ErrorKind::Internal, "boom");
+        log_recheck_error(&one, &err);
+        let failure = failed(&one, &unusable_source()).expect("a failed reminder identity");
+        assert_eq!(failure.uid, "a@tca");
+        assert_eq!(failure.recurrence_id, None);
+        assert_eq!(
+            failure.trigger,
+            "2026-12-14T09:50:00Z".parse::<Timestamp>().unwrap()
+        );
+    }
+
+    fn unusable_source() -> ReminderSource {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        ReminderSource::read(
+            &store,
+            "2026-12-14T09:49:00Z",
+            "2026-12-14T09:52:00Z",
+            "UTC",
+        )
+        .unwrap()
+    }
+}

@@ -85,3 +85,43 @@ test('a stored set is read back, and garbage storage starts empty', () => {
   forgetKnownWords()
   expect(knownWords()).toEqual([])
 })
+
+test('stored words and provenance are filtered when storage is malformed', () => {
+  localStorage.setItem(
+    'tca.spell.knownWords',
+    JSON.stringify({
+      words: ['Ada', 42, null, 'Grace'],
+      lastImport: { file: 'app.conf', key: 'words', added: 'no' },
+    }),
+  )
+  forgetKnownWords()
+  expect(knownWords()).toEqual(['Ada', 'Grace'])
+  expect(lastKnownImport()).toBeNull()
+
+  localStorage.setItem(
+    'tca.spell.knownWords',
+    JSON.stringify({
+      words: 'not a list',
+      lastImport: { file: 'app.conf', key: 'words', added: 2 },
+    }),
+  )
+  forgetKnownWords()
+  expect(knownWords()).toEqual([])
+  expect(lastKnownImport()).toEqual({ file: 'app.conf', key: 'words', added: 2 })
+
+  localStorage.setItem('tca.spell.knownWords', JSON.stringify({ words: [], lastImport: null }))
+  forgetKnownWords()
+})
+
+test('blank and duplicate words change nothing and announce nothing', () => {
+  let calls = 0
+  const stop = onKnownWordsChange(() => calls++)
+  rememberKnownWord('Ada')
+  rememberKnownWord('Ada')
+  rememberKnownWord('   ')
+  expect(calls).toBe(1)
+  expect(knownWords()).toEqual(['Ada'])
+  expect(mergeKnownWords(['ada', ' '], { file: 'a', key: 'k' }).added).toBe(0)
+  expect(calls).toBe(2)
+  stop()
+})

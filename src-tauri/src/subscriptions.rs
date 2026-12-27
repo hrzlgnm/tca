@@ -38,13 +38,13 @@ pub struct SubscriptionAdded {
 }
 
 type Shared<'a> = State<'a, Arc<Accounts>>;
-type SharedSync<'a> = State<'a, Arc<BackgroundSync>>;
+type SharedSync<'a, R> = State<'a, Arc<BackgroundSync<R>>>;
 
 /// Runs blocking Subscription work (HTTP, SQLite) off the async runtime.
-async fn blocking<T: Send + 'static>(
+async fn blocking<R: tauri::Runtime, T: Send + 'static>(
     accounts: &Shared<'_>,
-    background: &SharedSync<'_>,
-    work: impl FnOnce(&Accounts, &BackgroundSync) -> Result<T, ApiError> + Send + 'static,
+    background: &SharedSync<'_, R>,
+    work: impl FnOnce(&Accounts, &BackgroundSync<R>) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
     let accounts = Arc::clone(accounts);
     let background = Arc::clone(background);
@@ -54,9 +54,10 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub async fn preview_subscription(
+pub async fn preview_subscription<R: tauri::Runtime>(
+    _app: AppHandle<R>,
     accounts: Shared<'_>,
-    background: SharedSync<'_>,
+    background: SharedSync<'_, R>,
     url: String,
 ) -> Result<SubscriptionPreview, ApiError> {
     blocking(&accounts, &background, move |a, b| {
@@ -75,10 +76,10 @@ pub async fn preview_subscription(
 /// check fails. A feed's Events are stored with it; a CalDAV collection
 /// has none until its first pull, which follows in the background.
 #[tauri::command]
-pub async fn add_subscription(
-    app: AppHandle,
+pub async fn add_subscription<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
-    background: SharedSync<'_>,
+    background: SharedSync<'_, R>,
     url: String,
     name: Option<String>,
 ) -> Result<SubscriptionAdded, ApiError> {
@@ -106,10 +107,10 @@ pub async fn add_subscription(
 /// Removes a Subscription with its Calendar, Events and local tracking
 /// links; booked Time entries stay in Clockodo.
 #[tauri::command]
-pub async fn remove_subscription(
-    app: AppHandle,
+pub async fn remove_subscription<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
-    background: SharedSync<'_>,
+    background: SharedSync<'_, R>,
     calendar_id: i64,
 ) -> Result<(), ApiError> {
     blocking(&accounts, &background, move |a, b| {
@@ -125,6 +126,10 @@ pub async fn remove_subscription(
 /// outcome is announced with `calendarChanged` and recorded on the
 /// Subscription.
 #[tauri::command]
-pub fn refresh_subscription(background: SharedSync<'_>, calendar_id: i64) {
+pub fn refresh_subscription<R: tauri::Runtime>(
+    _app: AppHandle<R>,
+    background: SharedSync<'_, R>,
+    calendar_id: i64,
+) {
     background.queue_subscription(CalendarId::from_raw(calendar_id));
 }

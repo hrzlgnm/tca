@@ -1634,3 +1634,32 @@ impl Sanitized for SyncError {
         }
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn sync_errors_describe_and_report_kinds_and_statuses() {
+        let errors = [
+            SyncError::Unauthorized,
+            SyncError::PreconditionFailed,
+            SyncError::AlreadyExists,
+            SyncError::Forbidden,
+            SyncError::ReadForbidden,
+            SyncError::NotFound,
+            SyncError::Rejected(409),
+            SyncError::Server("boom".into()),
+            SyncError::Setup("setup".into()),
+            SyncError::Store(crate::store::StoreError::NotALocalRow("x".into())),
+            SyncError::Dormant,
+        ];
+        for error in &errors {
+            assert!(!error.to_string().is_empty());
+            assert!(!Sanitized::kind(error).is_empty());
+        }
+        assert_eq!(Sanitized::status(&SyncError::PreconditionFailed), Some(412));
+        assert_eq!(Sanitized::status(&SyncError::NotFound), Some(404));
+        assert_eq!(Sanitized::status(&SyncError::Dormant), None);
+    }
+}

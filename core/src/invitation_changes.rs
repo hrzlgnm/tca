@@ -284,3 +284,41 @@ fn when_text(when: When, display: &TimeZone) -> String {
         }
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn part_of_a_change_names_event_series_or_occurrence() {
+        let event = EventResource::parse(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             BEGIN:VEVENT\r\nUID:i@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\n\
+             RRULE:FREQ=DAILY;COUNT=2\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        )
+        .unwrap();
+        let one_off = EventResource::parse(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             BEGIN:VEVENT\r\nUID:o@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        )
+        .unwrap();
+        let moved = |_event: &EventResource, recurrence_id: Option<&str>| Moved {
+            recurrence_id: recurrence_id.map(str::to_owned),
+            before: When::Timed {
+                start: "2026-12-14T10:00:00Z".parse().unwrap(),
+                end: "2026-12-14T11:00:00Z".parse().unwrap(),
+            },
+            when: None,
+            location: None,
+            repeat: None,
+        };
+        assert_eq!(part(&event, &moved(&event, None)), ChangedPart::Series);
+        assert_eq!(
+            part(&event, &moved(&event, Some("x"))),
+            ChangedPart::Occurrence
+        );
+        assert_eq!(part(&one_off, &moved(&one_off, None)), ChangedPart::Event);
+    }
+}

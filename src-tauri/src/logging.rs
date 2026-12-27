@@ -37,7 +37,7 @@ const PANIC_WAIT: Duration = Duration::from_secs(1);
 
 /// Installs the panic hook and the sink. Best-effort: a log file that cannot
 /// be opened never stops the app from starting.
-pub fn init(app: &tauri::App) -> Result<(), String> {
+pub fn init<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<(), String> {
     // First, so a panic's text stays off stderr even when the log cannot open.
     install_panic_hook();
     let dir = log_dir(app);
@@ -99,7 +99,7 @@ pub fn default_level() -> Level {
 
 /// The log directory for the effective identifier, so a development build
 /// never writes into the release app's logs.
-pub fn log_dir(app: &tauri::App) -> PathBuf {
+pub fn log_dir<R: tauri::Runtime>(app: &tauri::App<R>) -> PathBuf {
     app.path()
         .app_log_dir()
         .map(|dir| with_effective_identifier(&dir))
@@ -363,6 +363,33 @@ mod tests {
         assert!(total <= 20 * 3, "{total}");
         let newest = fs::read_to_string(&base).unwrap();
         assert!(newest.contains("line-09"), "{newest}");
+    }
+
+    #[test]
+    fn init_creates_the_log_folder_under_the_configured_app_directory() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        use tauri::utils::config::AppDirectoriesOverride;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut context = mock_context(noop_assets());
+        context.config_mut().identifier = identity::RELEASE_IDENTIFIER.into();
+        context.config_mut().app.app_directories_override =
+            Some(AppDirectoriesOverride::Root(dir.path().to_path_buf()));
+        let app = mock_builder().build(context).unwrap();
+        assert_eq!(log_dir(&app), dir.path().join("logs"));
+        init(&app).unwrap();
+        Record::new(Level::Info, Category::Startup, Operation::STARTUP).emit();
+        let path = dir.path().join("logs").join(LOG_FILE);
+        for _ in 0..100 {
+            if fs::read_to_string(&path)
+                .map(|written| written.contains("startup"))
+                .unwrap_or(false)
+            {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the startup record was not written to {}", path.display());
     }
 
     #[test]

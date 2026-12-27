@@ -758,3 +758,143 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn subscription_errors_describe_and_collapse_into_contract_kinds() {
+        let errors = [
+            SubscriptionError::InvalidUrl,
+            SubscriptionError::Insecure {
+                host: "example.org".into(),
+            },
+            SubscriptionError::CredentialsInUrl,
+            SubscriptionError::NeedsLogin {
+                host: "example.org".into(),
+            },
+            SubscriptionError::NotACalendar {
+                host: "example.org".into(),
+                what: "an HTML page".into(),
+            },
+            SubscriptionError::NotOneCalendar {
+                host: "example.org".into(),
+            },
+            SubscriptionError::Message {
+                host: "example.org".into(),
+                method: "CANCEL".into(),
+            },
+            SubscriptionError::AlreadySubscribed,
+            SubscriptionError::Unreachable {
+                host: "example.org".into(),
+                why: "down".into(),
+            },
+            SubscriptionError::UnknownSubscription,
+            SubscriptionError::Store(StoreError::NotALocalRow("x".into())),
+        ];
+        for error in &errors {
+            assert!(!error.to_string().is_empty());
+            assert!(!Sanitized::kind(error).is_empty());
+            let converted = ApiError::from(match error {
+                SubscriptionError::InvalidUrl => SubscriptionError::InvalidUrl,
+                SubscriptionError::Insecure { host } => {
+                    SubscriptionError::Insecure { host: host.clone() }
+                }
+                SubscriptionError::CredentialsInUrl => SubscriptionError::CredentialsInUrl,
+                SubscriptionError::NeedsLogin { host } => {
+                    SubscriptionError::NeedsLogin { host: host.clone() }
+                }
+                SubscriptionError::NotACalendar { host, what } => SubscriptionError::NotACalendar {
+                    host: host.clone(),
+                    what: what.clone(),
+                },
+                SubscriptionError::NotOneCalendar { host } => {
+                    SubscriptionError::NotOneCalendar { host: host.clone() }
+                }
+                SubscriptionError::Message { host, method } => SubscriptionError::Message {
+                    host: host.clone(),
+                    method: method.clone(),
+                },
+                SubscriptionError::AlreadySubscribed => SubscriptionError::AlreadySubscribed,
+                SubscriptionError::Unreachable { host, why } => SubscriptionError::Unreachable {
+                    host: host.clone(),
+                    why: why.clone(),
+                },
+                SubscriptionError::UnknownSubscription => SubscriptionError::UnknownSubscription,
+                SubscriptionError::Store(err) => {
+                    SubscriptionError::Store(StoreError::NotALocalRow(err.to_string()))
+                }
+            });
+            assert!(!converted.message.is_empty());
+        }
+        assert_eq!(
+            ApiError::from(SubscriptionError::Store(StoreError::NotALocalRow(
+                "x".into()
+            )))
+            .kind,
+            ErrorKind::Internal
+        );
+        let _ = Subscriptions::default();
+    }
+
+    #[test]
+    fn content_type_and_fallback_names_never_leak_urls() {
+        assert_eq!(describe(Some("text/html; charset=utf-8")), "an HTML page");
+        assert_eq!(describe(Some("application/xhtml+xml")), "an HTML page");
+        assert_eq!(
+            describe(Some("text/calendar")),
+            "an unreadable calendar file"
+        );
+        assert_eq!(
+            describe(Some("application/json")),
+            "application/json content"
+        );
+        assert_eq!(describe(None), "something unreadable");
+        assert_eq!(describe(Some("not a media type")), "something unreadable");
+
+        let url = Url::parse("https://Example.org/a/holidays.ics").unwrap();
+        assert_eq!(fallback_name(&url), "example.org holidays.ics");
+        let root = Url::parse("https://Example.org/").unwrap();
+        assert_eq!(fallback_name(&root), "example.org");
+        assert_eq!(method_name("CANCEL"), "CANCEL");
+        assert_eq!(method_name("bad method"), "an unknown method");
+    }
+
+    #[test]
+    fn dav_and_sync_failures_become_host_named_subscription_errors() {
+        let dav = |err: DavError| dav_failure("example.org", err);
+        assert!(matches!(
+            dav(DavError::Unauthorized),
+            SubscriptionError::NeedsLogin { .. }
+        ));
+        let not_found = dav(DavError::NotFound);
+        assert!(not_found.to_string().contains("404"), "{not_found}");
+        let redirect = dav(DavError::BadRedirect("https://elsewhere/".into()));
+        assert!(redirect.to_string().contains("redirected"), "{redirect}");
+        assert!(redirect.to_string().contains("example.org"), "{redirect}");
+        let unexpected = dav(DavError::Unexpected("weird".into()));
+        assert!(unexpected.to_string().contains("weird"), "{unexpected}");
+        let other = dav(DavError::AlreadyExists);
+        assert!(other.to_string().contains("example.org"), "{other}");
+
+        let sync = |err: SyncError| sync_failure("example.org", err);
+        assert!(matches!(
+            sync(SyncError::Unauthorized),
+            SubscriptionError::NeedsLogin { .. }
+        ));
+        assert!(matches!(
+            sync(SyncError::Store(StoreError::NotALocalRow("x".into()))),
+            SubscriptionError::Store(_)
+        ));
+        assert!(
+            sync(SyncError::Setup("bad".into()))
+                .to_string()
+                .contains("resolve")
+        );
+        let redirect = sync(SyncError::Server("redirected to https://elsewhere/".into()));
+        assert!(redirect.to_string().contains("redirected"), "{redirect}");
+        let other = sync(SyncError::Server("boom".into()));
+        assert!(other.to_string().contains("boom"), "{other}");
+    }
+}

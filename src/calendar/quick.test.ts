@@ -241,3 +241,8 @@ test('a day is cut out where it stands, not from an earlier word', () => {
   expect(german('Mittag Mi 13:00')?.[0]).toBe('Mittag')
   expect(german('Call Mila 12 am Mi')?.[0]).toBe('Call Mila')
 })
+
+test('am/pm hours outside 1 to 12 are refused', () => {
+  expect(parseQuick('Lunch fri 13pm-14pm', today, calendars)).toBeNull()
+  expect(parseQuick('Lunch fri 0am-1am', today, calendars)).toBeNull()
+})

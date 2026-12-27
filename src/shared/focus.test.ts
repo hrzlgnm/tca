@@ -57,3 +57,15 @@ test('Tab on the dialog itself goes to an end', () => {
   expect(tab('dialog')).toBe('first')
   expect(tab('dialog', true)).toBe('last')
 })
+
+test('Tab in a dialog with no stops is left to the browser', () => {
+  document.body.innerHTML = '<div id="dialog" tabindex="-1"><span>nothing</span></div>'
+  const dialog = document.getElementById('dialog')!
+  dialog.addEventListener('keydown', wrapTab)
+  const event = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+  dialog.dispatchEvent(event)
+  expect(event.defaultPrevented).toBe(false)
+  const notTab = new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true })
+  dialog.dispatchEvent(notTab)
+  expect(notTab.defaultPrevented).toBe(false)
+})

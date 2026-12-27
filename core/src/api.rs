@@ -218,3 +218,26 @@ mod tests {
         assert!(records.is_empty());
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn api_error_displays_its_message() {
+        let error = ApiError::validation("what failed");
+        assert_eq!(error.to_string(), "what failed");
+        assert_eq!(error.kind.name(), "validation");
+    }
+
+    #[test]
+    fn range_window_refuses_bad_dates_zones_order_and_length() {
+        assert!(range_window("bad", "2026-12-14", "UTC").is_err());
+        assert!(range_window("2026-12-14", "bad", "UTC").is_err());
+        assert!(range_window("2026-12-14", "2026-12-13", "UTC").is_err());
+        assert!(range_window("2026-01-01", "2027-12-31", "UTC").is_err());
+        assert!(range_window("2026-12-14", "2026-12-14", "Not/AZone").is_err());
+        let window = range_window("2026-12-14", "2026-12-14", "UTC").unwrap();
+        assert_eq!(window.end.as_second() - window.start.as_second(), 86400);
+    }
+}

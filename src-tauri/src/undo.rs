@@ -31,10 +31,10 @@ pub async fn get_undo_state(accounts: Shared<'_>) -> Result<UndoState, ApiError>
 /// Reverses the newest action, if `action_id` still names it: a toast left
 /// over from an older one reverses nothing.
 #[tauri::command]
-pub async fn undo(
-    app: AppHandle,
+pub async fn undo<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
-    background: crate::sync::SharedSync<'_>,
+    background: crate::sync::SharedSync<'_, R>,
     action_id: u32,
     display_zone: String,
 ) -> Result<UndoResult, ApiError> {
@@ -52,10 +52,10 @@ pub async fn undo(
 /// Applies the action the latest Undo reversed again, if `action_id` still
 /// names it.
 #[tauri::command]
-pub async fn redo(
-    app: AppHandle,
+pub async fn redo<R: tauri::Runtime>(
+    app: AppHandle<R>,
     accounts: Shared<'_>,
-    background: crate::sync::SharedSync<'_>,
+    background: crate::sync::SharedSync<'_, R>,
     action_id: u32,
     display_zone: String,
 ) -> Result<UndoResult, ApiError> {
@@ -70,10 +70,10 @@ pub async fn redo(
     .await
 }
 
-async fn turn(
-    app: &AppHandle,
+async fn turn<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     accounts: &Shared<'_>,
-    background: &crate::sync::SharedSync<'_>,
+    background: &crate::sync::SharedSync<'_, R>,
     direction: Direction,
     action_id: u32,
     display_zone: String,

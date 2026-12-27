@@ -5,6 +5,7 @@
 
 import { mdiAirplaneTakeoff } from '@mdi/js'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
+import { showLanguage } from '../i18n/i18n.svelte'
 import { tick } from 'svelte'
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import type {
@@ -1191,4 +1192,76 @@ test('an uncertain booking resyncs the lane and keeps its message', async () => 
   expect(screen.getByRole('alert').textContent).toContain('Clockodo did not answer')
   // Latched: the same form never posts again.
   expect(screen.getByRole('button', { name: 'Book Absence' }).hasAttribute('disabled')).toBe(true)
+})
+
+test('the Absence form refuses invalid dates, years, hours and note lengths before booking', async () => {
+  const calls = await openAbsenceForm()
+  const form = screen.getByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  ;(form.querySelector('form') as HTMLFormElement).noValidate = true
+  const start = screen.getByLabelText(/Start date/)
+  const end = screen.getByLabelText(/End date/)
+  const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
+
+  await fireEvent.input(start, { target: { value: '2026-12-31' } })
+  await fireEvent.input(end, { target: { value: '2027-01-01' } })
+  await submit()
+  expect((await within(form).findByRole('alert')).textContent).toContain('same calendar year')
+
+  await fireEvent.input(start, { target: { value: '' } })
+  await submit()
+  expect((await within(form).findByRole('alert')).textContent).toContain('start date')
+
+  await fireEvent.input(start, { target: { value: '2026-12-16' } })
+  await fireEvent.input(end, { target: { value: '2026-12-16' } })
+  await pickType('Reduction of overtime')
+  await submit()
+  expect((await within(form).findByRole('alert')).textContent).toContain('hours')
+
+  const hours = screen.getByLabelText(/Hours/)
+  for (const value of ['0', '1001']) {
+    await fireEvent.input(hours, { target: { value } })
+    await submit()
+    expect((await within(form).findByRole('alert')).textContent).toContain('hours')
+  }
+
+  await pickType('Holiday from quota')
+  await fireEvent.input(screen.getByLabelText(/^Note/), { target: { value: 'x'.repeat(513) } })
+  await submit()
+  expect((await within(form).findByRole('alert')).textContent).toContain('note is too long')
+
+  await fireEvent.input(screen.getByLabelText(/^Note/), { target: { value: '' } })
+  await fireEvent.input(screen.getByLabelText(/^Public note/), {
+    target: { value: 'x'.repeat(513) },
+  })
+  await submit()
+  expect((await within(form).findByRole('alert')).textContent).toContain('public note is too long')
+
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_absence')
+})
+
+test('an open Absence form and Absence details follow a language change', async () => {
+  const sick: AbsenceView = {
+    id: 8,
+    startDate: '2026-12-18',
+    endDate: '2026-12-18',
+    absenceType: 4,
+    status: 'approved',
+    halfDay: true,
+    sickNote: true,
+    countHours: 2,
+    note: 'Private note',
+    publicNote: 'Public note',
+  }
+  serve({ tracker: ada, absences: [sick] })
+  render(WeekView, { zone: 'UTC' })
+  const chip = await screen.findByRole('button', { name: /Sick day, approved/ })
+  await fireEvent.click(chip)
+  const details = await screen.findByRole('dialog', { name: /Absence: Sick day/ })
+  expect(details.textContent).toContain('Half day')
+  expect(details.textContent).toContain('Private note')
+  expect(details.textContent).toContain('Public note')
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  expect(await screen.findByRole('dialog', { name: /Abwesenheit: Krank/ })).toBeTruthy()
+  await fireEvent.keyDown(window, { key: 'Escape' })
+  showLanguage({ preference: 'en', locale: 'en-GB' })
 })

@@ -7125,3 +7125,284 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         assert_eq!(known(calendars[0]), 1);
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    use crate::ical::EventResource;
+
+    const ICS: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+        BEGIN:VEVENT\r\nUID:store@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+        DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Store\r\n\
+        END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    fn seeded() -> (tempfile::TempDir, Store, CalendarId) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = store
+            .add_account(&NewAccount {
+                base_url: "https://dav.example.org/".into(),
+                username: "me@example.org".into(),
+                email_address: "me@example.org".into(),
+            })
+            .unwrap();
+        let calendar = store.add_calendar(account, "/cal/", "Work").unwrap();
+        (dir, store, calendar)
+    }
+
+    #[test]
+    fn error_descriptions_and_subscription_kinds_cover_every_variant() {
+        let open_errors = [
+            OpenError::Corrupt("bad".into()),
+            OpenError::NewerSchema {
+                found: 3,
+                supported: 2,
+            },
+            OpenError::Io(std::io::Error::other("io")),
+            OpenError::from(rusqlite::Error::InvalidQuery),
+        ];
+        for error in &open_errors {
+            assert!(!error.to_string().is_empty());
+        }
+        let store_errors = [
+            StoreError::Sqlite(rusqlite::Error::InvalidQuery),
+            StoreError::Intent(serde_json::from_str::<serde_json::Value>("{").unwrap_err()),
+            StoreError::Parse(EventResource::parse(b"bad").unwrap_err()),
+            StoreError::NotALocalRow("why".into()),
+        ];
+        for error in &store_errors {
+            assert!(!error.to_string().is_empty());
+        }
+
+        assert_eq!(SubscriptionKind::Feed.as_str(), "feed");
+        assert_eq!(SubscriptionKind::CalDav.as_str(), "caldav");
+        assert_eq!(
+            SubscriptionKind::from_stored("feed"),
+            Some(SubscriptionKind::Feed)
+        );
+        assert_eq!(
+            SubscriptionKind::from_stored("caldav"),
+            Some(SubscriptionKind::CalDav)
+        );
+        assert_eq!(SubscriptionKind::from_stored("bogus"), None);
+    }
+
+    #[test]
+    fn saving_a_split_tail_refuses_missing_wrong_revision_and_wrong_phase() {
+        let (_dir, mut store, calendar) = seeded();
+        let target = Target {
+            calendar,
+            href: "/cal/head.ics".into(),
+            recurrence_id: String::new(),
+        };
+        let tail = ICS.replace("store@tca", "tail@tca");
+        assert_eq!(
+            store
+                .save_split_tail_attempt(
+                    ChangeId(999),
+                    "none",
+                    1,
+                    &serde_json::json!({"phase": "attempted"}),
+                    calendar,
+                    "/cal/tail.ics",
+                    tail.as_bytes(),
+                )
+                .unwrap(),
+            None
+        );
+
+        let change = store
+            .queue_local_row(
+                calendar,
+                "/cal/head.ics",
+                ICS.as_bytes(),
+                &target,
+                "split",
+                &serde_json::json!({"v": 1}),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .save_split_tail_attempt(
+                    change,
+                    "none",
+                    99,
+                    &serde_json::json!({"phase": "attempted"}),
+                    calendar,
+                    "/cal/tail.ics",
+                    tail.as_bytes(),
+                )
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .save_split_tail_attempt(
+                    change,
+                    "attempted",
+                    1,
+                    &serde_json::json!({"phase": "attempted"}),
+                    calendar,
+                    "/cal/tail.ics",
+                    tail.as_bytes(),
+                )
+                .unwrap(),
+            None
+        );
+
+        // An old stored intent with only `truncated: true` reads as attempted.
+        store
+            .set_intent(change, &serde_json::json!({"truncated": true}))
+            .unwrap();
+        let revision = store
+            .pending_changes()
+            .unwrap()
+            .into_iter()
+            .find(|one| one.id == change)
+            .unwrap()
+            .revision;
+        assert_eq!(
+            store
+                .save_split_tail_attempt(
+                    change,
+                    "attempted",
+                    revision,
+                    &serde_json::json!({"phase": "attempted"}),
+                    calendar,
+                    "/cal/tail.ics",
+                    tail.as_bytes(),
+                )
+                .unwrap(),
+            Some(revision + 1)
+        );
+
+        // Unparsable intent falls back to the none phase.
+        store
+            .conn
+            .execute(
+                "UPDATE pending_changes SET intent = 'not json' WHERE seq = ?1",
+                [change.0],
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .save_split_tail_attempt(
+                    change,
+                    "none",
+                    revision + 1,
+                    &serde_json::json!({"phase": "none"}),
+                    calendar,
+                    "/cal/tail.ics",
+                    tail.as_bytes(),
+                )
+                .unwrap(),
+            Some(revision + 2)
+        );
+    }
+
+    #[test]
+    fn an_invalid_sync_state_timestamp_is_a_store_error() {
+        let (_dir, store, calendar) = seeded();
+        store
+            .conn
+            .execute(
+                "INSERT INTO calendar_sync (calendar_id, sync_token, ctag, last_reconcile)
+                 VALUES (?1, NULL, NULL, ?2)",
+                params![calendar.0, i64::MIN],
+            )
+            .unwrap();
+        assert!(store.sync_state(calendar).is_err());
+    }
+
+    #[test]
+    fn an_unknown_subscription_kind_or_bad_refresh_time_is_read_safely() {
+        let (_dir, mut store, _calendar) = seeded();
+        let feed = store
+            .add_subscription(
+                "https://example.org/feed.ics",
+                SubscriptionKind::Feed,
+                "Feed",
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE calendar_sync SET last_refresh = ?2 WHERE calendar_id = ?1",
+                params![feed.0, i64::MIN],
+            )
+            .unwrap();
+        let read = store.calendar(feed).unwrap().unwrap();
+        assert_eq!(read.subscription.unwrap().last_refresh, None);
+
+        store
+            .conn
+            .execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE calendars SET subscription_kind = 'bogus' WHERE id = ?1",
+                [feed.0],
+            )
+            .unwrap();
+        assert!(store.calendar(feed).is_err());
+    }
+
+    #[test]
+    fn error_metadata_covers_every_open_and_store_variant() {
+        let open_errors = [
+            OpenError::Corrupt("bad".into()),
+            OpenError::NewerSchema {
+                found: 9,
+                supported: 6,
+            },
+            OpenError::Io(std::io::Error::other("io")),
+            OpenError::from(rusqlite::Error::InvalidQuery),
+        ];
+        for error in &open_errors {
+            assert!(!error.to_string().is_empty());
+            assert!(!Sanitized::kind(error).is_empty());
+        }
+        let store_errors = [
+            StoreError::Sqlite(rusqlite::Error::InvalidQuery),
+            StoreError::Intent(serde_json::from_str::<serde_json::Value>("{").unwrap_err()),
+            StoreError::Parse(EventResource::parse(b"bad").unwrap_err()),
+            StoreError::NotALocalRow("row".into()),
+        ];
+        for error in &store_errors {
+            assert!(!error.to_string().is_empty());
+            assert!(!Sanitized::kind(error).is_empty());
+        }
+        let _: StoreError = rusqlite::types::FromSqlError::InvalidType.into();
+    }
+
+    #[test]
+    fn change_counts_include_conflicted_and_reverted_changes() {
+        let (_dir, mut store, calendar) = seeded();
+        let target = Target {
+            calendar,
+            href: "/cal/head.ics".into(),
+            recurrence_id: String::new(),
+        };
+        let change = store
+            .queue_local_row(
+                calendar,
+                "/cal/head.ics",
+                ICS.as_bytes(),
+                &target,
+                "edit",
+                &serde_json::json!({"v": 1}),
+            )
+            .unwrap();
+        store.mark_conflict(change, "rejected-409").unwrap();
+        let counts = store.change_counts(AccountId::from_raw(1)).unwrap();
+        assert_eq!(counts.conflict, 1);
+        assert_eq!(counts.reverted, 0);
+        store.mark_reverted(change).unwrap();
+        let counts = store.change_counts(AccountId::from_raw(1)).unwrap();
+        assert_eq!(counts.conflict, 0);
+        assert_eq!(counts.reverted, 1);
+    }
+}

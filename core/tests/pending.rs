@@ -1569,3 +1569,49 @@ fn queueing_and_discarding_emit_pending_lifecycle_records() {
     assert!(lines.contains("kind=discarded"), "{lines}");
     assert!(lines.contains(&format!("change={}", id.raw())), "{lines}");
 }
+
+#[test]
+fn resolutions_refuse_an_unreadable_intent_and_a_missing_change() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let change = pending::queue_retitle(&store, &target(cal, STANDUP_HREF), "Renamed").unwrap();
+    store.set_intent(change, &json!({"v": 999})).unwrap();
+
+    let err = pending::resolve_delete_anyway(&store, change).unwrap_err();
+    assert!(err.to_string().contains("only a delete"), "{err}");
+    let err = pending::resolve_restore(&mut store, change, "/cal/restored.ics").unwrap_err();
+    assert!(err.to_string().contains("unreadable intent"), "{err}");
+    let err = pending::resolve_confirm_truncate(&store, change).unwrap_err();
+    assert!(err.to_string().contains("unreadable intent"), "{err}");
+    assert_eq!(
+        pending::change_bytes(&store, change).unwrap(),
+        STANDUP.as_bytes()
+    );
+
+    store.remove_change(change).unwrap();
+    let err = pending::resolve_delete_anyway(&store, change).unwrap_err();
+    assert!(err.to_string().contains("no such Pending change"), "{err}");
+    let err = pending::resolve_confirm_truncate(&store, change).unwrap_err();
+    assert!(err.to_string().contains("no such Pending change"), "{err}");
+}
+
+#[test]
+fn moving_a_row_that_is_not_there_is_a_not_local_row_error() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let missing = target(cal, "/dav/calendars/me/work/missing.ics");
+    let err = store
+        .queue_move_local(
+            cal,
+            "/dav/calendars/me/work/new.ics",
+            STANDUP.as_bytes(),
+            &missing,
+            "move",
+            &json!({"v": 1}),
+            None,
+            STANDUP.as_bytes(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, tca_core::store::StoreError::NotALocalRow(ref why) if why.contains("no row to move")),
+        "{err}"
+    );
+}

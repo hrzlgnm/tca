@@ -33,7 +33,13 @@ use tca_core::{
     tracking::clockodo::TimeTracker,
 };
 
-fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
+#[cfg(test)]
+#[path = "shell_commands.rs"]
+mod shell_tests;
+#[cfg(test)]
+mod test_support;
+
+fn open_store<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<Mutex<Store>, String> {
     let language = language::current(app.handle());
     let started = std::time::Instant::now();
     // The effective identifier, not the configured one: dev and manually

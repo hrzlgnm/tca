@@ -1718,3 +1718,133 @@ mod tests {
         assert_eq!(duration("P999999999999999999W"), None);
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    use crate::store::{AccountId, NewAccount, Store};
+    use std::sync::Mutex;
+
+    fn fixture(email: &str) -> (tempfile::TempDir, Mutex<Store>, CalendarId, AccountId) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = store
+            .add_account(&NewAccount {
+                base_url: "https://dav.example.org/".into(),
+                username: "me".into(),
+                email_address: email.into(),
+            })
+            .unwrap();
+        let calendar = store.add_calendar(account, "/cal/", "Work").unwrap();
+        (dir, Mutex::new(store), calendar, account)
+    }
+
+    #[test]
+    fn query_validates_the_range_and_calendar_before_asking_anyone() {
+        let (_dir, store, calendar, _account) = fixture("me@example.org");
+        let attendees = [];
+        for (from, to) in [
+            ("bad", "2026-12-16T10:00"),
+            ("2026-12-16T09:00", "bad"),
+            ("2026-12-16T10:00", "2026-12-16T09:00"),
+            ("2026-11-01T00:00", "2026-12-16T00:00"),
+        ] {
+            let err = query(&store, None, calendar, &attendees, from, to, "UTC", None).unwrap_err();
+            assert_eq!(err.kind, crate::api::ErrorKind::Validation, "{from}..{to}");
+        }
+        let participation = query(
+            &store,
+            None,
+            CalendarId::from_raw(999),
+            &attendees,
+            "2026-12-16T09:00",
+            "2026-12-16T10:00",
+            "UTC",
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(participation.kind, crate::api::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn query_explains_missing_scheduling_address_or_login_and_merges_attendees() {
+        use crate::attendees::AttendeeInput;
+        use crate::ical::AttendeeRole;
+
+        let (_dir, store, calendar, account) = fixture("me@example.org");
+        let ann = AttendeeInput {
+            address: "ann@example.org".into(),
+            name: Some("Ann".into()),
+            role: AttendeeRole::Optional,
+        };
+        let ann_required = AttendeeInput {
+            address: "mailto:ANN@example.org".into(),
+            name: None,
+            role: AttendeeRole::Required,
+        };
+        let blank = AttendeeInput {
+            address: "  ".into(),
+            name: None,
+            role: AttendeeRole::Required,
+        };
+        let ask = |login: Option<&Login>, attendees: &[AttendeeInput]| {
+            query(
+                &store,
+                login,
+                calendar,
+                attendees,
+                "2026-12-16T09:00",
+                "2026-12-16T10:00",
+                "UTC",
+                None,
+            )
+            .unwrap()
+        };
+
+        let view = ask(None, &[ann.clone(), ann_required.clone(), blank]);
+        assert_eq!(
+            view.unavailable.as_deref(),
+            Some("this Account's server can't schedule, so it can't tell when others are free")
+        );
+        assert_eq!(view.attendees.len(), 1);
+        assert!(
+            view.attendees[0].required,
+            "a later Required entry upgrades the row"
+        );
+        assert_eq!(view.attendees[0].name.as_deref(), Some("Ann"));
+
+        let no_address = fixture("not an address");
+        no_address
+            .1
+            .lock()
+            .unwrap()
+            .set_account_outbox_url(no_address.3, Some("https://dav.example.org/outbox/"))
+            .unwrap();
+        let via_unknown = query(
+            &no_address.1,
+            None,
+            no_address.2,
+            std::slice::from_ref(&ann),
+            "2026-12-16T09:00",
+            "2026-12-16T10:00",
+            "UTC",
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            via_unknown.unavailable.as_deref(),
+            Some("tca doesn't know your address in this Account, so it can't ask the server")
+        );
+
+        store
+            .lock()
+            .unwrap()
+            .set_account_outbox_url(account, Some("https://dav.example.org/outbox/"))
+            .unwrap();
+        let no_login = ask(None, &[ann]);
+        assert_eq!(
+            no_login.unavailable.as_deref(),
+            Some("log in to this Account again to ask when others are free")
+        );
+    }
+}

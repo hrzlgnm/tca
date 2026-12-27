@@ -2480,3 +2480,159 @@ mod tests {
         assert_eq!(most.load(Ordering::SeqCst), 1, "never two at once");
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    fn raw_entry(since: &str, until: Option<&str>, duration: Option<i64>) -> RawEntry {
+        RawEntry {
+            id: 1,
+            time_since: since.into(),
+            time_until: until.map(str::to_owned),
+            duration,
+            customers_name: Some("Acme".into()),
+            projects_name: None,
+            services_name: Some("Dev".into()),
+            text: None,
+            billable: Some(1),
+            customers_id: Some(1),
+            projects_id: None,
+            subprojects_id: None,
+            services_id: Some(5),
+        }
+    }
+
+    #[test]
+    fn raw_entries_skip_lump_sums_running_clocks_and_bad_times() {
+        assert!(
+            raw_entry("2026-12-14T08:00:00Z", Some("2026-12-14T09:00:00Z"), None)
+                .time_entry()
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            raw_entry("2026-12-14T08:00:00Z", None, Some(60))
+                .time_entry()
+                .unwrap()
+                .is_none()
+        );
+        let bad = raw_entry("not a time", Some("2026-12-14T09:00:00Z"), Some(60))
+            .time_entry()
+            .unwrap_err();
+        assert!(bad.to_string().contains("not a time"), "{bad}");
+        let good = raw_entry(
+            "2026-12-14T08:00:00Z",
+            Some("2026-12-14T09:00:00Z"),
+            Some(60),
+        )
+        .time_entry()
+        .unwrap()
+        .unwrap();
+        assert_eq!(good.customer, "Acme");
+        assert_eq!(good.service, "Dev");
+        assert!(good.billable);
+    }
+
+    #[test]
+    fn tracker_error_display_covers_keyring_and_store() {
+        let keyring = TrackerError::Keyring("locked".into());
+        assert!(keyring.to_string().contains("locked"));
+        let store = TrackerError::Store(crate::store::StoreError::NotALocalRow("row".into()));
+        assert!(store.to_string().contains("row"));
+        assert_eq!(keyring.kind(), "keyring");
+        assert_eq!(store.kind(), "store");
+    }
+
+    #[test]
+    fn absence_field_names_cover_every_documented_field() {
+        for (field, expected) in [
+            ("date_since", "start date"),
+            ("date_until", "end date"),
+            ("half_day", "half day"),
+            ("count_hours", "hours"),
+            ("sick_note", "sick note"),
+            ("note", "note"),
+            ("public_note", "public note"),
+            ("type", "type"),
+            ("custom_field", "custom field"),
+        ] {
+            assert_eq!(absence_field(field), expected);
+        }
+    }
+
+    #[test]
+    fn refusal_fields_read_arrays_wrapped_lists_objects_and_scalars() {
+        assert_eq!(refusal_fields(None), Vec::<String>::new());
+        assert_eq!(
+            refusal_fields(Some(&serde_json::json!(["a", "b"]))),
+            ["a", "b"]
+        );
+        assert_eq!(
+            refusal_fields(Some(&serde_json::json!({"fields": ["note"]}))),
+            ["note"]
+        );
+        let keys = refusal_fields(Some(&serde_json::json!({"a": 1, "b": 2})));
+        assert_eq!(keys, ["a", "b"]);
+        assert_eq!(
+            refusal_fields(Some(&serde_json::json!(5))),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn absence_type_labels_cover_all_types_and_the_fallback() {
+        for kind in 1..=15 {
+            assert!(!absence_type_label(kind).is_empty());
+        }
+        assert_eq!(absence_type_label(3), "Reduction of overtime");
+        assert_eq!(absence_type_label(8), "Home office");
+        assert_eq!(absence_type_label(9), "Work out of office");
+        assert_eq!(absence_type_label(99), "Absence");
+    }
+
+    #[test]
+    fn picker_flags_and_subprojects_read_their_raw_shapes() {
+        for (written, expected) in [("1", true), ("0", false), ("null", false), ("true", true)] {
+            let raw: RawPickCustomer = serde_json::from_str(&format!(
+                r#"{{"id":1,"name":"Acme","billable_default":{written}}}"#
+            ))
+            .unwrap();
+            assert_eq!(raw.billable_default, expected, "{written}");
+        }
+        let raw: RawPickProject = serde_json::from_str(
+            r#"{"id":10,"customers_id":1,"name":"Web","billable_default":1,"service_assignments":[5]}"#,
+        )
+        .unwrap();
+        assert_eq!(raw.customer_id, 1);
+        assert_eq!(raw.service_assignments, [5]);
+
+        let subproject = PickSubproject::from(RawPickSubproject {
+            id: 20,
+            project_id: 10,
+            name: "Sub".into(),
+            billable_default: true,
+            service_assignments: vec![5],
+        });
+        assert_eq!(subproject.project_id, 10);
+        assert_eq!(subproject.name, "Sub");
+    }
+
+    #[test]
+    fn absence_refusals_cover_the_documented_delete_rule_and_keyring_errors() {
+        let refused = absence_refusal(
+            r#"{"errors":[{"error":{"type":"AbsenceHasToBeDeclined","message":"no"}}]}"#,
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+        );
+        assert!(refused.to_string().contains("declined"), "{refused}");
+        assert!(matches!(
+            TrackerError::from(keyring_core::Error::NoStorageAccess("x".into())),
+            TrackerError::NoKeyring
+        ));
+        assert!(matches!(
+            TrackerError::from(keyring_core::Error::NoEntry),
+            TrackerError::Keyring(_)
+        ));
+        let _ = TimeTracker::with_default_keyring("com.example.test");
+    }
+}

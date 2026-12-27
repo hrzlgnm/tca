@@ -17,3 +17,20 @@ test('every Conflict reason of the core has its own words', () => {
   )
   expect(missing).toEqual([])
 })
+
+test('read-only reasons cover every Calendar and Invitation state', async () => {
+  const { readOnlyReason } = await import('./explain')
+  const { anOccurrence } = await import('../testing/fake-core')
+  const occurrence = anOccurrence()
+  expect(readOnlyReason(occurrence, true)).toContain('gone')
+  expect(readOnlyReason(anOccurrence({ calendarDisabled: true }), false)).toContain('disabled')
+  expect(readOnlyReason(anOccurrence({ calendarReadOnly: true }), false)).toContain('read-only')
+  expect(readOnlyReason(anOccurrence({ unscheduled: true }), false)).toContain('send Invitations')
+  expect(readOnlyReason(anOccurrence({ isInvitation: true, cancelled: true }), false)).toContain(
+    'cancelled',
+  )
+  expect(readOnlyReason(anOccurrence({ isInvitation: true }), false)).toContain('Reply')
+  expect(readOnlyReason(anOccurrence(), false)).toContain('organizer')
+  expect(conflictText('rejected-503')).toContain('503')
+  expect(conflictText('something-unknown')).toContain("doesn't fit")
+})

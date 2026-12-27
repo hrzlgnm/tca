@@ -70,3 +70,62 @@ test('Undo and Redo are worded in German, titles as they are', () => {
     '2 von 3 Änderungen an Zeiteinträgen rückgängig gemacht. 1 war bereits nicht mehr vorhanden.',
   )
 })
+
+test('every Undo refusal, obstacle and partial outcome is worded', () => {
+  const event: UndoAction = { id: 2, kind: 'create', title: '', reversible: true }
+  expect(offerText('undo', event)).not.toContain('“')
+  expect(outcomeText('undo', { outcome: 'done', action: event, notifies: true }).message).toContain(
+    'notified again',
+  )
+  for (const kind of ['reply', 'deleteInvitation', 'import', 'bookAbsence'] as const) {
+    expect(
+      outcomeText('undo', {
+        outcome: 'refused',
+        action: { ...event, kind },
+        reason: 'unsupported',
+      }).message,
+    ).not.toBe('')
+  }
+  expect(
+    outcomeText('undo', {
+      outcome: 'refused',
+      action: { ...event, kind: 'deleteEntry', reversible: true },
+      reason: 'unsupported',
+    }).message,
+  ).toContain('no customer')
+  expect(
+    outcomeText('undo', {
+      outcome: 'failed',
+      action: event,
+      obstacle: { why: 'calendarDisabled', name: 'Work' },
+    }).message,
+  ).toContain('Work')
+  expect(
+    outcomeText('undo', { outcome: 'failed', action: event, obstacle: { why: 'running' } }).message,
+  ).toContain('still running')
+  expect(outcomeText('undo', { outcome: 'stale' } as never).message).toBeTruthy()
+  for (const reason of ['changed', 'gone', 'unsupported', 'billed'] as const) {
+    expect(
+      outcomeText('undo', {
+        outcome: 'partly',
+        action: event,
+        turned: 0,
+        kept: 1,
+        reason,
+        waiting: 0,
+        notifies: false,
+      }).message,
+    ).not.toBe('')
+  }
+  expect(
+    outcomeText('undo', {
+      outcome: 'partly',
+      action: { ...event, kind: 'import' },
+      turned: 1,
+      kept: 1,
+      reason: 'changed',
+      waiting: 1,
+      notifies: true,
+    }).message,
+  ).toContain('1')
+})

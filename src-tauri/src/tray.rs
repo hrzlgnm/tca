@@ -196,25 +196,25 @@ pub fn start(app: &tauri::App, display_name: &'static str) -> tauri::Result<()> 
 
 /// Whether the tray exists: without one, closing the window must quit and a
 /// `--hidden` launch must still show it.
-pub fn present(app: &AppHandle) -> bool {
+pub fn present<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
     app.try_state::<TrayStatus>().is_some()
 }
 
 /// Ends tca, for the tray's Quit and the command palette's alike. The exit
 /// code tells it from a closed window, which leaves tca in the tray.
-fn exit(app: &AppHandle) {
+fn exit<R: tauri::Runtime>(app: &AppHandle<R>) {
     app.exit(0);
 }
 
 /// "Quit" from the command palette: ends tca at once, with a tray or without.
 #[tauri::command]
-pub fn quit(app: AppHandle) {
+pub fn quit<R: tauri::Runtime>(app: AppHandle<R>) {
     exit(&app);
 }
 
 /// Shows the main window, raising it over others: the tray's "Open" and
 /// a second launch both land here.
-pub fn show_main_window(app: &AppHandle) {
+pub fn show_main_window<R: tauri::Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -224,7 +224,7 @@ pub fn show_main_window(app: &AppHandle) {
 
 /// The tray's left click: hides a shown window, brings back a hidden one
 /// (a minimized window counts as shown, so it is restored instead).
-fn toggle_main_window(app: &AppHandle) {
+fn toggle_main_window<R: tauri::Runtime>(app: &AppHandle<R>) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -238,7 +238,7 @@ fn toggle_main_window(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{TrayState, starts_hidden};
+    use super::{TrayState, present, show_main_window, starts_hidden, toggle_main_window};
     use crate::language::Language;
 
     fn idle(display_name: &'static str) -> TrayState {
@@ -283,6 +283,14 @@ mod tests {
         assert_eq!(state.tooltip(), "tca - wird synchronisiert");
         state.syncing = false;
         assert_eq!(state.tooltip(), "tca");
+    }
+
+    #[test]
+    fn generic_tray_helpers_do_nothing_without_a_tray() {
+        let shell = crate::test_support::Shell::new();
+        assert!(!present(&shell.handle()));
+        show_main_window(&shell.handle());
+        toggle_main_window(&shell.handle());
     }
 
     #[test]

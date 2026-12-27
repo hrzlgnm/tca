@@ -4,6 +4,7 @@
 import { afterEach, expect, test } from 'vitest'
 import {
   checkText,
+  matchCase,
   mergeSuggestions,
   replaceCodePoints,
   sliceCodePoints,
@@ -150,4 +151,12 @@ test('suggestions are capped and cased like the typed word', () => {
   expect(mergeSuggestions(many, [], 'qwertz')).toHaveLength(6)
   expect(mergeSuggestions(['haus'], [], 'QWERTZ')).toEqual(['HAUS'])
   expect(mergeSuggestions(['haus'], [], 'Qwertz')).toEqual(['Haus'])
+})
+
+test('casing helpers leave empty suggestions and caseless words alone', () => {
+  expect(matchCase('', 'Word')).toBe('')
+  expect(matchCase('hello', '123')).toBe('hello')
+  expect(matchCase('hello', '世')).toBe('hello')
+  expect(matchCase('hello', 'HELLO世')).toBe('HELLO')
+  expect(matchCase('hello', 'Hello')).toBe('Hello')
 })

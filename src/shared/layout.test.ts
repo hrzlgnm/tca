@@ -261,3 +261,29 @@ test('wall times count on across midnight and back to instants in a zone', () =>
   expect(zonedInstant('2026-03-08T02:30', 'America/New_York')).toBe('2026-03-08T07:30:00Z')
   expect(zonedInstant('2026-11-01T01:30', 'America/New_York')).toBe('2026-11-01T05:30:00Z')
 })
+
+test('week rule sources with unusable parts fall back one part at a time', () => {
+  expect(weekRuleOf({ getWeekInfo: () => ({ firstDay: 0, weekend: ['bogus', 8, 6] }) })).toEqual({
+    firstDay: 1,
+    weekend: [6],
+  })
+  expect(weekRuleOf({ getWeekInfo: () => ({ firstDay: 2.5, weekend: 'sat' }) })).toEqual({
+    firstDay: 1,
+    weekend: [6, 7],
+  })
+  expect(weekRuleOf({ getWeekInfo: () => ({ firstDay: null, weekend: [undefined] }) })).toEqual({
+    firstDay: 1,
+    weekend: [6, 7],
+  })
+})
+
+test('a list without a Thursday falls back to the middle day', () => {
+  expect(thursdayInWeek(['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-18'])).toBe(
+    '2026-12-18',
+  )
+})
+
+test('zonedInstant returns null for unrepresentable instants', () => {
+  expect(zonedInstants('2026-03-29T02:30', 'Europe/Berlin')).toEqual(['2026-03-29T01:30:00Z'])
+  expect(zonedInstant('2026-12-16T10:00', 'UTC')).toBe('2026-12-16T10:00:00Z')
+})

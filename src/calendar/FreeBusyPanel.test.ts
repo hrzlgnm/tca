@@ -236,3 +236,114 @@ test('the finder reads in German when German is active', async () => {
   await fireEvent.click(screen.getByRole('button', { name: 'Nächste freie Zeit' }))
   expect(await screen.findByText(/^Freie Zeit: /)).toBeTruthy()
 })
+
+test('the finder shows its loading status and a failure, accepting a missing time', async () => {
+  let reject!: (error: unknown) => void
+  core = fakeCore({
+    get_free_busy: () => new Promise((_, fail) => (reject = fail)),
+  })
+  render(FreeBusyPanel, {
+    attendees: [{ address: 'ann@example.com', name: 'Ann', role: 'required' }],
+    calendarId: 1,
+    start: '2026-10-25',
+    end: '2026-10-25T01:00',
+    zone: 'UTC',
+    onclose: () => {},
+    ontake: () => {},
+  })
+  expect(screen.getByRole('status').textContent).toContain('Asking when everyone is free')
+  reject({ kind: 'internal', message: 'free/busy failed' })
+  expect((await screen.findByRole('alert')).textContent).toContain('free/busy failed')
+})
+
+test('unknown time beside known busy time, optional rows, and a fully blocked week', async () => {
+  await finder(
+    view({
+      attendees: [
+        {
+          address: 'ann@example.com',
+          name: 'Ann',
+          busy: [
+            {
+              start: '2026-10-25T09:00',
+              end: '2026-10-25T10:00',
+              startUtc: '2026-10-25T09:00:00Z',
+              endUtc: '2026-10-25T10:00:00Z',
+            },
+          ],
+          unknown: 'the rest is unknown',
+          required: false,
+        },
+      ],
+    }),
+  )
+  const row = await screen.findByRole('group', { name: /^Ann/ })
+  expect(row.getAttribute('aria-label')).toContain('busy 10:00–11:00; the rest is unknown')
+  expect(screen.getByText(/optional/)).toBeTruthy()
+  expect(screen.getByText(/What is unknown does not count as busy/)).toBeTruthy()
+})
+
+test('next free says when the whole loaded week is busy', async () => {
+  await finder(
+    view({
+      attendees: [
+        {
+          address: 'ann@example.com',
+          name: 'Ann',
+          busy: [
+            {
+              start: '2026-10-25T00:00',
+              end: '2026-11-01T00:00',
+              startUtc: '2026-10-25T00:00:00Z',
+              endUtc: '2026-11-01T00:00:00Z',
+            },
+          ],
+          unknown: null,
+          required: true,
+        },
+      ],
+    }),
+  )
+  await screen.findByRole('group', { name: /^Ann/ })
+  await fireEvent.click(screen.getByRole('button', { name: 'Next free' }))
+  expect(screen.getByRole('status').textContent).toContain('No free time after this')
+})
+
+test('Escape closes the finder', async () => {
+  let closed = 0
+  core = fakeCore({ get_free_busy: () => view() })
+  render(FreeBusyPanel, {
+    attendees: [{ address: 'ann@example.com', name: 'Ann', role: 'required' }],
+    calendarId: 1,
+    start: '2026-10-25T02:30',
+    end: '2026-10-25T03:30',
+    zone: 'Europe/Berlin',
+    onclose: () => closed++,
+    ontake: () => {},
+  })
+  const panel = await screen.findByLabelText('Find a time')
+  await fireEvent.keyDown(panel, { key: 'Escape' })
+  expect(closed).toBe(1)
+  await fireEvent.keyDown(panel, { key: 'x' })
+  expect(closed).toBe(1)
+})
+
+test('an open finder follows a language change', async () => {
+  await finder(
+    view({
+      attendees: [
+        {
+          address: 'ann@example.com',
+          name: 'Ann',
+          busy: [],
+          unknown: null,
+          required: true,
+        },
+      ],
+    }),
+  )
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  expect(await screen.findByText(/Zeit finden/)).toBeTruthy()
+  showLanguage({ preference: 'en', locale: 'en-GB' })
+  expect(await screen.findByText(/Find a time/)).toBeTruthy()
+})

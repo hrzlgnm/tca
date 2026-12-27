@@ -31,7 +31,7 @@ impl SpellConfig {
     }
 
     /// Both settings, trimmed: a blank value counts as unset.
-    fn from_parts(endpoint: Option<String>, model: Option<String>) -> Self {
+    pub(crate) fn from_parts(endpoint: Option<String>, model: Option<String>) -> Self {
         let clean = |value: Option<String>| {
             value
                 .map(|value| value.trim().to_owned())
@@ -97,6 +97,17 @@ mod tests {
 
     fn parts(endpoint: Option<&str>, model: Option<&str>) -> SpellConfig {
         SpellConfig::from_parts(endpoint.map(str::to_owned), model.map(str::to_owned))
+    }
+
+    #[test]
+    fn from_env_reads_the_model_settings_from_the_environment() {
+        let endpoint = std::env::var("TCA_SPELL_ENDPOINT")
+            .ok()
+            .is_some_and(|value| !value.trim().is_empty());
+        let model = std::env::var("TCA_SPELL_MODEL")
+            .ok()
+            .is_some_and(|value| !value.trim().is_empty());
+        assert_eq!(SpellConfig::from_env().enabled(), endpoint && model);
     }
 
     #[test]

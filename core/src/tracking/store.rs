@@ -1420,3 +1420,46 @@ mod tests {
         assert_eq!(store.tracking_mapping("Work").unwrap(), None);
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn stored_mapping_and_choice_convert_both_ways() {
+        let mapping = StoredMapping {
+            customer_id: 1,
+            customer: "Acme".into(),
+            project_id: Some(10),
+            project: Some("Web".into()),
+            subproject_id: Some(20),
+            subproject: Some("Sub".into()),
+            service_id: 5,
+            service: "Dev".into(),
+            billable: true,
+        };
+        let choice = StoredChoice::from(&mapping);
+        assert_eq!(choice.customer, "Acme");
+        assert_eq!(choice.subproject.as_deref(), Some("Sub"));
+        let back: StoredMapping = choice.into();
+        assert_eq!(back, mapping);
+    }
+
+    #[test]
+    fn effective_edit_lock_takes_the_more_restrictive_bound() {
+        let today = jiff::civil::date(2026, 12, 20);
+        assert_eq!(
+            effective_edit_lock(Some("2026-12-10"), Some(5), today).as_deref(),
+            Some("2026-12-16")
+        );
+        assert_eq!(
+            effective_edit_lock(Some("2026-12-18"), Some(5), today).as_deref(),
+            Some("2026-12-18")
+        );
+        assert_eq!(
+            effective_edit_lock(None, Some(5), today).as_deref(),
+            Some("2026-12-16")
+        );
+        assert_eq!(effective_edit_lock(Some(""), None, today), None);
+    }
+}

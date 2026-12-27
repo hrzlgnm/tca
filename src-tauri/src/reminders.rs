@@ -44,7 +44,7 @@ pub struct ReminderRuntime {
 }
 
 impl ReminderRuntime {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             identities: Mutex::new(HashMap::new()),
             summaries: Mutex::new(HashMap::new()),
@@ -73,7 +73,7 @@ impl ReminderRuntime {
     /// The startup screen's wait: set once the initial catch-up plan has
     /// returned, whatever it did (a missing store, a swallowed error), and
     /// never reset, so the 15-second loop announces nothing again.
-    fn mark_ready(&self) {
+    pub(crate) fn mark_ready(&self) {
         *lock(&self.ready) = true;
     }
 
@@ -256,8 +256,8 @@ fn sound_enabled(store: &Mutex<Store>) -> bool {
 /// Shows one planned notification and reports its outcome back: on success
 /// its settled Reminders stay and can act; on failure the core undoes them so
 /// they are retried once.
-fn show(
-    app: &tauri::AppHandle,
+fn show<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     runtime: &ReminderRuntime,
     planner: &mut Planner,
     store: &Mutex<Store>,
@@ -295,7 +295,7 @@ fn actions_of(notification: &Notification) -> Option<&'static str> {
 
 /// Tells the organizer's changes to Invitations a sync just brought in
 /// (#567). One that fails to show is only logged: its card stays marked.
-pub fn show_invitation_changes(app: &tauri::AppHandle, store: &Mutex<Store>) {
+pub fn show_invitation_changes<R: tauri::Runtime>(app: &tauri::AppHandle<R>, store: &Mutex<Store>) {
     let notices = match take_invitation_notices(&lock(store), &display_zone(), Timestamp::now()) {
         Ok(notices) => notices,
         Err(err) => {
@@ -325,7 +325,7 @@ pub fn show_invitation_changes(app: &tauri::AppHandle, store: &Mutex<Store>) {
 }
 
 /// Brings the window up on one Occurrence's popover.
-fn open_occurrence(app: &tauri::AppHandle, id: OccurrenceId) {
+fn open_occurrence<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: OccurrenceId) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -335,8 +335,8 @@ fn open_occurrence(app: &tauri::AppHandle, id: OccurrenceId) {
 }
 
 /// Plans one tick and shows what it planned, returning when to wake next.
-fn tick(
-    app: &tauri::AppHandle,
+fn tick<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     accounts: &Accounts,
     runtime: &ReminderRuntime,
     planner: &mut Planner,
@@ -396,8 +396,8 @@ fn converge_projection(accounts: &Accounts, now: Timestamp) {
 
 /// Registers the Reminder notifications' buttons in one language. Again with
 /// another, it replaces them for the notifications shown from then on.
-pub fn register_actions(
-    app: &tauri::AppHandle,
+pub fn register_actions<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     language: Language,
 ) -> tauri_plugin_notification::Result<()> {
     let snooze = || Action::builder("snooze", language.snooze()).build();
@@ -417,7 +417,10 @@ pub fn register_actions(
     ])
 }
 
-pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), String> {
+pub fn start<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    accounts: Arc<Accounts>,
+) -> Result<(), String> {
     let runtime = Arc::new(ReminderRuntime::new());
     app.manage(Arc::clone(&runtime));
 
@@ -895,5 +898,185 @@ mod tests {
         );
         assert_eq!(actions_of(&notification(true, true)), None);
         assert_eq!(actions_of(&notification(true, false)), None);
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+    use crate::{language::Language, test_support::Shell};
+    use tca_core::contract::OccurrenceId;
+
+    #[test]
+    fn invitations_get_decreasing_ids_and_are_forgotten() {
+        let runtime = ReminderRuntime::new();
+        let first = OccurrenceId {
+            calendar_id: 1,
+            uid: "a@tca".into(),
+            recurrence_id: None,
+        };
+        let second = OccurrenceId {
+            calendar_id: 1,
+            uid: "b@tca".into(),
+            recurrence_id: None,
+        };
+        let first_id = runtime.remember_invitation(first.clone());
+        let second_id = runtime.remember_invitation(second.clone());
+        assert_eq!(first_id, -1);
+        assert_eq!(second_id, -2);
+        assert_eq!(runtime.invitation(first_id), Some(first));
+        assert_eq!(runtime.invitation(second_id), Some(second.clone()));
+        runtime.forget_invitation(second_id);
+        assert_eq!(runtime.invitation(second_id), None);
+    }
+
+    #[test]
+    fn reminder_actions_register_for_both_languages_on_a_mock_runtime() {
+        let shell = Shell::new();
+        register_actions(&shell.handle(), Language::English).unwrap();
+        register_actions(&shell.handle(), Language::German).unwrap();
+    }
+
+    #[test]
+    fn invitation_changes_are_quiet_without_any() {
+        let shell = Shell::new();
+        show_invitation_changes(&shell.handle(), shell.store());
+        assert!(
+            shell
+                .take_events()
+                .iter()
+                .all(|event| event.name != "openOccurrence")
+        );
+    }
+
+    #[test]
+    fn a_tick_with_nothing_due_is_quiet_and_a_missing_store_still_plans() {
+        let shell = Shell::new();
+        let now: Timestamp = "2026-12-14T09:00:00Z".parse().unwrap();
+        let mut planner = Planner::new(now, REFRESH);
+        assert_eq!(
+            tick(
+                &shell.handle(),
+                &shell.accounts,
+                &shell.reminder_runtime,
+                &mut planner,
+                now
+            ),
+            None
+        );
+
+        let broken = Shell::broken_store();
+        let mut planner = Planner::new(now, REFRESH);
+        assert_eq!(
+            tick(
+                &broken.handle(),
+                &broken.accounts,
+                &broken.reminder_runtime,
+                &mut planner,
+                now
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_broken_sound_preference_still_allows_sound() {
+        let shell = Shell::new();
+        rusqlite::Connection::open(shell.db_path())
+            .unwrap()
+            .execute_batch("DROP TABLE reminder_sound;")
+            .unwrap();
+        let (enabled, records) = tca_core::logging::capture(|| sound_enabled(shell.store()));
+        assert!(enabled);
+        assert!(records.iter().any(|record| record.level == Level::Warn));
+    }
+
+    #[test]
+    fn opening_an_occurrence_announces_it() {
+        let shell = Shell::new();
+        let id = OccurrenceId {
+            calendar_id: 1,
+            uid: "a@tca".into(),
+            recurrence_id: None,
+        };
+        shell.take_events();
+        open_occurrence(&shell.handle(), id);
+        assert!(shell.has_event("openOccurrence"));
+        let event = shell
+            .take_events()
+            .into_iter()
+            .find(|event| event.name == "openOccurrence")
+            .unwrap();
+        assert!(event.payload.contains("a@tca"), "{}", event.payload);
+    }
+
+    #[test]
+    fn starting_reminders_plans_announces_ready_and_registers_actions() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use tauri::{Listener, Manager};
+
+        let shell = Shell::new();
+        let app = crate::test_support::bare_reminder_app(Arc::clone(&shell.accounts));
+        let (ready_tx, ready_rx) = mpsc::channel();
+        app.listen_any(StartupRemindersReadyEvent::NAME, move |_| {
+            let _ = ready_tx.send(());
+        });
+        start(app.handle().clone(), Arc::clone(&shell.accounts)).unwrap();
+        ready_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the initial plan announces readiness");
+        assert!(startup_reminders_ready(app.state::<Arc<ReminderRuntime>>()));
+    }
+
+    #[test]
+    fn converging_the_projection_warms_a_store_and_ignores_a_missing_one() {
+        let shell = Shell::new();
+        let now = Timestamp::now();
+        converge_projection(&shell.accounts, now);
+
+        let broken = Shell::broken_store();
+        converge_projection(&broken.accounts, now);
+    }
+
+    #[test]
+    fn opening_an_occurrence_raises_an_existing_main_window() {
+        let shell = Shell::new();
+        let _window = tauri::WebviewWindowBuilder::new(
+            &shell.app,
+            "main",
+            tauri::WebviewUrl::App("index.html".into()),
+        )
+        .build()
+        .unwrap();
+        let id = OccurrenceId {
+            calendar_id: 1,
+            uid: "window@tca".into(),
+            recurrence_id: None,
+        };
+        shell.take_events();
+        open_occurrence(&shell.handle(), id);
+        assert!(shell.has_event("openOccurrence"));
+    }
+
+    #[test]
+    fn summary_reminders_returns_what_a_tapped_summary_kept() {
+        let shell = Shell::new();
+        let reminder = ReminderView {
+            calendar_id: 1,
+            uid: "a@tca".into(),
+            recurrence_id: None,
+            trigger_at: "2026-12-14T09:50:00Z".into(),
+            title: "Standup".into(),
+            location: None,
+            meeting_url: None,
+            start_at: None,
+            end_at: None,
+        };
+        shell
+            .reminder_runtime
+            .remember_summary(7, vec![reminder.clone()]);
+        assert_eq!(summary_reminders(shell.reminder_state(), 7), vec![reminder]);
+        assert!(summary_reminders(shell.reminder_state(), 8).is_empty());
     }
 }

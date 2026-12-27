@@ -600,3 +600,47 @@ impl EventResource {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    use jiff::Timestamp;
+
+    #[test]
+    fn reach_reads_an_occurrence_date_and_refuses_a_bad_identity() {
+        assert!(reach("20261214T100000Z").is_some());
+        assert!(reach("20261214").is_some());
+        assert!(reach("not-a-date").is_none());
+        assert!(reach("").is_none());
+        assert_eq!(
+            reach("20261214T100000Z").unwrap().start,
+            reach("20261214").unwrap().start
+        );
+    }
+
+    #[test]
+    fn clock_names_and_offsets_describe_the_clock() {
+        let utc = Clock {
+            zone: None,
+            zones: vec![],
+            utc: true,
+            date: false,
+            unresolved: false,
+        };
+        assert_eq!(clock_name(&utc), "UTC");
+        let floating = Clock {
+            zone: utc.zone.clone(),
+            zones: vec![],
+            utc: false,
+            date: false,
+            unresolved: false,
+        };
+        assert_eq!(clock_name(&floating), "local time");
+        let at: Timestamp = "2026-12-14T10:00:00Z".parse().unwrap();
+        assert_eq!(offset_seconds(&utc, at, &TimeZone::UTC), 0);
+        assert_eq!(
+            offset_seconds(&floating, at, &TimeZone::fixed(jiff::tz::offset(2))),
+            7200
+        );
+    }
+}

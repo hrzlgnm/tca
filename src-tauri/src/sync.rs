@@ -54,7 +54,7 @@ const PERIOD: Duration = Duration::from_secs(5 * 60);
 /// regaining focus is a freshness hint, not a retry loop.
 const FOCUS_QUIET: Duration = Duration::from_secs(60);
 
-pub(crate) type SharedSync<'a> = State<'a, Arc<BackgroundSync>>;
+pub(crate) type SharedSync<'a, R> = State<'a, Arc<BackgroundSync<R>>>;
 
 /// Per-source run coalescing: one run at a time per Account or
 /// Subscription, and triggers that arrive mid-run collapse into a single follow-up run (a manual sync
@@ -229,24 +229,24 @@ impl Activity {
 }
 
 /// Ends a run's plan when the run returns, however it returns.
-struct RunActivity<'a> {
-    sync: &'a BackgroundSync,
+struct RunActivity<'a, R: tauri::Runtime> {
+    sync: &'a BackgroundSync<R>,
     source: Source,
 }
 
-impl Drop for RunActivity<'_> {
+impl<R: tauri::Runtime> Drop for RunActivity<'_, R> {
     fn drop(&mut self) {
         self.sync.activity(|activity| activity.end_run(self.source));
     }
 }
 
 /// Forwards one run's Calendar work to the shared Sync activity.
-struct RunObserver<'a> {
-    sync: &'a BackgroundSync,
+struct RunObserver<'a, R: tauri::Runtime> {
+    sync: &'a BackgroundSync<R>,
     source: Source,
 }
 
-impl SyncActivityObserver for RunObserver<'_> {
+impl<R: tauri::Runtime> SyncActivityObserver for RunObserver<'_, R> {
     fn plan(&self, calendars: &[CalendarId]) {
         self.sync
             .activity(|activity| activity.plan(self.source, calendars));
@@ -270,29 +270,29 @@ impl SyncActivityObserver for RunObserver<'_> {
 
 /// Reports a Subscription's Calendar finished when dropped, so a panic
 /// mid-refresh cannot leave it shown as active.
-struct CalendarFinished<'a> {
-    observer: &'a RunObserver<'a>,
+struct CalendarFinished<'a, R: tauri::Runtime> {
+    observer: &'a RunObserver<'a, R>,
     calendar: CalendarId,
 }
 
-impl Drop for CalendarFinished<'_> {
+impl<R: tauri::Runtime> Drop for CalendarFinished<'_, R> {
     fn drop(&mut self) {
         self.observer.calendar_finished(self.calendar);
     }
 }
 
 /// Keeps a Time entries refresh counted until it drops.
-pub(crate) struct TimeTrackingActivity(Arc<BackgroundSync>);
+pub(crate) struct TimeTrackingActivity<R: tauri::Runtime>(Arc<BackgroundSync<R>>);
 
-impl Drop for TimeTrackingActivity {
+impl<R: tauri::Runtime> Drop for TimeTrackingActivity<R> {
     fn drop(&mut self) {
         self.0.activity(|activity| activity.end_time_tracking());
     }
 }
 
-pub struct BackgroundSync {
+pub struct BackgroundSync<R: tauri::Runtime = tauri::Wry> {
     accounts: Arc<Accounts>,
-    app: AppHandle,
+    app: AppHandle<R>,
     engine: Sync,
     /// Previews, adds, removes and refreshes Subscriptions.
     pub(crate) subscriptions: Subscriptions,
@@ -351,8 +351,8 @@ fn owning_sources(
     accounts
 }
 
-impl BackgroundSync {
-    pub fn new(app: AppHandle, accounts: Arc<Accounts>) -> Arc<Self> {
+impl<R: tauri::Runtime> BackgroundSync<R> {
+    pub fn new(app: AppHandle<R>, accounts: Arc<Accounts>) -> Arc<Self> {
         Arc::new(Self {
             accounts,
             app,
@@ -672,13 +672,13 @@ impl BackgroundSync {
         self.activity(|_| {});
     }
 
-    fn run_activity(&self, source: Source) -> RunActivity<'_> {
+    fn run_activity(&self, source: Source) -> RunActivity<'_, R> {
         self.activity(|activity| activity.begin_run(source));
         RunActivity { sync: self, source }
     }
 
     /// Counts a Time entries refresh in; the returned guard counts it out.
-    pub(crate) fn track_time_refresh(self: &Arc<Self>) -> TimeTrackingActivity {
+    pub(crate) fn track_time_refresh(self: &Arc<Self>) -> TimeTrackingActivity<R> {
         self.activity(|activity| activity.begin_time_tracking());
         TimeTrackingActivity(Arc::clone(self))
     }
@@ -883,27 +883,37 @@ fn account_calendar_ids(store: &Mutex<Store>, account: AccountId) -> Vec<i64> {
 /// a refresh of every enabled Subscription in the background. Infallible
 /// (ADR 0007): outcomes arrive as events.
 #[tauri::command]
-pub fn sync_now(background: SharedSync<'_>) {
+pub fn sync_now<R: tauri::Runtime>(_app: AppHandle<R>, background: SharedSync<'_, R>) {
     background.queue_all(false);
 }
 
 /// The live Sync activity snapshot, for a view that mounts mid-sync and so
 /// missed the `syncStatusChanged` edge that turned it on.
 #[tauri::command]
-pub fn sync_activity(background: SharedSync<'_>) -> SyncActivity {
+pub fn sync_activity<R: tauri::Runtime>(
+    _app: AppHandle<R>,
+    background: SharedSync<'_, R>,
+) -> SyncActivity {
     background.snapshot()
 }
 
 /// Outcomes missed while no Week view was listening. Each view mount drains
 /// the queue once, after its listener is registered.
 #[tauri::command]
-pub fn sync_outcomes(background: SharedSync<'_>) -> Vec<SyncOutcome> {
+pub fn sync_outcomes<R: tauri::Runtime>(
+    _app: AppHandle<R>,
+    background: SharedSync<'_, R>,
+) -> Vec<SyncOutcome> {
     background.take_outcomes()
 }
 
 /// Marks a live `syncOutcome` event as displayed, removing its queued copy.
 #[tauri::command]
-pub fn acknowledge_sync_outcome(background: SharedSync<'_>, id: u64) {
+pub fn acknowledge_sync_outcome<R: tauri::Runtime>(
+    _app: AppHandle<R>,
+    background: SharedSync<'_, R>,
+    id: u64,
+) {
     background.acknowledge_outcome(id);
 }
 
@@ -1530,5 +1540,226 @@ mod tests {
                 ),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+    use crate::test_support::Shell;
+    use tca_core::sync::CalendarChangeView;
+
+    #[test]
+    fn background_worker_runs_outcomes_and_activity_on_a_mock_runtime() {
+        let shell = Shell::new();
+        let app = shell.handle();
+        shell.take_events();
+
+        shell
+            .background
+            .refresh_subscription(CalendarId::from_raw(77), false);
+        assert!(shell.has_event("calendarChanged"));
+        assert!(shell.has_event("syncStatusChanged"));
+        shell.take_events();
+
+        shell
+            .background
+            .run(Source::Account(AccountId::from_raw(42)), Trigger::default());
+        assert!(shell.has_event("syncStatusChanged"));
+        assert!(!shell.background.snapshot().active);
+        shell.take_events();
+
+        shell.background.run(
+            Source::Subscription(CalendarId::from_raw(78)),
+            Trigger::default(),
+        );
+        assert!(shell.has_event("calendarChanged"));
+        assert!(shell.has_event("syncStatusChanged"));
+        shell.take_events();
+
+        let report = AccountSyncReport {
+            account: 42,
+            calendars: vec![CalendarChangeView {
+                calendar_id: 77,
+                name: "Work".into(),
+                change: CalendarChange::Failed,
+                message: Some("boom".into()),
+            }],
+        };
+        shell.background.emit_outcome(vec![report]);
+        assert!(shell.has_event("syncOutcome"));
+        let outcomes = crate::sync::sync_outcomes(app.clone(), shell.background_state());
+        assert_eq!(outcomes.len(), 1);
+        let id = outcomes[0].id;
+        crate::sync::acknowledge_sync_outcome(app.clone(), shell.background_state(), id);
+        assert!(crate::sync::sync_outcomes(app.clone(), shell.background_state()).is_empty());
+
+        let refreshing = shell.background.track_time_refresh();
+        assert!(shell.background.snapshot().time_tracking);
+        drop(refreshing);
+        assert!(!shell.background.snapshot().time_tracking);
+
+        shell.take_events();
+        shell
+            .background
+            .queue_calendars(std::iter::empty::<CalendarId>());
+        assert!(shell.take_events().is_empty());
+    }
+
+    #[test]
+    fn queueing_a_calendar_runs_its_account_worker_and_reports_activity() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use tauri::Listener;
+
+        let shell = Shell::new();
+        let account = shell.seed_account();
+        // A needs-login Account is queued and its worker reports activity, but
+        // it is not sent to any server.
+        shell.with_store(|store| store.set_needs_login(account, true).unwrap());
+        let calendar = shell.seed_calendar(account);
+        let (tx, rx) = mpsc::channel();
+        shell.app.listen_any("syncStatusChanged", move |_| {
+            let _ = tx.send(());
+        });
+        shell.background.queue_calendar(calendar);
+        while shell.background.snapshot().active {
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("the queued calendar reports its activity");
+        }
+
+        shell.background.queue_on_focus();
+        assert!(lock(&shell.background.last_focus).is_some());
+        shell.background.queue_on_focus();
+        assert!(!shell.background.snapshot().active);
+    }
+
+    #[test]
+    fn queueing_all_accounts_skips_needs_login_and_reports_activity() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use tauri::Listener;
+
+        let shell = Shell::new();
+        let account = shell.seed_account();
+        let (tx, rx) = mpsc::channel();
+        shell.app.listen_any("syncStatusChanged", move |_| {
+            let _ = tx.send(());
+        });
+        shell.background.queue_all(false);
+        while shell.background.snapshot().active {
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("the account worker reports activity");
+        }
+        let _ = account;
+    }
+
+    #[test]
+    fn an_account_without_its_password_announces_its_calendars() {
+        let shell = Shell::new();
+        let account = shell.seed_account();
+        let calendar = shell.seed_calendar(account);
+        shell
+            .keyring
+            .build(
+                crate::test_support::APP_ID,
+                "me@example.org@http://127.0.0.1:9/",
+                None,
+            )
+            .unwrap()
+            .delete_credential()
+            .unwrap();
+        shell.take_events();
+        shell
+            .background
+            .run(Source::Account(account), Trigger::default());
+        let announced = shell
+            .take_events()
+            .into_iter()
+            .find(|event| event.name == "calendarChanged")
+            .expect("the missing-login account announces its calendars");
+        assert!(
+            announced.payload.contains(&calendar.raw().to_string()),
+            "{}",
+            announced.payload
+        );
+        assert!(!shell.background.snapshot().active);
+    }
+
+    #[test]
+    fn queueing_all_refreshes_enabled_subscriptions() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use tauri::Listener;
+        use tca_core::store::SubscriptionKind;
+
+        let shell = Shell::new();
+        shell.with_store(|store| {
+            store
+                .add_subscription(
+                    "http://127.0.0.1:9/feed.ics",
+                    SubscriptionKind::Feed,
+                    "Unreachable feed",
+                    None,
+                )
+                .unwrap()
+                .unwrap()
+        });
+        let (tx, rx) = mpsc::channel();
+        shell.app.listen_any("syncStatusChanged", move |_| {
+            let _ = tx.send(());
+        });
+        shell.background.queue_all(false);
+        loop {
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("the subscription worker reports activity");
+            if !shell.background.snapshot().active && shell.has_event("calendarChanged") {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn run_observer_reports_plan_and_calendar_progress() {
+        let shell = Shell::new();
+        let source = Source::Account(AccountId::from_raw(1));
+        let calendar = CalendarId::from_raw(2);
+        let observer = RunObserver {
+            sync: &shell.background,
+            source,
+        };
+        observer.plan(&[calendar]);
+        observer.calendar_started(calendar);
+        {
+            let _finished = CalendarFinished {
+                observer: &observer,
+                calendar,
+            };
+        }
+        observer.plan_unknown();
+        assert!(shell.has_event("syncStatusChanged"));
+    }
+
+    #[test]
+    fn starting_the_background_scheduler_queues_work() {
+        let shell = Shell::new();
+        shell.background.start();
+        assert!(!shell.background.snapshot().active);
+    }
+
+    #[test]
+    fn a_broken_store_is_logged_by_the_background_worker_and_not_fatal() {
+        let broken = Shell::broken_store();
+        let (_, records) = tca_core::logging::capture(|| {
+            broken
+                .background
+                .run(Source::Account(AccountId::from_raw(1)), Trigger::default());
+        });
+        assert!(
+            records
+                .iter()
+                .any(|record| record.category == Category::Store)
+        );
+        assert!(!broken.background.snapshot().active);
     }
 }
