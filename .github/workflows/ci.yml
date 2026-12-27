@@ -23,8 +23,41 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  check-release:
+    name: "🏷️ Check release tag"
+    runs-on: ubuntu-slim
+    outputs:
+      is_release: ${{ steps.check.outputs.is_release }}
+    steps:
+      - name: 🔄 Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: 🏷️ Check for release
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          is_release=false
+          if [ "$EVENT_NAME" = "push" ]; then
+            # The tag does not exist yet when CI starts: release-please
+            # creates it after this same push, so fall back to matching
+            # the release-please commit message.
+            if git tag --points-at HEAD | grep -q '^v'; then
+              is_release=true
+            elif git log -1 --pretty=%B | grep -qE '^chore(\(main\))?: release '; then
+              is_release=true
+            fi
+          fi
+          echo "is_release=$is_release" >> "$GITHUB_OUTPUT"
+
   spdx:
     name: 📜 License headers
+    needs: check-release
+    if: always() && needs.check-release.outputs.is_release != 'true'
     uses: hrzlgnm/actions/.github/workflows/spdx-reusable.yml@82843fd4d36e0815b0f55d1d7099e375411ecbee # v2.17.0
     with:
       exclude: |
@@ -32,14 +65,20 @@ jobs:
 
   typos:
     name: 📝 Check typos
+    needs: check-release
+    if: always() && needs.check-release.outputs.is_release != 'true'
     uses: hrzlgnm/actions/.github/workflows/typos-reusable.yml@82843fd4d36e0815b0f55d1d7099e375411ecbee # v2.17.0
 
   actionlint:
     name: 🔬 Check workflows
+    needs: check-release
+    if: always() && needs.check-release.outputs.is_release != 'true'
     uses: hrzlgnm/actions/.github/workflows/actionlint-reusable.yml@82843fd4d36e0815b0f55d1d7099e375411ecbee # v2.17.0
 
   changes:
     name: 🔍 Detect changes
+    needs: check-release
+    if: needs.check-release.outputs.is_release != 'true'
     runs-on: ubuntu-slim
     permissions:
       contents: read
@@ -308,7 +347,8 @@ jobs:
   # Adapted from hrzlgnm/mdns-browser.
   lockfile-fresh:
     name: Lockfile fresh
-    if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--')
+    needs: check-release
+    if: needs.check-release.outputs.is_release != 'true' && github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--')
     runs-on: ubuntu-slim
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -329,6 +369,7 @@ jobs:
     name: CI Status
     runs-on: ubuntu-slim
     needs:
+      - check-release
       - changes
       - spdx
       - typos
@@ -347,5 +388,5 @@ jobs:
       - name: Check whether the needed jobs succeeded or failed
         uses: re-actors/alls-green@a638d6464689bbb24c325bb3fe9404d63a913030
         with:
-          allowed-skips: prettier, frontend, rust-checks, cargo-crap, crapts, lockfile-fresh
+          allowed-skips: changes, spdx, typos, actionlint, prettier, frontend, rust-checks, cargo-crap, crapts, lockfile-fresh
           jobs: ${{ toJSON(needs) }}
