@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 const STOPS =
-  'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"], :disabled)'
+  ':is(button, input, select, textarea, a[href], [tabindex]):not(:disabled, [tabindex="-1"])'
 
 /** Keeps Tab and Shift+Tab inside the modal dialog handling the event,
  * wrapping around at its ends. Other keys are left alone. */
