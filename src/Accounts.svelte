@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+  import { t } from './i18n/i18n.svelte'
   import { onMount } from 'svelte'
   import AccountsLoading from './AccountsLoading.svelte'
   import AccountRow from './accounts/AccountRow.svelte'
@@ -93,7 +94,7 @@
 </script>
 
 <section class={['settings-section accounts', { compact }]} aria-labelledby="accounts-title">
-  <h1 id="accounts-title">Accounts</h1>
+  <h1 id="accounts-title">{t().accounts.title}</h1>
 
   {#if loading}
     <AccountsLoading />

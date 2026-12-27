@@ -10,12 +10,12 @@
 import { commands, type ApiError, type CalendarView } from '../contract'
 import {
   ALL_DAY_REMINDER_OFFSETS,
-  ALL_DAY_REMINDER_REFUSAL,
   TIMED_REMINDER_OFFSETS,
   allDayReminderParts,
   parseAllDayReminder,
 } from '../calendar/reminder-offsets'
 import { createPending } from '../shared/pending.svelte'
+import { t } from '../i18n/i18n.svelte'
 
 /** A Read-only Calendar's own Reminders (#375), as the pickers hold them:
  * 'off', a preset as its number string, or 'custom' with the fields beside
@@ -32,15 +32,13 @@ export type ReminderDraft = {
 
 export type Calendars = ReturnType<typeof createCalendars>
 
-const TIMED_BLANK = 'Enter the custom minutes, or choose Off'
-const TIMED_FRACTION = 'A Calendar Reminder must be whole minutes'
-const ALL_DAY_REFUSED = `${ALL_DAY_REMINDER_REFUSAL}, or choose Off`
-
 /** Which custom Reminder a row's failure refuses, or `null` when it is about
  * something else: a row has one failure for every setting it saves. */
 export function refusedReminder(failure: ApiError | null): 'timed' | 'allDay' | null {
-  if (failure?.message === TIMED_BLANK || failure?.message === TIMED_FRACTION) return 'timed'
-  return failure?.message === ALL_DAY_REFUSED ? 'allDay' : null
+  const { timedBlank, timedFraction, allDayRefused } = t().accounts.calendar
+  if (failure?.message === timedBlank || failure?.message === timedFraction) return 'timed'
+  if (failure?.message === allDayRefused) return 'allDay'
+  return null
 }
 
 /** The picker value a stored offset seeds: off, a preset, or custom. */
@@ -74,7 +72,9 @@ function timedDraftOffset(draft: ReminderDraft): number | null {
   if (text === '') {
     throw {
       kind: 'validation',
-      message: TIMED_BLANK,
+      get message() {
+        return t().accounts.calendar.timedBlank
+      },
     }
   }
   const minutes = Number(text)
@@ -83,7 +83,9 @@ function timedDraftOffset(draft: ReminderDraft): number | null {
   if (!Number.isInteger(minutes)) {
     throw {
       kind: 'validation',
-      message: TIMED_FRACTION,
+      get message() {
+        return t().accounts.calendar.timedFraction
+      },
     }
   }
   return minutes
@@ -97,7 +99,9 @@ function allDayDraftOffset(draft: ReminderDraft): number | null {
   if (minutes === null) {
     throw {
       kind: 'validation',
-      message: ALL_DAY_REFUSED,
+      get message() {
+        return t().accounts.calendar.allDayRefused
+      },
     }
   }
   return minutes
@@ -213,7 +217,9 @@ export function createCalendars(refresh: () => Promise<void>) {
         if (minutes !== null && !Number.isInteger(minutes)) {
           throw {
             kind: 'validation',
-            message: 'A Default Reminder must be whole minutes',
+            get message() {
+              return t().accounts.calendar.defaultFraction
+            },
           }
         }
         try {

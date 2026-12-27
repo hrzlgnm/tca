@@ -6,10 +6,11 @@
      time across all rows. Next/previous free time searches the loaded week;
      taking one over only fills the popover's form. -->
 <script lang="ts">
+  import { formatList, t } from '../i18n/i18n.svelte'
   import { untrack } from 'svelte'
   import {
     commands,
-    apiError,
+    messageOf,
     type AttendeeInput,
     type FreeBusyView,
     type OccurrenceId,
@@ -17,6 +18,8 @@
   import type { WallTime } from '../shared/layout'
   import { addDays, wallAt, wallExists, zonedInstant, zonedInstants } from '../shared/layout'
   import Spinner from '../Spinner.svelte'
+
+  const m = $derived(t().calendar.freeBusy)
 
   let {
     attendees,
@@ -70,7 +73,7 @@
   const wallEnd = $derived(stamp(to))
 
   let view = $state<FreeBusyView | null>(null)
-  let failure = $state('')
+  let failure = $state<(() => string) | null>(null)
   let loading = $state(false)
   let searchedFor = ''
   const attendeesKey = $derived(attendees.map((one) => `${one.address}/${one.role}`).join('\u0000'))
@@ -84,7 +87,7 @@
   async function load() {
     const mine = ++request
     loading = true
-    failure = ''
+    failure = null
     try {
       const answer = await commands.getFreeBusy(calendarId, attendees, from, to, zone, exclude)
       if (mine !== request) return
@@ -92,7 +95,7 @@
     } catch (err) {
       if (mine !== request) return
       view = null
-      failure = apiError(err).message
+      failure = messageOf(err)
     } finally {
       if (mine === request) loading = false
     }
@@ -134,8 +137,8 @@
     const found: Row[] = [
       {
         key: 'me',
-        label: 'You',
-        detail: 'your own Events',
+        label: m.you,
+        detail: m.ownEvents,
         required: true,
         busy: minutes(view.own),
         unknown: null,
@@ -156,14 +159,14 @@
 
   const fromWall = (at: number) => {
     const [date, time] = wallAt(at * 60_000, zone).split('T')
-    return date === day ? time : `${date.slice(5)} ${time}`
+    return date === day ? time : `${t().common.numericMonthDay(date)} ${time}`
   }
   /** A block in words. When the wall clock repeats, the two readings can
    * be reversed or span less than the real time: say the real length too. */
   const span = ({ from, to }: Busy) => {
     const wallSpan = stamp(wallAt(to * 60_000, zone)) - stamp(wallAt(from * 60_000, zone))
     const length = to - from
-    return `${fromWall(from)}–${fromWall(to)}${wallSpan === length ? '' : ` (${length} min)`}`
+    return `${fromWall(from)}–${fromWall(to)}${wallSpan === length ? '' : ` (${m.length(length)})`}`
   }
 
   /** A row as one sentence: who, and either their busy times or why nothing
@@ -173,11 +176,11 @@
       `${row.label} (${row.detail})`,
       row.unknown
         ? row.busy.length
-          ? `busy ${row.busy.map(span).join(', ')}; the rest is unknown: ${row.unknown}`
-          : `availability unknown: ${row.unknown}`
+          ? m.busyRestUnknown(formatList(row.busy.map(span)), row.unknown)
+          : m.unknown(row.unknown)
         : row.busy.length
-          ? `busy ${row.busy.map(span).join(', ')}`
-          : 'free in this week',
+          ? m.busy(formatList(row.busy.map(span)))
+          : m.free,
     ].join(': ')
 
   const leftOf = (at: number) => ((at - rangeStart) / total) * 100
@@ -257,11 +260,12 @@
         slot = at
         duration = length
         const unverified = unknown.some((row) => row.required)
-        announced = `${unverified ? 'Possible time (availability unknown)' : 'Free time'}: ${clockOf(at)}–${clockOf(at + length)}`
+        const found = `${clockOf(at)}–${clockOf(at + length)}`
+        announced = unverified ? m.possibleTime(found) : m.freeTime(found)
         return
       }
     }
-    announced = `No free time ${direction > 0 ? 'after' : 'before'} this in the loaded week`
+    announced = direction > 0 ? m.noneAfter : m.noneBefore
   }
 
   const resize = (by: number) => {
@@ -284,7 +288,9 @@
    * the date too when it is another. */
   const clockOf = (at: number) => {
     const text = wallOf(at)
-    return text.slice(0, 10) === day ? text.slice(11) : text.slice(5).replace('T', ' ')
+    return text.slice(0, 10) === day
+      ? text.slice(11)
+      : `${t().common.numericMonthDay(text.slice(0, 10))} ${text.slice(11)}`
   }
   const slotLabel = $derived(`${clockOf(slot)}–${clockOf(slot + duration)}`)
   // The band shows the first real span the form could use for the slot.
@@ -304,7 +310,7 @@
 <section
   id="find-a-time"
   class="finder"
-  aria-label="Find a time"
+  aria-label={m.title}
   bind:this={section}
   tabindex="-1"
   onkeydown={(event) => {
@@ -317,13 +323,13 @@
   }}
 >
   <div class="head">
-    <h2>Find a time</h2>
-    <button type="button" class="pill" aria-label="Close find a time" onclick={onclose}>×</button>
+    <h2>{m.title}</h2>
+    <button type="button" class="pill" aria-label={m.close} onclick={onclose}>×</button>
   </div>
   {#if loading}
-    <p class="note" role="status"><Spinner size="0.9rem" /> Asking when everyone is free…</p>
+    <p class="note" role="status"><Spinner size="0.9rem" /> {m.loading}</p>
   {:else if failure}
-    <p class="failure" role="alert">{failure}</p>
+    <p class="failure" role="alert">{failure()}</p>
   {:else if view}
     {#if view.unavailable}
       <p class="note">{view.unavailable}</p>
@@ -333,7 +339,9 @@
         <span class="who-spacer"></span>
         <div class="axis">
           {#each days as one (one)}
-            <span style="left:{leftOf(instantOf(`${one}T00:00`))}%">{one.slice(5)}</span>
+            <span style="left:{leftOf(instantOf(`${one}T00:00`))}%">
+              {t().common.numericMonthDay(one)}
+            </span>
           {/each}
         </div>
       </div>
@@ -364,10 +372,10 @@
       </div>
     </div>
     <div class="actions">
-      <button type="button" class="pill" onclick={() => search(-1)}>Previous free</button>
-      <button type="button" class="pill" onclick={() => search(1)}>Next free</button>
+      <button type="button" class="pill" onclick={() => search(-1)}>{m.previous}</button>
+      <button type="button" class="pill" onclick={() => search(1)}>{m.next}</button>
       <button type="button" class="pill" disabled={duration <= 15} onclick={() => resize(-15)}>
-        Shorter
+        {m.shorter}
       </button>
       <button
         type="button"
@@ -375,21 +383,21 @@
         disabled={slot + duration >= wallEnd}
         onclick={() => resize(15)}
       >
-        Longer
+        {m.longer}
       </button>
       <button
         type="button"
         class="pill chosen"
         onclick={() => ontake(wallOf(slot), wallOf(slot + duration))}
       >
-        Use {slotLabel}
+        {m.use(slotLabel)}
       </button>
     </div>
     {#if announced}
       <p class="note" role="status">{announced}</p>
     {/if}
     <details class="as-text">
-      <summary>Times as text</summary>
+      <summary>{m.asText}</summary>
       <ul>
         {#each rows as row (row.key)}
           <li>{rowText(row)}</li>
@@ -398,12 +406,11 @@
     </details>
     {#if unknown.length}
       <p class="note">
-        {unknown.map((row) => `${row.label}: ${row.unknown}`).join('; ')}. What is unknown does not
-        count as busy.
+        {m.unknownNote(unknown.map((row) => `${row.label}: ${row.unknown}`).join('; '))}
       </p>
     {/if}
     <p class="note">
-      Busy times are in {zone}; they are not stored. Nothing is sent until you save.
+      {m.note(zone)}
     </p>
   {/if}
 </section>

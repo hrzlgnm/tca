@@ -22,7 +22,12 @@ use tca_core::{
     store::CalendarId,
 };
 
-use crate::{bindings::events::IcsOpenedEvent, calendar, sync::SharedSync};
+use crate::{
+    bindings::events::IcsOpenedEvent,
+    calendar,
+    language::{self, Language},
+    sync::SharedSync,
+};
 
 /// A file the desktop asked tca to open, read eagerly so deleting it
 /// afterwards still imports.
@@ -115,7 +120,7 @@ pub fn url_paths(urls: impl IntoIterator<Item = tauri::Url>) -> Vec<PathBuf> {
         .collect()
 }
 
-fn read_file(path: &Path) -> OpenedIcs {
+fn read_file(path: &Path, language: Language) -> OpenedIcs {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -129,7 +134,7 @@ fn read_file(path: &Path) -> OpenedIcs {
         Err(err) => OpenedIcs {
             name,
             bytes: None,
-            problem: Some(format!("The file can't be read: {err}")),
+            problem: Some(language.unreadable_file(&err)),
         },
     }
 }
@@ -144,7 +149,7 @@ pub fn queue_paths(app: &AppHandle, paths: impl IntoIterator<Item = PathBuf>) ->
     };
     let mut queued = false;
     for path in paths {
-        if queue.push(Some(path.clone()), read_file(&path)) {
+        if queue.push(Some(path.clone()), read_file(&path, language::current(app))) {
             queued = true;
         }
     }

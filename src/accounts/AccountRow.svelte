@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   // One Account: its Calendars, a re-login when it needs one, the
   // alias addresses the user adds by hand, and Remove.
   import { tick } from 'svelte'
@@ -6,6 +7,8 @@
   import type { AccountAccess } from './access.svelte'
   import CalendarRow from './CalendarRow.svelte'
   import type { Calendars } from './calendars.svelte'
+
+  const m = $derived(t().accounts)
 
   let {
     account,
@@ -70,8 +73,7 @@
 <li>
   <div class="name">{account.emailAddress}</div>
   <div class="meta">
-    {account.username} · {account.url} · {account.calendars}
-    {account.calendars === 1 ? 'Calendar' : 'Calendars'}
+    {account.username} · {account.url} · {m.calendarCount(account.calendars)}
   </div>
   <ul class="calendars">
     {#each calendarsOf.filter((c) => c.accountId === account.id) as calendar (calendar.id)}
@@ -80,27 +82,27 @@
   </ul>
   {#if account.needsLogin}
     <form class="row" bind:this={loginForm} onsubmit={(e) => (e.preventDefault(), reLogIn())}>
-      <span class="badge">Needs login</span>
+      <span class="badge">{t().common.needsLogin}</span>
       <fieldset class="row" disabled={access.pending.running(account.id)}>
         <input
           type="password"
-          aria-label={`New password for ${account.emailAddress}`}
+          aria-label={m.newPassword(account.emailAddress)}
           autocomplete="current-password"
           bind:this={password}
           bind:value={access.relogin[account.id]}
         />
-        <button type="submit">Log in</button>
+        <button type="submit">{t().common.logIn}</button>
       </fieldset>
     </form>
   {/if}
   <form class="alias-form" onsubmit={(e) => (e.preventDefault(), saveAliases())}>
     <fieldset disabled={access.pending.running(account.id)}>
-      <label for={`aliases-${account.id}`}>Alias email addresses</label>
+      <label for={`aliases-${account.id}`}>{m.aliases}</label>
       <div class="row">
         <input
           id={`aliases-${account.id}`}
           type="text"
-          aria-label={`Alias email addresses for ${account.emailAddress}`}
+          aria-label={m.aliasesFor(account.emailAddress)}
           aria-describedby={`aliases-help-${account.id}`}
           autocomplete="off"
           autocapitalize="off"
@@ -109,13 +111,12 @@
           value={aliasText}
           oninput={(event) => (aliasDraft = event.currentTarget.value)}
         />
-        <button type="submit" aria-label={`Save alias email addresses for ${account.emailAddress}`}>
-          Save
+        <button type="submit" aria-label={m.saveAliasesFor(account.emailAddress)}>
+          {t().common.save}
         </button>
       </div>
       <p class="meta" id={`aliases-help-${account.id}`}>
-        Other addresses you receive Invitations at, separated by commas or spaces. Addresses the
-        server provides are always recognized.
+        {m.aliasesHelp}
       </p>
     </fieldset>
   </form>
@@ -123,11 +124,11 @@
   <button
     class="quiet"
     bind:this={removeButton}
-    aria-label={`Remove ${account.emailAddress}`}
+    aria-label={m.remove(account.emailAddress)}
     aria-disabled={access.pending.running(account.id)}
     onclick={remove}
   >
-    Remove
+    {t().common.remove}
   </button>
 </li>
 

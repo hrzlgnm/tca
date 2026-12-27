@@ -13,13 +13,13 @@ const categories = () =>
     .queryAllByRole('group', { name: /^Colour of / })
     .map((group) => group.getAttribute('aria-label'))
 
-test('Preferences holds Reminders, Categories and Known words, and reads no Account', async () => {
+test('Preferences holds the Language, Reminders, Categories and Known words, and reads no Account', async () => {
   const calls = serve({ list_known_categories: () => ['Work'] })
   render(Preferences)
   await screen.findByRole('group', { name: 'Colour of Work' })
   expect(
     screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent),
-  ).toEqual(['Reminders', 'Categories', 'Known words'])
+  ).toEqual(['Language', 'Reminders', 'Categories', 'Known words'])
   const read = calls.map(([cmd]) => cmd)
   expect(read).not.toContain('list_accounts')
   expect(read).not.toContain('list_calendars')

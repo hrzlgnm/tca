@@ -6,16 +6,19 @@
      again. A refused key puts it in "needs login" until the key is entered
      again. -->
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   import { onMount } from 'svelte'
   import {
     commands,
     events,
-    apiError,
+    messageOf,
     onCoreEvent,
     type TimeTrackerStatus,
     type TimeCustomerColorView,
   } from '../contract'
   import TimeCustomerSettings from './TimeCustomerSettings.svelte'
+
+  const m = $derived(t().tracking)
 
   let tracker = $state<TimeTrackerStatus | null>(null)
   let customerColors = $state<TimeCustomerColorView[]>([])
@@ -33,9 +36,9 @@
     working = busy || savingPreference
   })
   /** A failed connect or disconnect. */
-  let error = $state('')
+  let error = $state<(() => string) | null>(null)
   /** A failed status lookup, gone with the next that succeeds. */
-  let statusError = $state('')
+  let statusError = $state<(() => string) | null>(null)
 
   // Status reads can finish out of order; only the newest may show.
   let reads = 0
@@ -51,10 +54,10 @@
       colorsLoading = status !== null
       const colors = status ? await commands.getTimeCustomerColors() : []
       if (current !== reads) return
-      statusError = ''
+      statusError = null
       customerColors = colors
     } catch (err) {
-      if (current === reads) statusError = apiError(err).message
+      if (current === reads) statusError = messageOf(err)
     } finally {
       if (current === reads) colorsLoading = false
     }
@@ -76,12 +79,12 @@
   async function run(step: () => Promise<void>) {
     if (busy) return
     busy = true
-    error = ''
+    error = null
     try {
       await step()
       await refresh()
     } catch (err) {
-      error = apiError(err).message
+      error = messageOf(err)
     } finally {
       busy = false
     }
@@ -118,7 +121,7 @@
 </script>
 
 <section class={['tracker', { compact }]} aria-labelledby="tracker-title">
-  <h2 id="tracker-title">Time tracker</h2>
+  <h2 id="tracker-title">{m.title}</h2>
 
   {#if tracker}
     <div class="name">Clockodo · {tracker.userName}</div>
@@ -128,7 +131,7 @@
       {colorsLoading}
       {savingColor}
       colorBusy={busy}
-      colorStatusError={statusError}
+      colorStatusError={statusError?.() ?? ''}
       onChooseCustomerColor={chooseCustomerColor}
       bind:saving={savingPreference}
     />
@@ -140,20 +143,20 @@
           if (tracker) connect(tracker.email)
         }}
       >
-        <span class="badge">Needs login</span>
+        <span class="badge">{t().common.needsLogin}</span>
         <fieldset class="row" disabled={busy}>
           <input
             type="password"
-            aria-label="New Clockodo API key"
+            aria-label={m.apiKeyNew}
             autocomplete="off"
             bind:value={apiKey}
             required
           />
-          <button type="submit">Log in</button>
+          <button type="submit">{t().common.logIn}</button>
         </fieldset>
       </form>
     {/if}
-    <button class="quiet" onclick={disconnect} disabled={busy}>Disconnect Clockodo</button>
+    <button class="quiet" onclick={disconnect} disabled={busy}>{m.disconnect}</button>
   {:else if loaded}
     <form
       class="setup"
@@ -164,23 +167,23 @@
     >
       <fieldset disabled={busy}>
         <label>
-          Clockodo email
+          {m.email}
           <input bind:value={email} type="email" autocomplete="email" required />
         </label>
         <label>
-          API key
+          {m.apiKey}
           <input bind:value={apiKey} type="password" autocomplete="off" required />
         </label>
-        <p class="hint">Find it in Clockodo under Personal data.</p>
-        <button type="submit">Connect</button>
+        <p class="hint">{m.apiKeyHint}</p>
+        <button type="submit">{m.connect}</button>
       </fieldset>
     </form>
   {/if}
 
-  {#if statusError}<p class="error" role="alert">{statusError}</p>{/if}
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if statusError}<p class="error" role="alert">{statusError()}</p>{/if}
+  {#if error}<p class="error" role="alert">{error()}</p>{/if}
   {#if statusError}
-    <button class="quiet" onclick={() => void refresh()}>Try again</button>
+    <button class="quiet" onclick={() => void refresh()}>{m.tryAgain}</button>
   {/if}
 </section>
 

@@ -4,51 +4,54 @@
 // Why something about an Event is not possible or did not work, in words.
 
 import type { OccurrenceView } from '../contract'
+import { t } from '../i18n/i18n.svelte'
 
 /** Why a read-only Occurrence can't change, without a closing full stop. */
 export function readOnlyReason(occurrence: OccurrenceView, calendarGone: boolean): string {
-  if (calendarGone) return 'Its Calendar is gone from the server'
-  if (occurrence.calendarDisabled) return 'Its Calendar is disabled'
-  if (occurrence.calendarReadOnly) return 'Its Calendar is read-only'
+  const m = t().calendar.readOnly
+  if (calendarGone) return m.calendarGone
+  if (occurrence.calendarDisabled) return m.calendarDisabled
+  if (occurrence.calendarReadOnly) return m.calendarReadOnly
   if (occurrence.unscheduled) {
-    return "This server can't send Invitations, so the attendees wouldn't hear of a change"
+    return m.unscheduled
   }
-  if (occurrence.isInvitation && occurrence.cancelled) return 'Its organizer cancelled it'
-  return occurrence.isInvitation ? 'Only a Reply can change it' : 'Only its organizer can change it'
+  if (occurrence.isInvitation && occurrence.cancelled) return m.cancelled
+  return occurrence.isInvitation ? m.invitation : m.organizerOnly
 }
 
 /** Why the server did not take a change: the reasons in core/src/pending.rs. */
 export function conflictText(reason: string): string {
+  const m = t().calendar.conflicts
   const status = /^rejected-(\d+)$/.exec(reason)?.[1]
-  if (status) return `The server rejected your change (${status}).`
+  if (status) return m.rejected(status)
   switch (reason) {
     case 'scheduling-refused':
-      return 'The server refused to schedule this Meeting, so nobody was told. Your change is kept here only.'
+      return m.schedulingRefused
     case 'invitation-not-resent':
-      return 'The server did not confirm that it sent the Invitation again.'
+      return m.invitationNotResent
     case 'read-only':
-      return 'The Event, or the Calendar it was to move to, is not yours to change, so your change was not sent.'
+      return m.readOnly
     case 'meeting-cannot-move':
-      return "It has attendees by now, so it can't move to another Calendar: they would be told it is cancelled."
+      return m.meetingCannotMove
     case 'event-gone':
-      return 'The Event is gone from the server, so your change was not sent.'
+      return m.eventGone
     case 'occurrence-gone':
-      return 'That Occurrence is gone from the server, so your change was not sent.'
+      return m.occurrenceGone
     case 'calendar-gone':
-      return 'Its Calendar is gone from the server, so your change was not sent.'
+      return m.calendarGone
     case 'delete-races-edit':
-      return 'The Event changed on the server since you deleted or moved it, so it was not removed there.'
+      return m.deleteRacesEdit
     case 'undo-clash':
-      return 'The Event changed on the server since, so your Undo was not sent.'
+      return m.undoClash
     case 'move-target-taken':
-      return 'Another Event already stands where this one was to move.'
+      return m.moveTargetTaken
     case 'split-raced':
-      return 'The Series kept changing on the server while it was being split, so it was not split.'
+      return m.splitRaced
     case 'unreadable-copy':
-      return "tca can't read the version on the server, so your change was not sent."
+      return m.unreadableCopy
     case 'unreadable-intent':
-      return "tca can't read the change it had stored, so it was not sent."
+      return m.unreadableIntent
     default:
-      return "Your change doesn't fit the version on the server, so it was not sent."
+      return m.unfit
   }
 }

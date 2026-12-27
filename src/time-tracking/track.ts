@@ -38,10 +38,11 @@ export type TrackTarget =
       /** The entry snapshot used to detect concurrent edits (#126 review). */
       prior: TimeEntryView
       apply: 'update' | 'create'
-      reason: string | null
+      reason: EntryReadOnly | null
     }
 import { duration } from './lane'
 import { wallAt } from '../shared/layout'
+import { formatList, t } from '../i18n/i18n.svelte'
 
 export type Step = 'customer' | 'project' | 'subproject' | 'service'
 
@@ -235,9 +236,6 @@ export function choiceOfEntry(entry: TimeEntryView): Choice | null {
 export const entryLabel = (entry: TimeEntryView) =>
   [entry.project ?? entry.customer, entry.service].filter(Boolean).join(' · ')
 
-/** "entry" for one covered entry, "entries" for several (#616). */
-export const coveredEntryWord = (count: number) => (count === 1 ? 'entry' : 'entries')
-
 /** The edit lock, when `day` falls before it; null when there is none or
  * the day is editable. Callers gate a login still owed themselves: its
  * stored lock may be stale. */
@@ -284,21 +282,28 @@ export interface EntryReadOnlyContext {
  * the words for the one error toast when one stopped the rest. */
 export interface CoveredOutcome {
   deleted: number[]
-  failure?: string
+  failure?: () => string
 }
 
 /** Words what the core said about the `covered` entries of a save. */
 export function coveredOutcome(result: Booked, covered: number, edited: boolean): CoveredOutcome {
   const { deleted = [], failure } = result.covered ?? {}
   if (!failure) return { deleted }
-  const entries = (count: number) =>
-    `${count} covered ${coveredEntryWord(count)} ${count === 1 ? 'was' : 'were'}`
-  const gone = deleted.length ? ` ${entries(deleted.length)} already deleted.` : ''
   return {
     deleted,
-    failure: `${edited ? 'Time entry' : 'Booking'} saved, but a covered Time entry could not be deleted: ${failure.message.replace(/\.$/, '')}.${gone} ${entries(covered - deleted.length)} not deleted.`,
+    failure: () =>
+      t().tracking.entry.coveredFailed(
+        edited,
+        failure.message.replace(/\.$/, ''),
+        deleted.length,
+        covered - deleted.length,
+      ),
   }
 }
+
+/** Why an entry is read-only: `lock` is the edit lock's first open day. */
+export type EntryReadOnly =
+  { why: 'booking' | 'clipped' | 'multiDay' | 'needsLogin' } | { why: 'locked'; lock: string }
 
 /** What keeps a lane Time entry read-only (#126, #616): the one rule the
  * lane and the booking dialog share, so an entry the dialog offers to delete
@@ -306,26 +311,31 @@ export function coveredOutcome(result: Booked, covered: number, edited: boolean)
 export function entryReadOnlyReason(
   entry: TimeEntryView,
   context: EntryReadOnlyContext,
-): string | null {
-  if (context.projectedIds?.has(entry.id))
-    return 'This Time entry is still being booked in Clockodo.'
+): EntryReadOnly | null {
+  if (context.projectedIds?.has(entry.id)) return { why: 'booking' }
   // A clipped entry's shown times are not its own (#126 review): editing
   // from them would silently shrink it.
   if (entry.clipped) {
-    return 'This entry extends beyond the shown range, so its full span is not visible here — edit it in Clockodo.'
+    return { why: 'clipped' }
   }
   const day = (iso: string) => wallAt(iso, context.zone).slice(0, 10)
   if (day(entry.start) !== day(entry.end)) {
-    return 'Multi-day Time tracking is read-only in tca — edit it in Clockodo.'
+    return { why: 'multiDay' }
   }
   if (context.needsLogin) {
-    return 'Clockodo needs login: reconnect before changing this entry.'
+    return { why: 'needsLogin' }
   }
   const lock = editLockFor(day(entry.start), context.editLock)
   if (lock) {
-    return `This entry is before the edit lock (${lock}) and cannot be changed in tca.`
+    return { why: 'locked', lock }
   }
   return null
+}
+
+/** Words what keeps an entry read-only. */
+export function entryReadOnlyText(reason: EntryReadOnly): string {
+  const m = t().tracking.entry.readOnly
+  return reason.why === 'locked' ? m.locked(reason.lock) : m[reason.why]
 }
 
 /** The amber warning for a booking over already tracked time, phrased as
@@ -352,7 +362,7 @@ export function overlapText(entries: TimeEntryView[], start: string, end: string
     ms += Math.max(0, end - Math.max(start, reach))
     reach = Math.max(reach, end)
   }
-  return `Overlaps ${duration(ms)} of tracked time (${labels.join(', ')})`
+  return t().tracking.entry.overlaps(duration(ms), formatList(labels))
 }
 
 /** The toast after saving a Time entry: what Clockodo actually stored. An
@@ -363,12 +373,13 @@ export function bookedText(
   verb: 'Booked' | 'Updated' = 'Booked',
   deletedCovered = 0,
 ): string {
+  const m = t().tracking.entry
   const ms = Date.parse(entry.end) - Date.parse(entry.start)
   const text = [
-    `${verb} ${duration(ms)}`,
+    `${m.saved[verb]} ${duration(ms)}`,
     entryLabel(entry),
-    entry.billable ? 'billable' : 'not billable',
+    entry.billable ? m.billable : m.notBillable,
   ].join(' · ')
   if (!deletedCovered) return text
-  return `${text} · Deleted ${deletedCovered} covered ${coveredEntryWord(deletedCovered)}`
+  return `${text} · ${m.deletedCovered(deletedCovered)}`
 }

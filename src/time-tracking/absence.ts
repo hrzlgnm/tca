@@ -8,12 +8,12 @@
 
 import type { AbsenceStatus, AbsenceView } from '../contract'
 import { wallAt, type IsoDate } from '../shared/layout'
+import { formatDay, t } from '../i18n/i18n.svelte'
 
 /** One Absence type Clockodo offers, with the tracker's meaning kept in
  * its label: the sick-day variants never blur into one another. */
 export interface AbsenceTypeInfo {
   type: number
-  label: string
   /** The hour-based type (reduction of overtime): booked in hours. */
   hourBased: boolean
   /** A sick note may be recorded for this type (sick day, sick day of a child). */
@@ -21,54 +21,47 @@ export interface AbsenceTypeInfo {
 }
 
 export const ABSENCE_TYPES: AbsenceTypeInfo[] = [
-  { type: 1, label: 'Holiday from quota', hourBased: false, sickNote: false },
-  { type: 2, label: 'Special leave', hourBased: false, sickNote: false },
-  { type: 3, label: 'Reduction of overtime', hourBased: true, sickNote: false },
-  { type: 4, label: 'Sick day', hourBased: false, sickNote: true },
-  { type: 5, label: 'Sick day of a child', hourBased: false, sickNote: true },
-  { type: 6, label: 'School / further education', hourBased: false, sickNote: false },
-  { type: 7, label: 'Maternity protection', hourBased: false, sickNote: false },
-  { type: 8, label: 'Home office', hourBased: false, sickNote: false },
-  { type: 9, label: 'Work out of office', hourBased: false, sickNote: false },
-  { type: 10, label: 'Special leave (unpaid)', hourBased: false, sickNote: false },
-  { type: 11, label: 'Sick day (unpaid)', hourBased: false, sickNote: false },
-  { type: 12, label: 'Sick day of a child (unpaid)', hourBased: false, sickNote: false },
-  { type: 13, label: 'Quarantine', hourBased: false, sickNote: false },
-  { type: 14, label: 'Military / alternative service', hourBased: false, sickNote: false },
-  { type: 15, label: 'Sick day (sickness benefit)', hourBased: false, sickNote: false },
+  { type: 1, hourBased: false, sickNote: false },
+  { type: 2, hourBased: false, sickNote: false },
+  { type: 3, hourBased: true, sickNote: false },
+  { type: 4, hourBased: false, sickNote: true },
+  { type: 5, hourBased: false, sickNote: true },
+  { type: 6, hourBased: false, sickNote: false },
+  { type: 7, hourBased: false, sickNote: false },
+  { type: 8, hourBased: false, sickNote: false },
+  { type: 9, hourBased: false, sickNote: false },
+  { type: 10, hourBased: false, sickNote: false },
+  { type: 11, hourBased: false, sickNote: false },
+  { type: 12, hourBased: false, sickNote: false },
+  { type: 13, hourBased: false, sickNote: false },
+  { type: 14, hourBased: false, sickNote: false },
+  { type: 15, hourBased: false, sickNote: false },
 ]
 
 export const absenceTypeInfo = (type: number): AbsenceTypeInfo =>
   ABSENCE_TYPES.find((one) => one.type === type) ?? {
     type,
-    label: 'Absence',
     hourBased: false,
     sickNote: false,
   }
 
-export const absenceTypeLabel = (type: number): string => absenceTypeInfo(type).label
+export const absenceTypeLabel = (type: number): string => {
+  const types: Record<number, string> = t().tracking.absences.types
+  return types[type] ?? t().tracking.absences.unknownType
+}
 
 /** How an Absence's status reads: an enquired Absence is pending, never
  * settled leave (#128). */
-export function absenceStatusText(status: AbsenceStatus): string {
-  switch (status) {
-    case 'enquired':
-      return 'enquired — awaiting approval'
-    case 'approved':
-      return 'approved'
-    case 'declined':
-      return 'declined'
-    case 'approvalCancelled':
-      return 'approval cancelled'
-    case 'cancelled':
-      return 'cancelled'
-  }
-}
+export const absenceStatusText = (status: AbsenceStatus): string =>
+  t().tracking.absences.statuses[status]
 
 /** The toast after booking an Absence: its type and the status
  * Clockodo actually assigned it. */
 export function bookedAbsenceText(absence: AbsenceView): string {
-  return `Booked ${absenceTypeLabel(absence.absenceType)} · ${absenceStatusText(absence.status)}`
+  return t().tracking.absences.booked(
+    absenceTypeLabel(absence.absenceType),
+    absenceStatusText(absence.status),
+  )
 }
 
 /** Whether an Absence is the hour-based overtime reduction: its hours
@@ -148,15 +141,13 @@ export function blockedDays(absences: AbsenceView[], days: IsoDate[]): BlockedDa
 /** A plain calendar date as shown (`21 Dec 2026`): read at UTC noon so
  * the Display zone can never shift it by a day (#128). */
 export const absenceDateText = (iso: string): string =>
-  new Intl.DateTimeFormat(undefined, {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'UTC',
-  }).format(new Date(`${iso}T12:00:00Z`))
+  formatDay(iso, { day: 'numeric', month: 'short', year: 'numeric' })
 
 /** An Absence's span as shown: one date, or the two it runs between. */
 export const absenceSpanText = (absence: AbsenceView): string =>
   absence.startDate === absence.endDate
     ? absenceDateText(absence.startDate)
-    : `${absenceDateText(absence.startDate)} to ${absenceDateText(absence.endDate)}`
+    : t().tracking.absences.span(
+        absenceDateText(absence.startDate),
+        absenceDateText(absence.endDate),
+      )

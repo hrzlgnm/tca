@@ -3,7 +3,8 @@
 
 import { expect, test } from 'vitest'
 import type { UndoAction } from '../contract'
-import { outcomeText } from './undo-text'
+import { showLanguage } from '../i18n/i18n.svelte'
+import { offerText, outcomeText } from './undo-text'
 
 const action: UndoAction = { id: 1, kind: 'bookEntry', title: 'Standup', reversible: true }
 
@@ -53,4 +54,19 @@ test('a billed Time entry that stayed is named as the reason', () => {
       notifies: false,
     }).message,
   ).toBe('Undid 2 of 3 Time entry changes. 1 is billed already and was left as it is.')
+})
+
+test('Undo and Redo are worded in German, titles as they are', () => {
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  expect(offerText('undo', action)).toBe('Rückgängig: Buchen des Zeiteintrags „Standup“')
+  expect(outcomeText('redo', { outcome: 'done', action, notifies: true }).message).toBe(
+    'Wiederholt: Buchen des Zeiteintrags „Standup“. Teilnehmende werden eventuell erneut benachrichtigt.',
+  )
+  expect(outcomeText('undo', { outcome: 'refused', action, reason: 'billed' }).message).toBe(
+    'Rückgängig nicht möglich (Buchen des Zeiteintrags „Standup“): Der Zeiteintrag ist bereits abgerechnet.',
+  )
+  const partly = { outcome: 'partly', action, turned: 2, kept: 1, waiting: 0 } as const
+  expect(outcomeText('undo', { ...partly, reason: 'gone', notifies: false }).message).toBe(
+    '2 von 3 Änderungen an Zeiteinträgen rückgängig gemacht. 1 war bereits nicht mehr vorhanden.',
+  )
 })

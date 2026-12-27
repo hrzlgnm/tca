@@ -26,6 +26,7 @@ use tca_core::{
 use crate::{
     accounts::Accounts,
     bindings::events::{CalendarChangedEvent, PendingChangedEvent, UndoStateChangedEvent},
+    language::ActiveLanguage,
 };
 
 pub(crate) type Shared<'a> = State<'a, Arc<Accounts>>;
@@ -462,6 +463,7 @@ async fn move_destination(accounts: &Shared<'_>, change_id: i64) -> Option<i64> 
 #[allow(clippy::too_many_arguments)]
 pub async fn get_free_busy(
     accounts: Shared<'_>,
+    active: State<'_, ActiveLanguage>,
     calendar_id: i64,
     attendees: Vec<AttendeeInput>,
     from: String,
@@ -469,6 +471,7 @@ pub async fn get_free_busy(
     display_zone: String,
     exclude: Option<OccurrenceId>,
 ) -> Result<FreeBusyView, ApiError> {
+    let language = active.language();
     let accounts = Arc::clone(&accounts);
     spawn_blocking(move || {
         let store = accounts
@@ -481,7 +484,7 @@ pub async fn get_free_busy(
             let store = lock(store);
             let calendar = store
                 .calendar(CalendarId::from_raw(calendar_id))?
-                .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
+                .ok_or_else(|| ApiError::not_found(language.calendar_gone()))?;
             match calendar.account {
                 Some(id) => store.account(id)?,
                 None => None,

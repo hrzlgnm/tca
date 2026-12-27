@@ -47,6 +47,44 @@ pub struct CalendarChanged {
     pub calendar_ids: Vec<i64>,
 }
 
+/// The interface's language as the user chose it (#750). The core stores it
+/// and stays English itself; the shell resolves it to a locale.
+#[derive(specta::Type, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LanguagePreference {
+    /// Follow the operating system's preferred languages.
+    #[default]
+    System,
+    En,
+    De,
+}
+
+impl LanguagePreference {
+    pub(crate) fn as_stored(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::En => "en",
+            Self::De => "de",
+        }
+    }
+
+    pub(crate) fn from_stored(stored: &str) -> Option<Self> {
+        [Self::System, Self::En, Self::De]
+            .into_iter()
+            .find(|preference| preference.as_stored() == stored)
+    }
+}
+
+/// `languageChanged`'s payload and `get_language`'s answer: the preference
+/// and the one locale the window and the tray both present in.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanguageState {
+    pub preference: LanguagePreference,
+    /// The effective BCP-47 locale, such as `en-GB` or `de-AT`.
+    pub locale: String,
+}
+
 /// `syncStatusChanged`'s payload and `sync_activity`'s answer: the live
 /// Sync activity snapshot, so the UI can show which sources are working and
 /// how far the known Calendar work plan has come.
@@ -2921,6 +2959,18 @@ pub fn get_reminder_sound(store: &Store) -> Result<bool, ApiError> {
 /// preference of this installation, never written to a server.
 pub fn set_reminder_sound(store: &Store, enabled: bool) -> Result<(), ApiError> {
     preferences::set_reminder_sound(store, enabled)
+}
+
+/// The interface's language preference (#750): System unless the user chose
+/// one.
+pub fn get_language(store: &Store) -> Result<LanguagePreference, ApiError> {
+    preferences::get_language(store)
+}
+
+/// Chooses the interface's language (#750): a local preference of this
+/// installation, never written to a server. It changes presentation only.
+pub fn set_language(store: &Store, preference: LanguagePreference) -> Result<(), ApiError> {
+    preferences::set_language(store, preference)
 }
 
 /// Every Calendar of every Account.

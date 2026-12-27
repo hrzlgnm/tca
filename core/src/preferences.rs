@@ -8,7 +8,7 @@
 //! DTOs and the command entry functions.
 
 use crate::{
-    contract::{ApiError, CategoryColorView, ErrorKind},
+    contract::{ApiError, CategoryColorView, ErrorKind, LanguagePreference},
     ical::CalendarReminder,
     store::{CalendarId, Store, StoredCalendar},
 };
@@ -197,6 +197,22 @@ pub fn get_reminder_sound(store: &Store) -> Result<bool, ApiError> {
 /// preference of this installation, never written to a server.
 pub fn set_reminder_sound(store: &Store, enabled: bool) -> Result<(), ApiError> {
     store.set_reminder_sound(enabled)?;
+    Ok(())
+}
+
+/// The interface's language preference (#750): System unless the user chose
+/// one, and for a stored value this tca does not know.
+pub fn get_language(store: &Store) -> Result<LanguagePreference, ApiError> {
+    Ok(store
+        .language()?
+        .and_then(|stored| LanguagePreference::from_stored(&stored))
+        .unwrap_or_default())
+}
+
+/// Chooses the interface's language (#750): a local preference of this
+/// installation, never written to a server.
+pub fn set_language(store: &Store, preference: LanguagePreference) -> Result<(), ApiError> {
+    store.set_language(preference.as_stored())?;
     Ok(())
 }
 

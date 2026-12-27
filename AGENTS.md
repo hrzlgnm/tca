@@ -10,7 +10,7 @@ Single-context: `GLOSSARY.md` at the repo root + `docs/adr/`. See `docs/agents/d
 
 ### Where things live
 
-`src/` is the Svelte 5 UI, `src-tauri/` the Tauri app, `core/` the Rust core (ADR 0001) with the Radicale rig and fixtures in `core/tests/radicale/`. `research/` holds the research behind the decisions (crates, server capabilities, Tauri on Linux). Calendar and Time tracking are separate domains that never import each other (ADR 0024): `src/calendar/` (with `src/accounts/` and `src/preferences/`) and `src/time-tracking/` in the UI, `core/src/tracking.rs` with `core/src/tracking/` against the rest of the core. Only `src/week/`, the app shell (`src/App.svelte`, `src/Settings.svelte`, `src/Accounts.svelte`) and the test fakes put the two together; `src/update/` is the in-app update of `.deb` installs, part of neither; what both use lives in `src/shared/` and in the core's `api`, `history`, `http`, `logging`, `mutex` and `store`. `src/domain-boundary.test.ts` and `core/tests/domain_boundary.rs` enforce it. The throwaway week-view UI prototype stays on the `prototype/week-view` branch and is never merged; the variants it chose are recorded in ADR 0008.
+`src/` is the Svelte 5 UI, `src-tauri/` the Tauri app, `core/` the Rust core (ADR 0001) with the Radicale rig and fixtures in `core/tests/radicale/`. `research/` holds the research behind the decisions (crates, server capabilities, Tauri on Linux). Calendar and Time tracking are separate domains that never import each other (ADR 0024): `src/calendar/` (with `src/accounts/` and `src/preferences/`) and `src/time-tracking/` in the UI, `core/src/tracking.rs` with `core/src/tracking/` against the rest of the core. Only `src/week/`, the app shell (`src/App.svelte`, `src/Settings.svelte`, `src/Accounts.svelte`) and the test fakes put the two together; `src/update/` is the in-app update of `.deb` installs, part of neither; `src/i18n/` holds the interface's English and German messages for both domains, `src-tauri/src/language.rs` the shell's; what both use lives in `src/shared/` and in the core's `api`, `history`, `http`, `logging`, `mutex` and `store`. `src/domain-boundary.test.ts` and `core/tests/domain_boundary.rs` enforce it. The throwaway week-view UI prototype stays on the `prototype/week-view` branch and is never merged; the variants it chose are recorded in ADR 0008.
 
 ## Workflow
 
@@ -54,6 +54,16 @@ menu uses the app's own listbox, never a native menu (`<select>`,
 that also takes free text. Text, date and time fields stay native, dressed.
 Reuse the existing field language before inventing one, and put a style both
 components need in one shared module, never in two copies.
+
+## User-facing text
+
+The window, tray and notifications speak English and German (ADR 0027). Never
+write user-facing text in a component or helper: add the English message to
+the section in `src/i18n/messages/` and the German one beside it, and read it
+through `t()`. Text the shell authors goes in `src-tauri/src/language.rs`. Use
+the German words in `src/i18n/terms.md`. Read messages where they are shown,
+never into a module constant, or they miss a language change. The core stays
+English.
 
 ## Formatting and linting
 

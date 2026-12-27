@@ -10,6 +10,7 @@ mod bindings;
 mod calendar;
 mod identity;
 mod import;
+mod language;
 mod logging;
 mod meeting;
 mod navigation;
@@ -33,6 +34,7 @@ use tca_core::{
 };
 
 fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
+    let language = language::current(app.handle());
     let started = std::time::Instant::now();
     // The effective identifier, not the configured one: dev and manually
     // built binaries must never open the release Store (issue #168).
@@ -41,7 +43,7 @@ fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
             .field(Field::Kind("no_data_dir"))
             .field(Field::Millis("duration", millis(started)))
             .emit();
-        format!("tca has no folder for its data: {err}")
+        language.no_data_folder(&err.to_string())
     })?;
     let dir = identity::data_dir_for(&data_dir, identity::effective_identifier());
     if let Err(err) = std::fs::create_dir_all(&dir) {
@@ -49,10 +51,7 @@ fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
             .with_error(&err)
             .field(Field::Millis("duration", millis(started)))
             .emit();
-        return Err(format!(
-            "the folder {} can't be created: {err}",
-            dir.display()
-        ));
+        return Err(language.uncreatable_folder(&dir.display().to_string(), &err.to_string()));
     }
     let path = dir.join("tca.db");
     match Store::open(&path) {
@@ -68,10 +67,7 @@ fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
                 .with_error(&err)
                 .field(Field::Millis("duration", millis(started)))
                 .emit();
-            Err(format!(
-                "the calendar store {} can't be opened: {err}",
-                path.display()
-            ))
+            Err(language.unopenable_store(&path.display().to_string(), &err.to_string()))
         }
     }
 }
@@ -85,6 +81,8 @@ fn main() {
         // Managed before any plugin runs: the single-instance callback can
         // queue an .ics file during setup, before the app's own setup code.
         .manage(import::IcsQueue::default())
+        // The system's language until the store says otherwise.
+        .manage(language::ActiveLanguage::from_system())
         // Managed before Tauri's own, which then leaves this one in place.
         .manage(update::restart_env(tauri::Env::default()))
         // Must be registered first: a second launch focuses the running instance and exits.
@@ -136,6 +134,11 @@ fn main() {
             // A store that can't be opened (no data folder, corrupt, or from
             // a newer tca) is reported in the window rather than aborting.
             let store = open_store(app);
+            // Before the tray and the notification actions, which start in
+            // the saved language.
+            if let Ok(store) = &store {
+                app.state::<language::ActiveLanguage>().load(store);
+            }
             // Installs the platform keyring as the default store; when it
             // can't, Account setup stops with a clear message (decision #13).
             if keyring::Entry::store_status().is_err() {

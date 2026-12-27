@@ -6,6 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import LearnedContacts from './LearnedContacts.svelte'
 import { useFakeCore } from '../accounts/testing'
 import type { LearnedContactView } from '../contract'
+import { showLanguage } from '../i18n/i18n.svelte'
 
 const { serve } = useFakeCore()
 
@@ -192,4 +193,16 @@ test('a failed delete keeps the contact and shows why', async () => {
   await fireEvent.click(deleteOf('ann@example.org'))
   expect((await screen.findByRole('alert')).textContent).toBe('store boom')
   await vi.waitFor(() => expect(document.activeElement).toBe(deleteOf('ann@example.org')))
+})
+
+test('contacts read in German, their own words as they are', async () => {
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  serve({ list_learned_contacts: () => [contact({ edited: true })] })
+  render(LearnedContacts)
+  const button = await screen.findByRole('button', { name: 'ann@example.org in „Work“ löschen' })
+  expect(button.textContent?.trim()).toBe('Löschen')
+  expect(
+    screen.getByRole('textbox', { name: 'E-Mail-Adresse von ann@example.org in „Work“' }),
+  ).toBeTruthy()
+  expect(screen.getByText('Bearbeitet')).toBeTruthy()
 })

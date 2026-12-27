@@ -27,6 +27,7 @@ use tca_core::{
 use crate::{
     accounts::Accounts,
     bindings::events::{OpenOccurrenceEvent, OpenRemindersEvent, StartupRemindersReadyEvent},
+    language::{self, Language},
     meeting::MeetingAction,
 };
 
@@ -393,28 +394,34 @@ fn converge_projection(accounts: &Accounts, now: Timestamp) {
     });
 }
 
+/// Registers the Reminder notifications' buttons in one language. Again with
+/// another, it replaces them for the notifications shown from then on.
+pub fn register_actions(
+    app: &tauri::AppHandle,
+    language: Language,
+) -> tauri_plugin_notification::Result<()> {
+    let snooze = || Action::builder("snooze", language.snooze()).build();
+    let dismiss = || Action::builder("dismiss", language.dismiss()).build();
+    app.notification().register_action_types(vec![
+        ActionType::builder("tca-reminder")
+            .actions(vec![snooze(), dismiss()])
+            .build(),
+        ActionType::builder("tca-reminder-meeting")
+            .actions(vec![
+                Action::builder("join", language.join()).build(),
+                Action::builder("copy", language.copy()).build(),
+                snooze(),
+                dismiss(),
+            ])
+            .build(),
+    ])
+}
+
 pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), String> {
     let runtime = Arc::new(ReminderRuntime::new());
     app.manage(Arc::clone(&runtime));
 
-    app.notification()
-        .register_action_types(vec![
-            ActionType::builder("tca-reminder")
-                .actions(vec![
-                    Action::builder("snooze", "Snooze").build(),
-                    Action::builder("dismiss", "Dismiss").build(),
-                ])
-                .build(),
-            ActionType::builder("tca-reminder-meeting")
-                .actions(vec![
-                    Action::builder("join", "Join").build(),
-                    Action::builder("copy", "Copy").build(),
-                    Action::builder("snooze", "Snooze").build(),
-                    Action::builder("dismiss", "Dismiss").build(),
-                ])
-                .build(),
-        ])
-        .map_err(|err| err.to_string())?;
+    register_actions(&app, language::current(&app)).map_err(|err| err.to_string())?;
 
     let action_app = app.clone();
     let action_accounts = Arc::clone(&accounts);

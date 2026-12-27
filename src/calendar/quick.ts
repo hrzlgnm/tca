@@ -24,13 +24,46 @@ export interface QuickDraft {
   calendarId: number | null
 }
 
-const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
-/** A weekday's name or its usual short forms: `Sunset` is no Sunday. */
-const WEEKDAY =
-  'mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?'
+/** The days, Monday first, by their English and German names and usual short
+ * forms: `Sunset` is no Sunday. */
+const WEEKDAYS = [
+  'mon(?:day)?|montag',
+  'tue(?:s(?:day)?)?|dienstag',
+  'wed(?:nesday)?|mittwoch',
+  'thu(?:rs(?:day)?)?|donnerstag',
+  'fri(?:day)?|freitag',
+  'sat(?:urday)?|samstag|sonnabend',
+  'sun(?:day)?|sonntag',
+]
+const RELATIVE_DAYS: Record<string, number> = {
+  today: 0,
+  heute: 0,
+  tomorrow: 1,
+  morgen: 1,
+  übermorgen: 2,
+}
+const DAY = [...Object.keys(RELATIVE_DAYS), ...WEEKDAYS].join('|')
+const SHORT_WEEKDAYS = ['mo', 'di', 'mi', 'do', 'fr', 'sa', 'so']
+/** An hour that a following `am` belongs to: `12 am Mittwoch` is midnight,
+ * `14 am Mittwoch` can only be the German `am`. */
+const HOUR = String.raw`(?<![\d:])(?:0?[1-9]|1[0-2])(?::\d{2})?\s*`
+/** A two-letter German day counts only after `am` or right before a time. */
+const SHORT_DAY = new RegExp(
+  String.raw`\s(?:(?:(?<!${HOUR})am\s+|(?<=${HOUR}am\s+))(?:mo|di|mi|fr|sa)\.?(?=\s)|(?:mo|di|mi|fr|sa)\.?(?=\s+(?:(?:um|von)\s+)?\d))`,
+  'i',
+)
+/** `do` and `so` are English words too (`I am so tired`, `what to do 14:00`):
+ * as days they are capitalized, as German writes them, and before a number
+ * only one that is surely a time (not `Do 10 pushups`). After `12 am` they
+ * must end the text or precede a duration (not `9 am Do laundry`). */
+const DO_OR_SO = new RegExp(
+  String.raw`\s(?:(?<!${HOUR})[Aa]m\s+(?:Do|So)\.?(?=\s)|(?<=${HOUR}[Aa]m\s+)(?:Do|So)\.?(?=\s*$|\s+(?:for|für)\s+\d)|(?<!\s[Tt]o\s*)(?:Do|So)\.?(?=\s+(?:(?:um|von)\s+\d|\d{1,2}(?::\d{2}|\s*(?:am|pm|[Uu]hr)\s|\s*(?:-|–|(?:to|bis|for|für)\s|$)))))`,
+)
 /** The longest Event quick create makes, in minutes. */
 const MAX_MINUTES = 366 * 24 * 60
-const TIME = String.raw`(\d{1,2})(?::(\d{2}))?\s*(am|pm)?`
+const TIME = String.raw`(\d{1,2})(?::(\d{2}))?\s*(?:(am|pm)|uhr)?`
+/** The word a time may follow. */
+const AT = String.raw`(?:(?:at|um|von)\s+)?`
 
 /** Hours and minutes as minutes since midnight, or `null` when they
  * name no time of day. */
@@ -57,7 +90,8 @@ export function parseQuick(
   const take = (pattern: RegExp, read: (match: RegExpMatchArray) => boolean | void) => {
     const match = rest.match(pattern)
     if (!match || read(match) === false) return false
-    rest = rest.replace(match[0], ' ')
+    // By position: its text may occur earlier (` Mi` in `Mittag Mi 13:00`).
+    rest = `${rest.slice(0, match.index)} ${rest.slice(match.index! + match[0].length)}`
     return true
   }
 
@@ -72,24 +106,38 @@ export function parseQuick(
   })
 
   let day = today
-  const dated = take(new RegExp(String.raw`\s(today|tomorrow|${WEEKDAY})(?=\s)`, 'i'), (match) => {
-    const word = match[1].toLowerCase()
-    if (word === 'tomorrow') day = addDays(today, 1)
-    else if (word !== 'today') {
-      day = addDays(today, (WEEKDAYS.indexOf(word.slice(0, 3)) - weekday(today) + 7) % 7)
-    }
-  })
+  const toWeekday = (index: number) => void (day = addDays(today, (index - weekday(today) + 7) % 7))
+  const toShortWeekday = ([match]: RegExpMatchArray) =>
+    toWeekday(SHORT_WEEKDAYS.indexOf(match.trim().replace('.', '').slice(-2).toLowerCase()))
+  const dated =
+    take(
+      new RegExp(
+        String.raw`\s(?:(?<!${HOUR})am\s+(?=\S+tag\s|mittwoch|sonnabend))?(${DAY})(?=\s)`,
+        'i',
+      ),
+      (match) => {
+        const word = match[1].toLowerCase()
+        const ahead = RELATIVE_DAYS[word]
+        if (ahead !== undefined) day = addDays(today, ahead)
+        else toWeekday(WEEKDAYS.findIndex((names) => new RegExp(`^(?:${names})$`).test(word)))
+      },
+    ) ||
+    take(SHORT_DAY, toShortWeekday) ||
+    take(DO_OR_SO, toShortWeekday)
 
   // The duration first: its number (`for 2 hours`) is no start time.
   let lasting: number | null = null
-  take(/\sfor\s+(\d+(?:\.\d+)?)\s*(h|hours?|m|min|minutes?)(?=\s)/i, (match) => {
-    lasting = +match[1] * (match[2].toLowerCase().startsWith('h') ? 60 : 1)
-  })
+  take(
+    /\s(?:for|für)\s+(\d+(?:[.,]\d+)?)\s*(h|hours?|std\.?|stunden?|m|min\.?|minutes?|minuten?)(?=\s)/i,
+    (match) => {
+      lasting = +match[1].replace(',', '.') * (/^(?:h|st)/i.test(match[2]) ? 60 : 1)
+    },
+  )
   if (lasting !== null && !(lasting > 0 && lasting <= MAX_MINUTES)) return null
 
   let start = 9 * 60
   let end: number | null = null
-  const range = new RegExp(String.raw`\s(?:at\s+)?${TIME}\s*(?:-|–|to)\s*${TIME}(?=\s)`, 'i')
+  const range = new RegExp(String.raw`\s${AT}${TIME}\s*(?:-|–|to|bis)\s*${TIME}(?=\s)`, 'i')
   // Shaped like a range but not one (`13 - 99`): no Event, rather than
   // reading its first number as a start time.
   const ranged = range.test(rest)
@@ -107,18 +155,18 @@ export function parseQuick(
   })
   if (ranged && !timed) return null
   if (!timed) {
-    timed = take(new RegExp(String.raw`\s(?:at\s+)?${TIME}(?=\s)`, 'i'), (match) => {
+    timed = take(new RegExp(String.raw`\s${AT}${TIME}(?=\s)`, 'i'), (match) => {
       const from = minutesOf(match[1], match[2], match[3])
       if (from === null) return false
       start = from
     })
   }
-  // An explicit `at` must name a time: `at 25` (even mid-title) is a
+  // An explicit `at` or `um` must name a time: `at 25` (even mid-title) is a
   // mistake, not a title — unless a street suffix follows, an address:
   // `at 25 Main St` parses, `at 25 Please` does not.
   if (
     !timed &&
-    /\sat\s+\d/i.test(rest) &&
+    /\s(?:at|um)\s+\d/i.test(rest) &&
     !/\b(?:st|street|ave|avenue|rd|road|ln|lane|dr|drive|blvd|boulevard|way|ct|court|pl|place|park|trail|hwy|highway|sq|square|ter|terrace)\b/i.test(
       rest,
     )

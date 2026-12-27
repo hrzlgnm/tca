@@ -5,15 +5,10 @@
 
 import { mdiClockOutline } from '@mdi/js'
 import type { EventTransparency } from '../contract'
+import { t } from '../i18n/i18n.svelte'
 
 /** Both choices, in the order the form offers them. */
 export const EVENT_TRANSPARENCIES: EventTransparency[] = ['busy', 'free']
-
-/** The word each choice shows. */
-export const TRANSPARENCY_LABEL: Record<EventTransparency, string> = {
-  busy: 'Busy',
-  free: 'Free',
-}
 
 /** The icon a free Event shows on its card; none for a busy one. */
 export const TRANSPARENCY_ICON: Record<EventTransparency, string | null> = {
@@ -23,4 +18,4 @@ export const TRANSPARENCY_ICON: Record<EventTransparency, string | null> = {
 
 /** The word a card marks a free Event with; null for a busy one. */
 export const transparencyMark = (transparency: EventTransparency): string | null =>
-  transparency === 'free' ? TRANSPARENCY_LABEL.free : null
+  transparency === 'free' ? t().calendar.transparency.free : null

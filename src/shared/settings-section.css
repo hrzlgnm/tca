@@ -168,12 +168,14 @@
 :where(.settings-section) .categories,
 :where(.settings-section) .subscriptions,
 :where(.settings-section) .known-words,
+:where(.settings-section) .language,
 :where(.settings-section) .reminder-sound {
   margin-top: 1.5rem;
 }
 :where(.settings-section) .subscriptions h2,
 :where(.settings-section) .categories h2,
 :where(.settings-section) .known-words h2,
+:where(.settings-section) .language h2,
 :where(.settings-section) .reminder-sound h2 {
   margin: 0 0 0.5rem;
   font-size: 1rem;

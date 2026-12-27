@@ -6,7 +6,7 @@
 //! a hidden webview may be throttled, the core is not. The tray's menu opens
 //! the window, starts a sync, shows whether one is running, and quits.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tauri::{
     AppHandle, Manager, Wry,
@@ -14,7 +14,12 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
 };
 
-use crate::sync::BackgroundSync;
+use tca_core::mutex::lock;
+
+use crate::{
+    language::{self, Language},
+    sync::BackgroundSync,
+};
 
 /// The tray icon's id, to find it again on the app handle.
 const TRAY_ID: &str = "tca";
@@ -29,31 +34,86 @@ pub fn starts_hidden(args: impl IntoIterator<Item = String>) -> bool {
     args.into_iter().any(|arg| arg == "--hidden")
 }
 
-/// The tooltip text for a sync state: the display name alone when idle, or
-/// marked busy while a sync runs.
-fn tooltip_text(display_name: &str, syncing: bool) -> String {
-    if syncing {
-        format!("{display_name} - syncing")
-    } else {
-        display_name.to_owned()
+/// What the tray says: the language and whether a sync runs, each changed on
+/// its own, so neither change can bring back the other's old text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TrayState {
+    display_name: &'static str,
+    language: Language,
+    syncing: bool,
+}
+
+impl TrayState {
+    fn status(self) -> &'static str {
+        self.language.tray_status(self.syncing)
+    }
+
+    fn tooltip(self) -> String {
+        self.language.tray_tooltip(self.display_name, self.syncing)
+    }
+}
+
+/// The menu's items, kept to relabel them.
+struct TrayItems {
+    show: MenuItem<Wry>,
+    status: MenuItem<Wry>,
+    sync: MenuItem<Wry>,
+    quit: MenuItem<Wry>,
+}
+
+impl TrayItems {
+    fn new(app: &tauri::App, state: TrayState) -> tauri::Result<Self> {
+        let language = state.language;
+        let item = |id, text, enabled| MenuItem::with_id(app, id, text, enabled, None::<&str>);
+        Ok(Self {
+            show: item(SHOW_ID, language.tray_open(), true)?,
+            status: item(STATUS_ID, state.status(), false)?,
+            sync: item(SYNC_ID, language.tray_sync_now(), true)?,
+            quit: item(QUIT_ID, language.tray_quit(), true)?,
+        })
     }
 }
 
 /// The tray's live pieces, managed on the app so a sync can report its
-/// activity to the status line.
+/// activity and a language change can relabel them.
 pub struct TrayStatus {
-    display_name: &'static str,
-    status: MenuItem<Wry>,
+    app: AppHandle,
+    state: Mutex<TrayState>,
+    items: TrayItems,
     tray: TrayIcon<Wry>,
 }
 
 impl TrayStatus {
     /// Shows whether a sync is running in the status line and the tooltip.
     pub fn set_syncing(&self, syncing: bool) {
-        let _ = self
-            .status
-            .set_text(if syncing { "Syncing…" } else { "Idle" });
-        set_tooltip(&self.tray, &tooltip_text(self.display_name, syncing));
+        lock(&self.state).syncing = syncing;
+        self.refresh();
+    }
+
+    /// Relabels the menu and the tooltip in place.
+    pub fn set_language(&self, language: Language) {
+        lock(&self.state).language = language;
+        self.refresh();
+    }
+
+    /// Has the main thread show the state it then finds, so updates from
+    /// several threads end on the latest one and none waits holding a lock.
+    fn refresh(&self) {
+        let app = self.app.clone();
+        let _ = self.app.run_on_main_thread(move || {
+            if let Some(tray) = app.try_state::<Self>() {
+                tray.show_state();
+            }
+        });
+    }
+
+    fn show_state(&self) {
+        let state = *lock(&self.state);
+        let _ = self.items.show.set_text(state.language.tray_open());
+        let _ = self.items.status.set_text(state.status());
+        let _ = self.items.sync.set_text(state.language.tray_sync_now());
+        let _ = self.items.quit.set_text(state.language.tray_quit());
+        set_tooltip(&self.tray, &state.tooltip());
     }
 }
 
@@ -72,13 +132,18 @@ fn set_tooltip(tray: &TrayIcon<Wry>, text: &str) {
 /// menu actions. Left click toggles the window (with the `linux-ksni`
 /// backend on Linux, tauri 2.13); right click opens the menu.
 pub fn start(app: &tauri::App, display_name: &'static str) -> tauri::Result<()> {
-    let status = MenuItem::with_id(app, STATUS_ID, "Idle", false, None::<&str>)?;
+    let state = TrayState {
+        display_name,
+        language: language::current(app.handle()),
+        syncing: false,
+    };
+    let items = TrayItems::new(app, state)?;
     let menu = MenuBuilder::new(app)
-        .text(SHOW_ID, "Open")
-        .item(&status)
-        .text(SYNC_ID, "Sync now")
+        .item(&items.show)
+        .item(&items.status)
+        .item(&items.sync)
         .separator()
-        .text(QUIT_ID, "Quit")
+        .item(&items.quit)
         .build()?;
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
@@ -119,8 +184,9 @@ pub fn start(app: &tauri::App, display_name: &'static str) -> tauri::Result<()> 
     }
     let tray = tray.build(app)?;
     app.manage(TrayStatus {
-        display_name,
-        status,
+        app: app.handle().clone(),
+        state: Mutex::new(state),
+        items,
         tray,
     });
     Ok(())
@@ -170,14 +236,40 @@ fn toggle_main_window(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{starts_hidden, tooltip_text};
+    use super::{TrayState, starts_hidden};
+    use crate::language::Language;
+
+    fn idle(display_name: &'static str) -> TrayState {
+        TrayState {
+            display_name,
+            language: Language::English,
+            syncing: false,
+        }
+    }
 
     #[test]
     fn tooltip_names_the_app_and_its_sync_state() {
-        assert_eq!(tooltip_text("tca", false), "tca");
-        assert_eq!(tooltip_text("tca", true), "tca - syncing");
-        assert_eq!(tooltip_text("tca (dev)", false), "tca (dev)");
-        assert_eq!(tooltip_text("tca (dev)", true), "tca (dev) - syncing");
+        for (display_name, busy) in [
+            ("tca", "tca - syncing"),
+            ("tca (dev)", "tca (dev) - syncing"),
+        ] {
+            let mut state = idle(display_name);
+            assert_eq!(state.tooltip(), display_name);
+            state.syncing = true;
+            assert_eq!(state.tooltip(), busy);
+        }
+    }
+
+    #[test]
+    fn a_language_change_while_syncing_outlives_the_next_sync_update() {
+        let mut state = idle("tca");
+        state.syncing = true;
+        state.language = Language::German;
+        assert_eq!(state.status(), "Wird synchronisiert…");
+        assert_eq!(state.tooltip(), "tca - wird synchronisiert");
+        state.syncing = false;
+        assert_eq!(state.status(), "Bereit");
+        assert_eq!(state.tooltip(), "tca");
     }
 
     #[test]

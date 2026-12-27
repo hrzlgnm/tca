@@ -4,6 +4,7 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { afterEach, expect, test } from 'vitest'
 import { apiError, commands, displayZone, type AbsenceBooking, type OccurrenceId } from './contract'
+import { showLanguage } from './i18n/i18n.svelte'
 import { fakeCore, type FakeCore } from './testing/fake-core'
 
 /** The fake serving the current test, closed after it. */
@@ -200,4 +201,13 @@ test('import commands send the file bytes and the target Calendar', async () => 
     ['import_ics', { calendarId: 7, content: [66, 69], displayZone: 'Europe/Berlin' }],
     ['take_opened_ics', {}],
   ])
+})
+
+test('an internal failure is worded in the language it is read in, a core message never', () => {
+  const internal = apiError({ kind: 'internal', message: 'raw', diagnosticId: 'a1' })
+  const refusal = apiError({ kind: 'validation', message: 'the title is empty' })
+  expect(internal.message).toBe('Something went wrong inside tca (ref a1).')
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  expect(internal.message).toBe('In tca ist etwas schiefgelaufen (Ref. a1).')
+  expect(refusal.message).toBe('the title is empty')
 })

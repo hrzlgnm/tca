@@ -7,6 +7,7 @@
 
 import { commands, type Account, type SetupForm } from '../contract'
 import { createPending } from '../shared/pending.svelte'
+import { t } from '../i18n/i18n.svelte'
 
 export type AccountAccess = ReturnType<typeof createAccountAccess>
 
@@ -70,7 +71,8 @@ export function createAccountAccess(refresh: () => Promise<void>) {
       pending.run(async () => {
         if (!resolvedUrl) return
         const added = await commands.addAccount(form(), resolvedUrl, setup.password)
-        pending.notice = `${setup.address.trim()} added with ${added.calendars.join(', ') || 'no Calendars'}.`
+        const address = setup.address.trim()
+        pending.notice = () => t().accounts.setup.added(address, added.calendars)
         setup.address = setup.username = setup.advancedUrl = setup.password = ''
         setup.usernameEdited = setup.showAdvanced = false
         resolvedUrl = null
@@ -101,7 +103,7 @@ export function createAccountAccess(refresh: () => Promise<void>) {
       if (pending.running(account.id)) return
       if (account.unsyncedChanges > 0) {
         const ok = window.confirm(
-          `${account.unsyncedChanges} changes in ${account.emailAddress} are not synced yet and will be lost. Remove it anyway?`,
+          t().accounts.confirmRemove(account.unsyncedChanges, account.emailAddress),
         )
         if (!ok) return
       }

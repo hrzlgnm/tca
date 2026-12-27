@@ -2,6 +2,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   // Known words settings (ADR 0009 amendment): the one persistent set that
   // spell checking never flags. Words come from a HOCON `.conf` key of the
   // user's choosing or from Ignore; the set is local, never synced, and
@@ -17,6 +18,8 @@
     mergeKnownWords,
     type KnownImport,
   } from '../spell/known'
+
+  const m = $derived(t().preferences.knownWords)
 
   let { working = $bindable(false) }: { working?: boolean } = $props()
 
@@ -49,13 +52,23 @@
     const hadFocus = document.activeElement === importButton
     await pending.run(async () => {
       if (chosen.size > MAX_IMPORT_BYTES) {
-        throw { kind: 'validation', message: 'The file is too large to import.' }
+        throw {
+          kind: 'validation',
+          get message() {
+            return m.tooLarge
+          },
+        }
       }
       let contents: string
       try {
         contents = await chosen.text()
       } catch {
-        throw { kind: 'internal', message: 'The file could not be read.' }
+        throw {
+          kind: 'internal',
+          get message() {
+            return m.unreadable
+          },
+        }
       }
       const imported = await commands.importKnownWords(contents, source.key)
       // Merged only after core accepted the document: a failed import
@@ -84,10 +97,11 @@
 </script>
 
 <section class="known-words" aria-labelledby="known-words-title">
-  <h2 id="known-words-title">Known words</h2>
+  <h2 id="known-words-title">{m.title}</h2>
   <p class="meta">
-    Words spell checking never flags, in any Event or Time entry field. Import them from a HOCON
-    <code>.conf</code> file, or Ignore a flagged word.
+    {m.helpBefore}
+    <code>.conf</code>
+    {m.helpAfter}
   </p>
 
   <form
@@ -98,11 +112,11 @@
     }}
   >
     <label>
-      HOCON file
+      {m.file}
       <input type="file" accept=".conf,text/plain" required onchange={pick} />
     </label>
     <label>
-      Key path
+      {m.key}
       <input
         bind:value={key}
         placeholder="spellcheck_ignore_words"
@@ -112,22 +126,21 @@
       />
     </label>
     <button type="submit" bind:this={importButton} disabled={!file || pending.busy}>
-      {pending.busy ? 'Importing…' : 'Import'}
+      {pending.busy ? m.importing : m.import}
     </button>
   </form>
 
   <p class="summary" aria-live="polite" bind:this={summary} tabindex="-1">
-    {words.length}
-    {words.length === 1 ? 'Known word' : 'Known words'}.
+    {m.count(words.length)}
     {#if last}
-      Last import: {last.key} from {last.file} added {last.added}.
+      {m.last(last.key, last.file, last.added)}
     {/if}
   </p>
 
   {#if pending.error}<p class="error" role="alert">{pending.error.message}</p>{/if}
 
   <button type="button" onclick={clear} disabled={pending.busy || (!words.length && !last)}>
-    Clear Known words
+    {m.clear}
   </button>
 </section>
 

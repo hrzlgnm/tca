@@ -25,7 +25,7 @@ const aContact: LearnedContactView = {
   edited: false,
 }
 
-const PREFERENCES = ['Categories', 'Known words', 'Reminders']
+const PREFERENCES = ['Language', 'Categories', 'Known words', 'Reminders']
 const ACCOUNTS = ['Accounts', 'Subscriptions', 'Time tracker']
 
 test('Settings opens on Preferences, the first of its three tabs', async () => {

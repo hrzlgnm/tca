@@ -13,6 +13,7 @@
      a save or a delete; it can't be moved until Series editing (#37).
      Every change reports its result without a recovery action. -->
 <script lang="ts">
+  import { formatDay, formatNumber, t } from '../i18n/i18n.svelte'
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import type { AccountsFocus } from '../Accounts.svelte'
   import type { SettingsTab } from '../Settings.svelte'
@@ -21,6 +22,7 @@
   import {
     commands,
     apiError,
+    messageOf,
     events,
     idleSyncActivity,
     onCoreEvent,
@@ -115,12 +117,8 @@
   import Popover from '../shared/Popover.svelte'
   import { parseQuick } from '../calendar/quick'
   import { startingReminders } from '../calendar/default-reminder'
-  import { CLASS_LABEL, CLASS_ICON, classMark } from '../calendar/event-class'
-  import {
-    TRANSPARENCY_LABEL,
-    TRANSPARENCY_ICON,
-    transparencyMark,
-  } from '../calendar/event-transparency'
+  import { CLASS_ICON, classMark } from '../calendar/event-class'
+  import { TRANSPARENCY_ICON, transparencyMark } from '../calendar/event-transparency'
   import { calendarEntry, leadingCategory } from '../calendar/trackable'
   import {
     mdiAccountMultiple,
@@ -164,6 +162,7 @@
     createChoiceCache,
     editLockFor,
     entryReadOnlyReason,
+    entryReadOnlyText,
     overlapText,
     type CoveredOutcome,
     type PendingFailure,
@@ -177,13 +176,15 @@
   import TrackDialog from '../time-tracking/TrackDialog.svelte'
   import { currentTheme, toggleTheme } from '../theme'
   import { keyPress, redoChord, settingsChord, undoChord } from '../keys'
-  import { STILL_RUNNING, actionName, outcomeText } from './undo-text'
+  import { offerText, outcomeText } from './undo-text'
+
+  const m = $derived(t().week)
 
   let {
     zone,
     paused = false,
     onsettings,
-    localeRule = localeWeekRule(),
+    localeRule: pinnedRule,
   }: {
     zone: string
     /** Another screen (Settings) is on top: keys are its own. */
@@ -191,9 +192,12 @@
     /** Opens Settings on a tab, from the palette; `subscribe` lands on the
      * Subscription form. */
     onsettings?: (anchor: Element | null, tab: SettingsTab, focus?: AccountsFocus) => void
-    /** The locale's week rule; tests pin one instead of the WebView locale. */
+    /** The locale's week rule; tests pin one instead. */
     localeRule?: WeekRule
   } = $props()
+
+  /** Follows the interface's language. */
+  const localeRule = $derived(pinnedRule ?? localeWeekRule())
 
   /** The working day the view opens on and fits on screen. */
   const DAY_FROM = 8
@@ -204,7 +208,7 @@
    * (whole pixels, so the hour lines stay crisp). */
   const HOUR = $derived(Math.max(60, Math.floor(viewHeight / (DAY_TO - DAY_FROM))))
 
-  // The week rule: the WebView locale's, with the first day overridable
+  // The week rule: the active locale's, with the first day overridable
   // from the palette and remembered across starts (ADR 0007: view state
   // stays in the frontend). The weekend always stays the locale's.
   const WEEK_START_KEY = 'tca.weekStart'
@@ -294,7 +298,7 @@
     // blur when the button is removed (#516 CodeRabbit).
     if (!shown && focusedId !== null && focusedDay && isWeekendDay(weekRule, focusedDay))
       focusedId = null
-    weekendAnnouncement = shown ? 'Weekend shown' : 'Weekend hidden'
+    weekendAnnouncement = shown ? m.weekendShown : m.weekendHidden
     void keepFocus(focused)
     try {
       localStorage.setItem(WEEKEND_KEY, String(shown))
@@ -381,7 +385,13 @@
     } catch (err) {
       // The file vanished or changed since it was picked: say so in the
       // dialog, as the shell does for a file it cannot read.
-      entry = { name: file.name, bytes: null, problem: `The file can't be read: ${err}` }
+      entry = {
+        name: file.name,
+        bytes: null,
+        get problem() {
+          return m.unreadableFile(String(err))
+        },
+      }
     }
     importQueue = [...importQueue, entry]
   }
@@ -459,28 +469,25 @@
   const syncing = $derived(sync.active)
   const activeCalendarIds = $derived(new Set(sync.calendarIds))
   // A known plan with no units (nothing eligible) has nothing to count.
-  const calendarUnit = $derived(sync.planned === 1 ? 'Calendar' : 'Calendars')
   const syncLabel = $derived(
     sync.planned != null && sync.planned > 0
-      ? `${sync.completed} of ${sync.planned} finished`
-      : 'Syncing…',
+      ? m.sync.finished(sync.completed, sync.planned)
+      : m.sync.syncing,
   )
   // The visible label is short; assistive technology hears what it counts.
   // A unit is finished however its work ended, so this never claims success.
   const syncCountText = $derived(
-    sync.planned != null && sync.planned > 0
-      ? `Approximately ${sync.completed} of ${sync.planned} ${calendarUnit} finished`
-      : '',
+    sync.planned != null && sync.planned > 0 ? m.sync.count(sync.completed, sync.planned) : '',
   )
   // The live region speaks only start and finish: a count that changed with
   // every Calendar would interrupt assistive-technology speech each time.
   let syncAnnouncement = $state('')
   function applySync(next: SyncActivity) {
-    if (next.active && !sync.active) syncAnnouncement = 'Syncing'
-    else if (!next.active && sync.active) syncAnnouncement = 'Syncing finished'
+    if (next.active && !sync.active) syncAnnouncement = m.sync.started
+    else if (!next.active && sync.active) syncAnnouncement = m.sync.done
     sync = next
   }
-  let outcomeStatus = $state<string | null>(null)
+  let outcomeStatus = $state<(() => string) | null>(null)
   let outcomeTimer: ReturnType<typeof setTimeout> | undefined
 
   const colorOf = $derived(new Map(calendars.map((calendar) => [calendar.id, calendar.color])))
@@ -879,13 +886,11 @@
     void trackingReady.then(() => loadTracking())
   })
 
-  // English UI, day-month order and 24-hour times, as the prototype had.
   /** An Occurrence's identity as one string, for keyed lists. */
   const keyOf = (id: OccurrenceId) => `${id.calendarId}/${id.uid}/${id.recurrenceId ?? ''}`
   const key = ({ id }: { id: OccurrenceId }) => keyOf(id)
 
-  const date = (day: IsoDate, options: Intl.DateTimeFormatOptions) =>
-    new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', ...options })
+  const date = (day: IsoDate, options: Intl.DateTimeFormatOptions) => formatDay(day, options)
 
   // The mini-month: open, and which month it shows (any day of it).
   let picking = $state(false)
@@ -1002,7 +1007,10 @@
    * named, where resolving the wall labels again would collapse the span
    * onto the first pass (#241 review). */
   function ghostCard(preview: NonNullable<typeof ghost>): OccurrenceView {
-    const card = { ...placeholder(preview.start, preview.end), title: preview.title || 'New Event' }
+    const card = {
+      ...placeholder(preview.start, preview.end),
+      title: preview.title || t().calendar.event.new,
+    }
     if (preview.instants) {
       const at = (instant: string, wall: WallTime) => ({
         local: `${wall}:00`,
@@ -1217,23 +1225,23 @@
   /** What has not reached the server as it should. */
   const unsettled = (occurrence: OccurrenceView) =>
     occurrence.conflict
-      ? 'Not synced: a Conflict waits for you'
+      ? m.card.conflict
       : occurrence.pending
-        ? 'Not synced yet'
+        ? m.card.pending
         : occurrence.deliveryFailed
           ? occurrence.isInvitation
-            ? 'Your Reply could not be delivered'
-            : 'An Invitation could not be delivered'
+            ? m.card.replyFailed
+            : m.card.invitationFailed
           : undefined
   /** What a card's mark stands for, as its tooltip. */
   const markTitle = (occurrence: OccurrenceView) =>
-    [unsettled(occurrence), occurrence.changed && 'The organizer changed its time, place or repeat']
+    [unsettled(occurrence), occurrence.changed && m.card.organizerChanged]
       .filter(Boolean)
       .join('. ') || undefined
   /** The same for the end of the card's accessible name, unless the change
    * is merely on its way. */
   const unsettledLabel = (occurrence: OccurrenceView) => {
-    const changed = occurrence.changed ? ', time, place or repeat changed' : ''
+    const changed = occurrence.changed ? `, ${m.card.changed}` : ''
     if (occurrence.pending && !occurrence.conflict) return changed
     if (!occurrence.conflict && !occurrence.deliveryFailed) return changed
     return `, ${lowerFirst(unsettled(occurrence) ?? '')}${changed}`
@@ -1250,7 +1258,7 @@
   const movable = (occurrence: OccurrenceView) =>
     !occurrence.allDay && !occurrence.readOnly && !isGhost(occurrence)
   const unmovable = (occurrence: OccurrenceView) =>
-    occurrence.readOnly ? readOnlyReason(occurrence) : 'All-day Events can’t be moved yet'
+    occurrence.readOnly ? readOnlyReason(occurrence) : m.card.allDayUnmovable
 
   // Selection: an Occurrence by its key, kept across re-pulls.
   let selectedKey = $state<string | null>(null)
@@ -1274,7 +1282,12 @@
   const TOAST_MS = 9_000
   const ERROR_TOAST_MS = 12_000
   /** `undo` is the action the toast's Undo button reverses. */
-  type ToastContent = { message: string; kind: 'ordinary' | 'error'; undo?: number | null }
+  type ToastContent = {
+    /** Worded where it is shown, so it follows a language change. */
+    message: () => string
+    kind: 'ordinary' | 'error'
+    undo?: number | null
+  }
   type Toast = ToastContent
   let toast = $state<Toast | null>(null)
   let toastRemaining = $state(TOAST_MS)
@@ -1321,11 +1334,11 @@
     toast = content
     toastTimer = setTimeout(dismissToast, duration)
   }
-  const say = (message: string, undo?: number | null) =>
+  const say = (message: () => string, undo?: number | null) =>
     showToast({ message, kind: 'ordinary', undo })
-  const sayError = (message: string, undo?: number | null) =>
+  const sayError = (message: () => string, undo?: number | null) =>
     showToast({ message, kind: 'error', undo })
-  const fail = (err: unknown) => sayError(apiError(err).message)
+  const fail = (err: unknown) => sayError(messageOf(err))
 
   const removedBy = (id: OccurrenceId, occurrence: OccurrenceView) =>
     occurrence.id.calendarId === id.calendarId &&
@@ -1383,7 +1396,12 @@
   }
 
   /** Applies a core mutation and reports its result. */
-  async function change(label: string, apply: () => Promise<MutationResult>, selectStart?: string) {
+  async function change(
+    /** Worded where it is shown: the language may change meanwhile. */
+    label: () => string,
+    apply: () => Promise<MutationResult>,
+    selectStart?: string,
+  ) {
     try {
       const result = await apply()
       absorb(result, selectStart)
@@ -1397,7 +1415,7 @@
   }
 
   /** Creates an Event. */
-  function create(label: string, event: NewEvent) {
+  function create(label: () => string, event: NewEvent) {
     return change(label, () => commands.createEvent(event, zone))
   }
 
@@ -1422,8 +1440,11 @@
   function blockedByAbsence(start: string, end: string): boolean {
     const blocking = blockingAbsence(absences, start, end, zone)
     if (!blocking) return false
-    sayError(
-      `Cannot book work on ${absenceSpanText(blocking)}: ${absenceTypeLabel(blocking.absenceType)}`,
+    sayError(() =>
+      t().tracking.absences.blocksWork(
+        absenceSpanText(blocking),
+        absenceTypeLabel(blocking.absenceType),
+      ),
     )
     return true
   }
@@ -1433,7 +1454,7 @@
     if (blockedByAbsence(span.start, span.end)) return
     const lock = lockFor(splitWall(wallAt(span.start, zone)).day)
     if (lock) {
-      say(`Entries before ${lock} are locked by the edit lock`)
+      say(() => t().tracking.entry.lockedBefore(lock))
       return
     }
     tracking = { target: { kind: 'manual', span }, anchor }
@@ -1476,11 +1497,11 @@
         // The refresh can lose the connection: say why nothing opens instead
         // of discarding the command silently (#218 review).
         if (!tracker) {
-          sayError('No Time tracker is connected: connect Clockodo to book a Time entry.')
+          sayError(() => m.lane.noTracker)
           return
         }
         if (tracker.needsLogin) {
-          sayError('Clockodo needs login: reconnect before booking a Time entry.')
+          sayError(() => m.lane.needsLoginToBook)
           return
         }
         // The week shown is still the old one: no booking on it. The Calendar
@@ -1567,7 +1588,7 @@
           : visibleDays[0]
     const lock = lockFor(day)
     if (lock) {
-      say(`Absences before ${lock} are locked by the edit lock`)
+      say(() => t().tracking.entry.absencesLockedBefore(lock))
       return
     }
     absenceOpen = null
@@ -1584,7 +1605,7 @@
     // the reload below reconciles whatever the new one holds.
     if (opening.epoch === loginEpoch && opening.login === (tracker?.email ?? null)) {
       absences = [...absences.filter((one) => one.id !== absence.id), absence]
-      say(bookedAbsenceText(absence))
+      say(() => bookedAbsenceText(absence))
     }
     reloadTracking()
   }
@@ -1632,7 +1653,7 @@
       void resync()
       return
     }
-    say(bookedText(result.entry, 'Booked', outcome?.deleted.length ?? 0), result.undo)
+    say(() => bookedText(result.entry, 'Booked', outcome?.deleted.length ?? 0), result.undo)
     // The reload below is newer than any pull begun before this answer, so
     // it reconciles from Clockodo instead of undoing it.
     reloadTracking()
@@ -1662,8 +1683,7 @@
    * editor, and refused again core-side. The one shared rule lives in the
    * Time tracking domain (#616), so the booking dialog offers no deletion
    * the lane would refuse. */
-  const entryReason = (entry: TimeEntryView): string | null =>
-    entryReadOnlyReason(entry, readOnlyContext)
+  const entryReason = (entry: TimeEntryView) => entryReadOnlyReason(entry, readOnlyContext)
 
   const entryById = (id: number) => shownTimeEntries.find((one) => one.id === id)
 
@@ -1716,7 +1736,7 @@
       })
       return
     }
-    say(bookedText(result.entry, 'Updated', outcome?.deleted.length ?? 0), result.undo)
+    say(() => bookedText(result.entry, 'Updated', outcome?.deleted.length ?? 0), result.undo)
     void reloadTracking().then(() => {
       if (returnFocus) void focusEntry(result.entry.id)
     })
@@ -1771,7 +1791,7 @@
     entryWrites.deleted(entryId)
     if (tracking?.opening === opening) tracking = null
     choiceCache.invalidate()
-    say('Deleted the Time entry', undo)
+    say(() => m.toast.deletedEntry, undo)
     // The reload below is newer than any pull begun before this answer.
     reloadTracking()
   }
@@ -1874,10 +1894,10 @@
    * writable at all (only Subscriptions, say), or there is no Calendar. */
   const noWritableReason = () =>
     writableCalendars.length
-      ? 'No writable Calendar is shown'
+      ? () => m.toast.noneShown
       : calendars.length
-        ? 'No writable Calendar is available'
-        : 'Add an Account first'
+        ? () => m.toast.noneWritable
+        : () => m.toast.noAccount
 
   /** Opens a new Event's popover on the ghost. */
   function openNew(start: WallTime, end: WallTime, title = '', calendarId?: number) {
@@ -1991,7 +2011,7 @@
       ]
       ghost = null
       try {
-        const result = await create(`Created “${title}”`, event)
+        const result = await create(() => m.toast.created(title), event)
         if (result?.upserted[0]) select(result.upserted[0])
       } finally {
         pendingCreates = pendingCreates.filter((one) => one.key !== mine)
@@ -2013,7 +2033,7 @@
           ? saved.fields.start
           : saved.fields.start?.local.slice(0, 16),
       )
-      say(`Saved “${title}”`, result.undo)
+      say(() => m.toast.saved(title), result.undo)
       if (mine === popoverSession()) closePopover()
     } catch (err) {
       if (mine === popoverSession()) {
@@ -2058,7 +2078,7 @@
    * every move already made has been sent. */
   async function turn(verb: 'undo' | 'redo', action?: number) {
     if (undoing) {
-      sayError(STILL_RUNNING)
+      sayError(() => m.undo.running)
       return
     }
     undoing = true
@@ -2069,8 +2089,8 @@
       if (id === undefined) return
       const { outcome, changed } = await commands[verb](id, zone)
       if (changed) absorb(changed)
-      const { message, refused } = outcomeText(verb, outcome)
-      if (refused) sayError(message)
+      const message = () => outcomeText(verb, outcome).message
+      if (outcomeText(verb, outcome).refused) sayError(message)
       else say(message)
     } catch (err) {
       fail(err)
@@ -2088,11 +2108,12 @@
 
   /** Answers an Invitation, at one Occurrence or the whole Series. */
   async function reply(occurrence: OccurrenceView, partstat: Partstat, scope: Scope) {
-    const label =
-      partstat === 'accepted' ? 'Accepted' : partstat === 'tentative' ? 'Maybe' : 'Declined'
+    const answered =
+      partstat === 'accepted' || partstat === 'tentative' ? partstat : ('declined' as const)
     const result = await inReplyOrder(() =>
-      change(`${label} “${occurrence.title}”`, () =>
-        commands.replyEvent(occurrence.id, partstat, scope, zone),
+      change(
+        () => m.toast.answered[answered](occurrence.title),
+        () => commands.replyEvent(occurrence.id, partstat, scope, zone),
       ),
     )
     if (result) await refreshDetail()
@@ -2101,8 +2122,9 @@
   /** Re-sends a failed Reply exactly as it was queued. */
   async function retry(occurrence: OccurrenceView) {
     const result = await inReplyOrder(() =>
-      change(`Retried the Reply to “${occurrence.title}”`, () =>
-        commands.retryReply(occurrence.id, zone),
+      change(
+        () => m.toast.retriedReply(occurrence.title),
+        () => commands.retryReply(occurrence.id, zone),
       ),
     )
     if (result) await refreshDetail()
@@ -2110,8 +2132,9 @@
 
   /** Asks the server to send an attendee's failed Invitation again. */
   async function resend(occurrence: OccurrenceView, address: string) {
-    const result = await change(`Sending the Invitation to ${address} again`, () =>
-      commands.retryInvitation(occurrence.id, address, zone),
+    const result = await change(
+      () => m.toast.resending(address),
+      () => commands.retryInvitation(occurrence.id, address, zone),
     )
     if (result) await refreshDetail()
   }
@@ -2121,10 +2144,10 @@
     const joins = action === 'join'
     try {
       await (joins ? commands.joinMeeting(id, zone) : commands.copyMeeting(id, zone))
-      if (!joins) say('Copied the meeting link')
+      if (!joins) say(() => m.toast.copiedLink)
     } catch (err) {
-      const failed = joins ? 'Could not open the meeting' : 'Could not copy the meeting link'
-      sayError(`${failed}. ${apiError(err).message}`)
+      const reason = messageOf(err)
+      sayError(() => (joins ? m.toast.openFailed(reason()) : m.toast.copyFailed(reason())))
     }
   }
 
@@ -2139,7 +2162,7 @@
         ? commands.retryPendingChange(changeId)
         : commands.discardPendingChange(changeId))
       closePopover()
-      say(how === 'retry' ? 'Sending the change again' : 'Discarded the change')
+      say(() => (how === 'retry' ? m.toast.retriedChange : m.toast.discardedChange))
     } catch (err) {
       fail(err)
     } finally {
@@ -2162,9 +2185,9 @@
   // Scope asked at a card before a Series is deleted.
   let asking = $state<{
     occurrence: OccurrenceView
-    title: string
-    /** Asked instead of which Occurrences. */
-    question?: string
+    action: 'move' | 'delete'
+    /** Asked for the whole Meeting, instead of which Occurrences. */
+    whole?: boolean
     /** The scopes to offer, when not every one applies. */
     available?: Scope[]
     apply: (scope: Scope) => void
@@ -2211,7 +2234,7 @@
     anchorOf = cardElement(pending.occurrence)
     asking = {
       occurrence: pending.occurrence,
-      title: 'Move',
+      action: 'move',
       apply: (scope) => {
         asking = null
         if (staged === pending) staged = null
@@ -2236,7 +2259,7 @@
     // A drop never lands its start on a day that isn't drawn.
     if (!weekendDrawn && isWeekendDay(weekRule, start.slice(0, 10) as IsoDate)) {
       unmove(occurrence)
-      return say('Show the weekend first') ?? Promise.resolve()
+      return say(() => m.toast.showWeekendFirst) ?? Promise.resolve()
     }
     // A Series asks its scope at the card first (decision #8); the
     // preview stays drawn until the scope lands or is taken back.
@@ -2280,7 +2303,7 @@
     const fields: EventFields = { start, end }
     const sent = moving.then(() =>
       change(
-        `Moved “${occurrence.title}”`,
+        () => m.toast.moved(occurrence.title),
         () => commands.updateEvent(occurrence.id, fields, scope, targetZone),
         start,
       ).finally(() => settlePreview(occurrence, owner)),
@@ -2307,7 +2330,7 @@
   /** Deletes the Occurrence, asking first where more than its card goes or
    * the Meeting is someone else's; `reask` asks about an Invitation too. */
   function remove(occurrence: OccurrenceView, reask = false) {
-    if (!deletable(occurrence)) return say(readOnlyReason(occurrence))
+    if (!deletable(occurrence)) return say(() => readOnlyReason(occurrence))
     // A staged move's timer must not replace this Delete prompt.
     if (stagedTimer) clearTimeout(stagedTimer)
     if (staged) {
@@ -2319,8 +2342,9 @@
       // chosen scope covers, and only this request's hide (#241 review).
       const request = { id: occurrence.id, scope }
       deletingScopes = [...deletingScopes, request]
-      return change(`Deleted “${occurrence.title}”`, () =>
-        commands.deleteEvent(occurrence.id, scope, zone),
+      return change(
+        () => m.toast.deleted(occurrence.title),
+        () => commands.deleteEvent(occurrence.id, scope, zone),
       ).finally(() => {
         deletingScopes = deletingScopes.filter((one) => one !== request)
       })
@@ -2340,8 +2364,8 @@
     anchorOf = cardElement(occurrence)
     asking = {
       occurrence,
-      title: 'Delete',
-      question: theirs ? 'Delete the whole Meeting? The server may tell the others.' : undefined,
+      action: 'delete',
+      whole: theirs,
       available: theirs ? ['all'] : undefined,
       apply: (scope) => {
         asking = null
@@ -2371,7 +2395,7 @@
     commands
       .getOccurrence(occurrence.id, zone)
       .then((detail) =>
-        create(`Duplicated “${occurrence.title}” to tomorrow`, {
+        create(() => m.toast.duplicated(occurrence.title), {
           ...event,
           ...(detail.location ? { location: detail.location } : {}),
           ...(detail.description ? { description: detail.description } : {}),
@@ -2433,7 +2457,7 @@
       (resize && isWeekendDay(weekRule, end.slice(0, 10) as IsoDate) && end.slice(11) !== '00:00'))
 
   function nudge(occurrence: OccurrenceView, startBy: number, endBy: number) {
-    if (!movable(occurrence)) return say(unmovable(occurrence))
+    if (!movable(occurrence)) return say(() => unmovable(occurrence))
     const now = shown.find((one) => key(one) === key(occurrence))
     const times = now && span(now)
     if (!times) return
@@ -2447,7 +2471,7 @@
     const end = resize ? shiftWall(times.end, endBy) : shiftWall(start, length)
     // A nudge never puts the Event on a day that isn't drawn; showing
     // the weekend first is the way there.
-    if (landsHidden(start, end, resize)) return say('Show the weekend first')
+    if (landsHidden(start, end, resize)) return say(() => m.toast.showWeekendFirst)
     // A fall-back resize can read its end before its start: refuse it.
     if (end <= start) return
     // The length a following move keeps: the real drawn span, not the wall
@@ -2822,8 +2846,11 @@
     // Only a move is covered by the exception: a copy (Ctrl) is new work.
     const alreadyOn = copy ? null : blockingAbsence(absences, entry.start, entry.end, zone)
     if (landsOn && landsOn.id !== alreadyOn?.id) {
-      sayError(
-        `Cannot move work onto ${absenceSpanText(landsOn)}: ${absenceTypeLabel(landsOn.absenceType)}`,
+      sayError(() =>
+        t().tracking.absences.blocksMove(
+          absenceSpanText(landsOn),
+          absenceTypeLabel(landsOn.absenceType),
+        ),
       )
       return
     }
@@ -2839,7 +2866,7 @@
     }
     const lock = lockFor(splitWall(startWall).day)
     if (lock) {
-      say(`Entries before ${lock} are locked by the edit lock`)
+      say(() => t().tracking.entry.lockedBefore(lock))
       return
     }
     const prior: EntryEdit = {
@@ -2851,12 +2878,10 @@
       text: entry.text ?? '',
       zone,
     }
-    const overlapNote = (excludeId?: number) =>
-      overlapText(
-        advisoryEntries.filter((one) => one.id !== excludeId),
-        span.start,
-        span.end,
-      )
+    const withOverlap = (text: () => string, excludeId: number) => {
+      const others = advisoryEntries.filter((one) => one.id !== excludeId)
+      return () => [text(), overlapText(others, span.start, span.end)].filter(Boolean).join(' · ')
+    }
     try {
       if (copy) {
         // The copy is drawn while Clockodo books it, then settled by the
@@ -2883,8 +2908,10 @@
           zone,
         })
         // The copy is already in the lane: it must not overlap itself.
-        const note = overlapNote(result.entry.id)
-        say(bookedText(result.entry) + (note ? ` · ${note}` : ''), result.undo)
+        say(
+          withOverlap(() => bookedText(result.entry), result.entry.id),
+          result.undo,
+        )
       } else {
         const result = await commands.updateTimeEntry({
           ...prior,
@@ -2894,8 +2921,10 @@
         // Patch the lane from the returned entry at once: the reload
         // below may lag, and a queued drop re-reads from here (#126 review).
         entryWrites.replace(result.entry.id, result.entry)
-        const note = overlapNote(entry.id)
-        say(bookedText(result.entry, 'Updated') + (note ? ` · ${note}` : ''), result.undo)
+        say(
+          withOverlap(() => bookedText(result.entry, 'Updated'), entry.id),
+          result.undo,
+        )
       }
     } catch (err) {
       fail(err)
@@ -2934,7 +2963,7 @@
     const entry = entryById(id)
     if (!entry) return
     const reason = entryReason(entry)
-    if (reason) return say(reason)
+    if (reason) return say(() => entryReadOnlyText(reason))
     let placed: { start: string; end: string } | null
     const resizing = event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')
     if (resizing) {
@@ -2948,7 +2977,7 @@
         day = addDays(day, dir)
         if (!isWeekendDay(weekRule, day)) break
       }
-      if (!weekendDrawn && isWeekendDay(weekRule, day)) return say('Show the weekend first')
+      if (!weekendDrawn && isWeekendDay(weekRule, day)) return say(() => m.toast.showWeekendFirst)
       // Elapsed minutes between the two midnights: 23 or 25 hours across a
       // DST change, so the wall clock stays put (#513 review).
       const delta =
@@ -2959,12 +2988,7 @@
     } else {
       placed = moveEntry(entry, event.key === 'ArrowUp' ? -SNAP : SNAP, zone)
     }
-    if (!placed)
-      return say(
-        resizing
-          ? 'The Time entry keeps at least 15 minutes'
-          : 'A Time entry stays on its day: that would cross midnight',
-      )
+    if (!placed) return say(() => (resizing ? m.lane.atLeast : m.lane.staysOnDay))
     writeEntrySpan(entry, placed)
   }
 
@@ -2975,19 +2999,22 @@
     const choice = entryChoiceOf(entry)
     if (!choice) return openEntry({ ...entry, ...span }, 'update', grid ?? null, entry)
     const lock = lockFor(wallClock(span.start, zone).day)
-    if (lock) return say(`Entries before ${lock} are locked by the edit lock`)
+    if (lock) return say(() => t().tracking.entry.lockedBefore(lock))
     // The same Absence rule as a drop (#513 review): a move or resize never
     // lands on a blocking Absence, except one the entry already overlaps.
     const landsOn = blockingAbsence(absences, span.start, span.end, zone)
     const alreadyOn = blockingAbsence(absences, entry.start, entry.end, zone)
     if (landsOn && landsOn.id !== alreadyOn?.id)
-      return sayError(
-        `Cannot move work onto ${absenceSpanText(landsOn)}: ${absenceTypeLabel(landsOn.absenceType)}`,
+      return sayError(() =>
+        t().tracking.absences.blocksMove(
+          absenceSpanText(landsOn),
+          absenceTypeLabel(landsOn.absenceType),
+        ),
       )
     const id = entry.id
     let run = entrySpanRuns.get(id)
     // The drawn entry is the lost write's until the resync repaints it.
-    if (run?.lost) return say('This Time entry is reloading from Clockodo')
+    if (run?.lost) return say(() => m.lane.reloading)
     if (!run) {
       run = { expected: timeEntrySnapshot(entry), span, queued: 0, lost: false }
       entrySpanRuns.set(id, run)
@@ -3015,7 +3042,7 @@
         if (--mine.queued > 0) return
         entrySpanRuns.delete(id)
         entryWrites.replace(id, result.entry)
-        say(bookedText(result.entry, 'Updated'), result.undo)
+        say(() => bookedText(result.entry, 'Updated'), result.undo)
         await reloadTracking()
       })
       .catch(async (err) => {
@@ -3194,7 +3221,11 @@
     const name = calendars.find((calendar) => calendar.id === calendarId)?.name
     return {
       icon: mdiPlus,
-      label: `Create “${draft.title}”, ${date(draft.start.slice(0, 10), { weekday: 'short' })} ${draft.start.slice(11)}–${draft.end.slice(11)}${name ? ` in ${name}` : ''}`,
+      label: m.palette.create(
+        draft.title,
+        `${date(draft.start.slice(0, 10), { weekday: 'short' })} ${draft.start.slice(11)}–${draft.end.slice(11)}`,
+        name,
+      ),
       run: () => {
         if (calendarId === undefined) {
           ghost = null
@@ -3213,7 +3244,7 @@
           },
         ]
         ghost = null
-        create(`Created “${draft.title}”`, event)
+        create(() => m.toast.created(draft.title), event)
           .then((result) => result?.upserted[0] && select(result.upserted[0]))
           .finally(() => {
             pendingCreates = pendingCreates.filter((one) => one.key !== mine)
@@ -3321,12 +3352,14 @@
       const wanted = !current
       const kept = await commands.setAutostart(wanted)
       autostart = kept
-      say(
+      say(() =>
         kept === wanted
           ? kept
-            ? 'tca starts at login.'
-            : "tca doesn't start at login."
-          : `The system kept tca ${kept ? 'starting' : 'not starting'} at login.`,
+            ? m.toast.startsAtLogin
+            : m.toast.notAtLogin
+          : kept
+            ? m.toast.keptAtLogin
+            : m.toast.keptNotAtLogin,
       )
     } catch (err) {
       fail(err)
@@ -3366,17 +3399,17 @@
           ...(!selected.readOnly
             ? [
                 {
-                  label: `Edit “${selected.title}”`,
+                  label: m.palette.edit(selected.title),
                   icon: mdiPencil,
                   run: () => selected && openPopover(selected),
                 },
                 {
-                  label: 'Move to calendar…',
+                  label: m.palette.moveToCalendar,
                   icon: mdiCalendar,
                   run: () => selected && openPopover(selected),
                 },
                 {
-                  label: `Attendees of “${selected.title}”…`,
+                  label: m.palette.attendees(selected.title),
                   icon: mdiAccountMultiple,
                   run: () => selected && openPopover(selected, 'attendees'),
                 },
@@ -3385,7 +3418,7 @@
                   ? []
                   : [
                       {
-                        label: `Find a time for “${selected.title}”…`,
+                        label: m.palette.findTime(selected.title),
                         icon: mdiClockOutline,
                         run: () => selected && openPopover(selected, 'find-time'),
                       },
@@ -3394,7 +3427,7 @@
                   ? []
                   : [
                       {
-                        label: `Duplicate “${selected.title}” to tomorrow`,
+                        label: m.palette.duplicate(selected.title),
                         icon: mdiContentCopy,
                         run: () => selected && duplicateTomorrow(selected),
                       },
@@ -3404,7 +3437,7 @@
           ...(selected.isInvitation && !selected.cancelled
             ? [
                 {
-                  label: `Reply to “${selected.title}”…`,
+                  label: m.palette.reply(selected.title),
                   icon: mdiAccountMultiple,
                   run: () => selected && openPopover(selected),
                 },
@@ -3413,7 +3446,7 @@
           ...(deletable(selected)
             ? [
                 {
-                  label: `Delete “${selected.title}”`,
+                  label: m.palette.delete(selected.title),
                   icon: mdiDelete,
                   run: () => selected && remove(selected),
                 },
@@ -3424,7 +3457,7 @@
     ...(selected && offersTracking(selected)
       ? [
           {
-            label: `Track “${selected.title}” in Clockodo`,
+            label: m.palette.track(selected.title),
             icon: mdiClockOutline,
             shortcut: keyPress('c'),
             run: () => selected && track(selected),
@@ -3435,7 +3468,7 @@
       const action = undoState[verb]
       if (!action) return []
       return {
-        label: `${verb === 'undo' ? 'Undo' : 'Redo'} ${actionName(action)}`,
+        label: offerText(verb, action),
         icon: verb === 'undo' ? mdiUndo : mdiRedo,
         shortcut: verb === 'undo' ? undoChord : redoChord,
         run: () => void turn(verb, action.id),
@@ -3445,26 +3478,31 @@
     // new Event: say so instead of opening a create that can only fail.
     calendars.length && writableCalendars.length === 0
       ? {
-          label: 'New Event — no writable Calendar is available',
+          label: m.palette.newEventBlocked,
           icon: mdiPlus,
           shortcut: keyPress('n'),
           disabled: true,
           run: () => say(noWritableReason()),
         }
-      : { label: 'New Event', icon: mdiPlus, shortcut: keyPress('n'), run: openPalette },
+      : { label: m.palette.newEvent, icon: mdiPlus, shortcut: keyPress('n'), run: openPalette },
     // Nothing to import into without a writable Calendar (#280's rule).
     {
-      label: 'Import .ics…',
+      label: m.palette.import,
       icon: mdiFileImport,
       disabled: writableCalendars.length === 0,
       run: pickIcs,
     },
-    { label: 'Go to today', icon: mdiCalendarToday, shortcut: keyPress('t'), run: goToday },
-    { label: 'Next week', icon: mdiArrowRight, shortcut: keyPress('l'), run: () => go(1) },
-    { label: 'Previous week', icon: mdiArrowLeft, shortcut: keyPress('h'), run: () => go(-1) },
-    { label: 'Pick a week…', icon: mdiCalendar, shortcut: keyPress('m'), run: togglePicker },
+    { label: m.palette.today, icon: mdiCalendarToday, shortcut: keyPress('t'), run: goToday },
+    { label: m.palette.nextWeek, icon: mdiArrowRight, shortcut: keyPress('l'), run: () => go(1) },
     {
-      label: 'Week starts on…',
+      label: m.palette.previousWeek,
+      icon: mdiArrowLeft,
+      shortcut: keyPress('h'),
+      run: () => go(-1),
+    },
+    { label: m.palette.pickWeek, icon: mdiCalendar, shortcut: keyPress('m'), run: togglePicker },
+    {
+      label: m.palette.weekStart,
       icon: mdiCalendar,
       // Opens the second list in the same palette; no single-key shortcut.
       stayOpen: true,
@@ -3474,7 +3512,7 @@
       },
     },
     {
-      label: 'Recent Reminders…',
+      label: m.palette.recentReminders,
       icon: mdiBellOutline,
       // Read from the store, not a notification, so a Reminder shown
       // before a restart is still reachable (#374).
@@ -3482,33 +3520,42 @@
       run: () =>
         void listReminders(
           () => commands.recentReminders(zone),
-          'No Reminders shown in the last day',
+          () => m.palette.noReminders,
         ),
     },
     ...(tracker
       ? [
           // The cycle owns `w`; the View commands jump directly.
-          { label: 'Next view', icon: mdiViewSequential, shortcut: keyPress('w'), run: cycleView },
+          {
+            label: m.palette.nextView,
+            icon: mdiViewSequential,
+            shortcut: keyPress('w'),
+            run: cycleView,
+          },
           // Still listed with no Calendar, so the switcher stays
           // predictable, but it would open an empty grid (#280).
           {
-            label: 'View: Calendar',
+            label: m.palette.view(m.views.calendar),
             icon: mdiCalendar,
             disabled: noCalendars,
             run: () => setView('calendar'),
           },
           {
-            label: 'View: Calendar + Time tracking',
+            label: m.palette.view(m.views.combined),
             icon: mdiCalendarClock,
             run: () => setView('combined'),
           },
-          { label: 'View: Time tracking', icon: mdiClockOutline, run: () => setView('entries') },
+          {
+            label: m.palette.view(m.views.entries),
+            icon: mdiClockOutline,
+            run: () => setView('entries'),
+          },
         ]
       : []),
     ...(tracker && !tracker.needsLogin
       ? [
           {
-            label: 'New Time entry',
+            label: m.palette.newEntry,
             icon: mdiClockPlus,
             shortcut: keyPress('b'),
             run: bookManualNow,
@@ -3518,7 +3565,7 @@
     ...(absenceBookable
       ? [
           {
-            label: 'Book an Absence in Clockodo',
+            label: m.palette.bookAbsence,
             icon: mdiAirplaneTakeoff,
             shortcut: keyPress('a'),
             run: () => bookAbsenceNow(grid ?? null),
@@ -3526,7 +3573,7 @@
         ]
       : []),
     {
-      label: weekendDrawn ? 'Hide weekend' : 'Show weekend',
+      label: weekendDrawn ? m.palette.hideWeekend : m.palette.showWeekend,
       icon: weekendDrawn ? mdiEyeOff : mdiEye,
       shortcut: keyPress('W'),
       run: () => setWeekend(!weekendDrawn),
@@ -3535,19 +3582,21 @@
     ...calendars
       .filter((calendar) => !calendar.gone && !calendar.disabled)
       .map((calendar) => ({
-        label: `${calendar.hidden ? 'Show' : 'Hide'} Calendar “${calendar.name}”`,
+        label: calendar.hidden
+          ? m.palette.showCalendar(calendar.name)
+          : m.palette.hideCalendar(calendar.name),
         icon: calendar.hidden ? mdiEye : mdiEyeOff,
         run: () => toggleHidden(calendar),
       })),
     ...(calendars.some((calendar) => calendar.hidden && !calendar.gone && !calendar.disabled)
-      ? [{ label: 'Show all Calendars', icon: mdiEye, run: showAll }]
+      ? [{ label: m.palette.showAllCalendars, icon: mdiEye, run: showAll }]
       : []),
     // From the first run, Tab and Shift+Tab move between runs.
     ...(runs.length
-      ? [{ label: 'Go to Time tracking', icon: mdiClockOutline, run: focusRuns }]
+      ? [{ label: m.palette.goToTracking, icon: mdiClockOutline, run: focusRuns }]
       : []),
     {
-      label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`,
+      label: theme === 'dark' ? m.palette.lightTheme : m.palette.darkTheme,
       icon: theme === 'dark' ? mdiWeatherSunny : mdiWeatherNight,
       shortcut: keyPress('d'),
       run: switchTheme,
@@ -3555,7 +3604,7 @@
     ...(autostartLoaded
       ? [
           {
-            label: autostart ? "Don't start tca at login" : 'Start tca at login',
+            label: autostart ? m.palette.notAtLogin : m.palette.startAtLogin,
             icon: mdiCog,
             run: toggleAutostart,
           },
@@ -3566,7 +3615,7 @@
       ? []
       : [
           {
-            label: 'Sync now',
+            label: m.palette.syncNow,
             icon: mdiSync,
             // Fire-and-forget (ADR 0007): outcomes arrive as events, and the
             // syncing note is the feedback.
@@ -3576,18 +3625,18 @@
     ...(onsettings
       ? [
           {
-            label: 'Settings…',
+            label: m.palette.settings,
             icon: mdiCog,
             shortcut: settingsChord,
             run: () => onsettings?.(commandsButton ?? null, 'preferences'),
           },
           {
-            label: 'Accounts…',
+            label: m.palette.accounts,
             icon: mdiAccountMultiple,
             run: () => onsettings?.(commandsButton ?? null, 'accounts'),
           },
           {
-            label: 'Subscribe to a public calendar…',
+            label: m.palette.subscribe,
             icon: mdiCalendarPlus,
             run: () => onsettings?.(commandsButton ?? null, 'accounts', 'subscribe'),
           },
@@ -3596,7 +3645,7 @@
     ...calendars
       .filter((calendar) => calendar.gone)
       .map((calendar) => ({
-        label: `Remove gone Calendar: ${calendar.name}`,
+        label: m.palette.removeGone(calendar.name),
         icon: mdiDelete,
         run: async () => {
           try {
@@ -3608,7 +3657,7 @@
       })),
     // Last, and always there: closing the window may only hide it, and the
     // tray's Quit needs a tray icon in reach.
-    { label: 'Quit', icon: mdiPower, run: () => void commands.quit() },
+    { label: m.palette.quit, icon: mdiPower, run: () => void commands.quit() },
   ])
 
   /** A weekday's long name, from the week of Monday, December 14th, 2026. */
@@ -3617,10 +3666,10 @@
   const weekStartCommands = $derived<Command[]>(
     (
       [
-        ['auto', `Automatic (${weekdayName(localeRule.firstDay)}, from your locale)`],
-        ['monday', 'Monday'],
-        ['sunday', 'Sunday'],
-        ['saturday', 'Saturday'],
+        ['auto', m.palette.automatic(weekdayName(localeRule.firstDay))],
+        ['monday', weekdayName(1)],
+        ['sunday', weekdayName(7)],
+        ['saturday', weekdayName(6)],
       ] as [WeekStartChoice, string][]
     ).map(([choice, label]) => ({
       label: `${weekStart === choice ? '✓ ' : ''}${label}`,
@@ -3674,7 +3723,7 @@
   /** Lists Reminders in the palette: a tapped summary notification's, or
    * the recently shown ones. With none, says `none` if given and closes the
    * palette that asked. */
-  async function listReminders(load: () => Promise<ReminderView[]>, none?: string) {
+  async function listReminders(load: () => Promise<ReminderView[]>, none?: () => string) {
     const mine = ++paletteSession
     const asked = paletteQuery
     const shown = paletteList
@@ -3740,7 +3789,7 @@
   const reminderCommands = $derived<Command[]>(
     listedReminders.flatMap((reminder) => [
       {
-        label: `Open “${reminder.title}”${reminderWhen(reminder)}`,
+        label: m.palette.openReminder(reminder.title, reminderWhen(reminder)),
         icon: mdiBellOutline,
         run: () =>
           void revealOccurrence({
@@ -3756,7 +3805,7 @@
         ? []
         : [
             {
-              label: `Snooze “${reminder.title}”${reminderWhen(reminder)}`,
+              label: m.palette.snoozeReminder(reminder.title, reminderWhen(reminder)),
               icon: mdiAlarm,
               stayOpen: true,
               run: () => void snoozeListed(reminder),
@@ -3769,9 +3818,9 @@
   // Only the commands list reads typing as an Event to create.
   const paletteView = $derived(
     paletteList === 'reminders'
-      ? { commands: reminderCommands, noun: 'Reminder', placeholder: 'Filter the Reminders' }
+      ? { commands: reminderCommands, wording: m.palette.reminders }
       : paletteList === 'weekStarts'
-        ? { commands: weekStartCommands, noun: 'week start', placeholder: 'Filter the week starts' }
+        ? { commands: weekStartCommands, wording: m.palette.weekStarts }
         : { commands: paletteCommands, create: createFromPalette },
   )
 
@@ -4029,24 +4078,23 @@
         (change) => change.change === 'removed' || change.change === 'gone',
       )
       const failed = changes.filter((change) => change.change === 'failed')
-      const parts: string[] = []
+      const parts: (() => string)[] = []
       if (removed.length) {
-        parts.push(
-          `Calendar ${removed.map((change) => `“${change.name}”`).join(', ')} was deleted on the server`,
-        )
+        parts.push(() => m.sync.deleted(removed.map((change) => change.name)))
       }
       if (failed.length) {
-        parts.push(`${failed.length} Calendar${failed.length === 1 ? '' : 's'} could not sync`)
+        parts.push(() => m.sync.failed(failed.length))
       }
       if (!parts.length) return
+      const message = () => parts.map((part) => part()).join('; ')
       clearTimeout(outcomeTimer)
       if (failed.length) {
         outcomeStatus = null
         outcomeTimer = undefined
-        sayError(parts.join('; '))
+        sayError(message)
         return
       }
-      outcomeStatus = parts.join('; ')
+      outcomeStatus = message
       outcomeTimer = outcomeStatus
         ? setTimeout(() => {
             outcomeStatus = null
@@ -4120,7 +4168,11 @@
 {/snippet}
 
 {#snippet classBadge(eventClass: EventClass)}
-  {#if CLASS_ICON[eventClass]}<span class="lock" aria-hidden="true" title={CLASS_LABEL[eventClass]}>
+  {#if CLASS_ICON[eventClass]}<span
+      class="lock"
+      aria-hidden="true"
+      title={t().calendar.classes[eventClass]}
+    >
       <Icon path={CLASS_ICON[eventClass]} size={12} />
     </span>{/if}
 {/snippet}
@@ -4129,7 +4181,7 @@
   {#if TRANSPARENCY_ICON[transparency]}<span
       class="lock"
       aria-hidden="true"
-      title={TRANSPARENCY_LABEL[transparency]}
+      title={t().calendar.transparency[transparency]}
     >
       <Icon path={TRANSPARENCY_ICON[transparency]} size={12} />
     </span>{/if}
@@ -4155,7 +4207,7 @@
       onclick={togglePicker}
     >
       {date(weekTitle.thursday, { month: 'long' })}
-      <span class="sub">{weekTitle.year} · W{weekTitle.week}</span>
+      <span class="sub">{weekTitle.year} · {m.weekNumber(weekTitle.week)}</span>
       <span class={['caret', { open: picking }]} aria-hidden="true">⌄</span>
     </button>
     {#if picking}
@@ -4163,13 +4215,13 @@
         class="mm"
         bind:this={pickGrid}
         role="dialog"
-        aria-label="Pick a week"
+        aria-label={m.pickWeek}
         transition:scale={{ start: 0.96, duration: motion(160), easing: cubicOut }}
       >
         <div class="mmhead">
-          <button aria-label="Previous month" onclick={() => shiftMonth(-1)}>‹</button>
+          <button aria-label={m.previousMonth} onclick={() => shiftMonth(-1)}>‹</button>
           <span>{date(pickDays[15], { month: 'long', year: 'numeric' })}</span>
-          <button aria-label="Next month" onclick={() => shiftMonth(1)}>›</button>
+          <button aria-label={m.nextMonth} onclick={() => shiftMonth(1)}>›</button>
         </div>
         {#each pickInitials as initial, i (i)}
           <span class="dow" aria-hidden="true">{initial}</span>
@@ -4201,35 +4253,31 @@
         {/each}
       </div>
     {/if}
-    <ul class="legend" aria-label="Calendars">
+    <ul class="legend" aria-label={t().common.calendars}>
       {#each enabledCalendars as calendar (calendar.id)}
         <li
           style="--c:{colorOf.get(calendar.id)}"
           class={{ gone: calendar.gone, hidden: !calendar.gone && calendar.hidden }}
-          title={calendar.gone
-            ? 'Gone from the server'
-            : calendar.readOnly
-              ? 'Read-only Calendar'
-              : undefined}
+          title={calendar.gone ? m.legend.gone : calendar.readOnly ? m.legend.readOnly : undefined}
         >
-          <span class="cdot" aria-hidden="true"></span>{#if calendar.gone}{calendar.name} — gone from
-            server{:else}<button
+          <span class="cdot" aria-hidden="true"></span>{#if calendar.gone}{calendar.name}
+            {m.legend.goneSuffix}{:else}<button
               class="cname"
               aria-pressed={!calendar.hidden}
               aria-describedby="calendar-sync-{calendar.id}"
               onclick={() => toggleHidden(calendar)}
             >
-              {#if calendar.readOnly}<span aria-hidden="true" title="Read-only Calendar">
+              {#if calendar.readOnly}<span aria-hidden="true" title={m.legend.readOnly}>
                   <Icon path={mdiEye} />
                 </span>{' '}
-                <span class="sronly">read-only </span>{/if}{calendar.name}
+                <span class="sronly">{m.legend.readOnlyPrefix} </span>{/if}{calendar.name}
             </button>
             <!-- The slot is always there, so a spinner never reflows the legend. -->
             <span class="syncmark" aria-hidden="true">
               {#if activeCalendarIds.has(calendar.id)}<Spinner size="10px" />{/if}
             </span>
             <span class="sronly" id="calendar-sync-{calendar.id}">
-              {activeCalendarIds.has(calendar.id) ? 'Syncing' : ''}
+              {activeCalendarIds.has(calendar.id) ? m.sync.started : ''}
             </span>{/if}
         </li>
       {/each}
@@ -4245,29 +4293,29 @@
       <span class="sronly" role="status">{syncAnnouncement}</span>
     </span>
     {#if tracker}
-      <span class="viewswitch" role="group" aria-label="Week view" bind:this={viewSwitch}>
+      <span class="viewswitch" role="group" aria-label={m.views.label} bind:this={viewSwitch}>
         <button
           aria-pressed={view === 'calendar'}
           disabled={noCalendars}
           onclick={() => setView('calendar')}
         >
-          Calendar
+          {m.views.calendar}
         </button>
         <button aria-pressed={view === 'combined'} onclick={() => setView('combined')}>
-          Calendar + Time tracking
+          {m.views.combined}
         </button>
         <button
           aria-pressed={view === 'entries'}
           aria-describedby="time-entries-sync"
           onclick={() => setView('entries')}
         >
-          Time tracking
+          {m.views.entries}
           <span class="syncmark" aria-hidden="true">
             {#if sync.timeTracking}<Spinner size="10px" />{/if}
           </span>
         </button>
         <span class="sronly" id="time-entries-sync">
-          {sync.timeTracking ? 'Refreshing Time tracking' : ''}
+          {sync.timeTracking ? m.sync.tracking : ''}
         </span>
       </span>
     {/if}
@@ -4280,44 +4328,44 @@
     {#if absenceBookable}
       <button
         class="book-absence"
-        aria-label="Book an Absence"
-        title="Book an Absence (a)"
+        aria-label={m.bookAbsence}
+        title="{m.bookAbsence} (a)"
         onclick={(event) => bookAbsenceNow(event.currentTarget)}
       >
         <span aria-hidden="true"><Icon path={mdiAirplaneTakeoff} /></span>
-        <span class="word">Absence</span>
+        <span class="word">{m.absence}</span>
       </button>
     {/if}
     <button class="cmd" bind:this={commandsButton} onclick={openPalette}>
-      <kbd>Ctrl K</kbd> Commands
+      <kbd>Ctrl K</kbd>
+      {m.commands}
     </button>
   </header>
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if outcomeStatus}<p class="syncoutcome" role="status">{outcomeStatus}</p>{/if}
+  {#if outcomeStatus}<p class="syncoutcome" role="status">{outcomeStatus()}</p>{/if}
   {#if !weekendDrawn && hiddenOnly.length}
     <button class="weekendhint" onclick={() => setWeekend(true)}>
-      {hiddenOnly.length}
-      {hiddenOnly.length === 1 ? 'Occurrence' : 'Occurrences'} on the hidden weekend, show weekend
+      {m.hiddenOnWeekend(hiddenOnly.length)}
     </button>
   {/if}
   {#if noCalendars}
     <p class="allhidden">
-      No Calendars
+      {m.noCalendars}
       {#if onsettings}
         <button onclick={() => onsettings?.(commandsButton ?? null, 'accounts')}>
-          Add an Account
+          {m.addAccount}
         </button>
         <button onclick={() => onsettings?.(commandsButton ?? null, 'accounts', 'subscribe')}>
-          Subscribe to a public calendar
+          {m.subscribe}
         </button>
       {/if}
     </p>
   {:else if allDisabled}
-    <p class="allhidden">All Calendars disabled — enable one in Settings → Accounts</p>
+    <p class="allhidden">{m.allDisabled}</p>
   {:else if allHidden}
     <p class="allhidden">
-      All Calendars hidden <button onclick={showAll}>Show all</button>
+      {m.allHidden} <button onclick={showAll}>{m.showAll}</button>
     </p>
   {/if}
   <p class="sronly" role="status">{weekendAnnouncement}</p>
@@ -4337,8 +4385,8 @@
             {date(column.day, { weekday: column.day === today ? 'long' : 'short' })}
           </span>
           {#if totalDays.has(i)}
-            <span class="tracked" title="Tracked {duration(totals[i])}">
-              <span class="sronly">Tracked</span> <b>{duration(totals[i])}</b>
+            <span class="tracked" title="{m.tracked} {duration(totals[i])}">
+              <span class="sronly">{m.tracked}</span> <b>{duration(totals[i])}</b>
             </span>
           {/if}
         </div>
@@ -4410,12 +4458,14 @@
           data-key={key(bar.occurrence)}
           aria-label="{bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter
             ? ' ›'
-            : ''}, all day{bar.occurrence.categories.length
+            : ''}, {m.card.allDay}{bar.occurrence.categories.length
             ? `, ${bar.occurrence.categories.join(', ')}`
             : ''}{classOf ? `, ${classOf}` : ''}{freeOf ? `, ${freeOf}` : ''}{bar.occurrence
             .declined
-            ? ', declined'
-            : ''}{bar.occurrence.cancelled ? ', cancelled' : ''}{unsettledLabel(bar.occurrence)}"
+            ? `, ${m.card.declined}`
+            : ''}{bar.occurrence.cancelled ? `, ${m.card.cancelled}` : ''}{unsettledLabel(
+            bar.occurrence,
+          )}"
           aria-current={key(bar.occurrence) === selectedKey || undefined}
           onclick={() => ghostBar || openPopover(bar.occurrence)}
           style="left:calc({first.left}% + 3px); width:calc({last.left +
@@ -4439,7 +4489,7 @@
     <div class="weekloading" role="status">
       {#if weekLoading || bookingManual}
         <span class="chip">
-          <Spinner size="0.9rem" />{bookingManual ? 'Reading Clockodo…' : 'Loading week…'}
+          <Spinner size="0.9rem" />{bookingManual ? m.readingClockodo : m.loadingWeek}
         </span>
       {/if}
     </div>
@@ -4456,7 +4506,7 @@
         bind:this={grid}
         tabindex="-1"
         role="group"
-        aria-label={view === 'entries' ? 'Time entries' : 'Week'}
+        aria-label={view === 'entries' ? m.gridEntries : m.gridWeek}
         onpointerdown={onGridDown}
         onpointermove={onGridMove}
         onpointerup={onGridUp}
@@ -4476,7 +4526,7 @@
           {const box = $derived(laneBox(cols[day], laneShare))}
           <div
             class="absence-block"
-            title="Cannot book work: {absenceTypeLabel(absence.absenceType)}"
+            title={t().tracking.absences.blocksDay(absenceTypeLabel(absence.absenceType))}
             style="top:0; height:{24 * HOUR}px; left:{box.left}%; width:{box.width}%"
           ></div>
         {/each}
@@ -4529,8 +4579,8 @@
                     ? `, ${card.occurrence.categories.join(', ')}`
                     : ''}{classOf ? `, ${classOf}` : ''}{freeOf ? `, ${freeOf}` : ''}{card
                     .occurrence.declined
-                    ? ', declined'
-                    : ''}{card.occurrence.cancelled ? ', cancelled' : ''}{unsettledLabel(
+                    ? `, ${m.card.declined}`
+                    : ''}{card.occurrence.cancelled ? `, ${m.card.cancelled}` : ''}{unsettledLabel(
                     card.occurrence,
                   )}"
                   title={markTitle(card.occurrence)}
@@ -4626,16 +4676,16 @@
                 aria-label="{[part.text, label, run.service]
                   .filter(Boolean)
                   .join(', ')}, {clockText(part.startLabel)}–{clockText(part.endLabel)}{lock
-                  ? `, locked by the edit lock (editable from ${lock})`
+                  ? `, ${m.lane.lockedSuffix(lock)}`
                   : ''}{entry && !lock && !projected && !entryReason(entry)
-                  ? ', Alt+arrows move, Alt+Shift+↑/↓ resize'
+                  ? `, ${m.lane.keys}`
                   : ''}"
                 title={projected
-                  ? 'Booking in Clockodo…'
+                  ? m.lane.booking
                   : tracker?.needsLogin
-                    ? 'Clockodo needs login: Time tracking may be out of date'
+                    ? m.lane.needsLogin
                     : lock
-                      ? `Locked by the edit lock (${lock}): this entry cannot be changed in tca`
+                      ? m.lane.lockedEntry(lock)
                       : label}
                 onclick={(event) => {
                   if (suppressLaneClick) {
@@ -4649,7 +4699,7 @@
                 }}
               >
                 <span class="t">
-                  {#if lock}<span class="lock" role="img" aria-label="Locked by the edit lock">
+                  {#if lock}<span class="lock" role="img" aria-label={m.lane.locked}>
                       <Icon path={mdiLock} />
                     </span>{/if}{heading}
                 </span>
@@ -4671,7 +4721,7 @@
           {const box = $derived(laneBox(cols[day], laneShare))}
           <div
             class="edit-lock"
-            title={`Locked by the edit lock (${lock}): Time tracking is read-only before this day`}
+            title={m.lane.lockedDay(lock)}
             style="left:{box.left}%; width:{box.width}%"
           ></div>
         {/each}
@@ -4684,9 +4734,12 @@
             class={['nonbusiness', { stale: tracker?.needsLogin }]}
             style="left:{box.left}%; width:{box.width}%"
           >
-            <div class="nonbusiness-label" title="{mark.name}{mark.halfDay ? ', half day' : ''}">
+            <div
+              class="nonbusiness-label"
+              title="{mark.name}{mark.halfDay ? `, ${m.lane.halfDay}` : ''}"
+            >
               <span class="name">{mark.name}</span>
-              {#if mark.halfDay}<span>half day</span>{/if}
+              {#if mark.halfDay}<span>{m.lane.halfDay}</span>{/if}
             </div>
           </div>
         {/each}
@@ -4751,9 +4804,13 @@
       </b>
       <span class="when">{entryWhen(focusedEntry)}</span>
       {#if reason}
-        <span>read-only: {reason}</span><kbd>Enter</kbd> details
+        <span>{m.status.readOnly(entryReadOnlyText(reason))}</span><kbd>Enter</kbd>
+        {m.status.details}
       {:else}
-        <kbd>Alt ←↑↓→</kbd> move <kbd>Alt ⇧ ↑↓</kbd> length <kbd>Enter</kbd> edit
+        <kbd>Alt ←↑↓→</kbd>
+        {m.status.move} <kbd>Alt ⇧ ↑↓</kbd>
+        {m.status.length} <kbd>Enter</kbd>
+        {m.status.edit}
       {/if}
     </p>
   {:else if selected}
@@ -4763,17 +4820,25 @@
       {#if when}<span class="when">{when}</span>{/if}
       {#if selected.readOnly}
         <span>
-          read-only: {lowerFirst(readOnlyReason(selected))}
-        </span><kbd>Enter</kbd> details
-        {#if deletable(selected)}<kbd>Del</kbd> delete{/if}
+          {m.status.readOnly(lowerFirst(readOnlyReason(selected)))}
+        </span><kbd>Enter</kbd>
+        {m.status.details}
+        {#if deletable(selected)}<kbd>Del</kbd>
+          {m.status.delete}{/if}
       {:else}
-        {#if movable(selected)}<kbd>Alt ←↑↓→</kbd> move <kbd>Alt ⇧ ↑↓</kbd> length{/if}
-        <kbd>Enter</kbd> edit <kbd>Del</kbd> delete
+        {#if movable(selected)}<kbd>Alt ←↑↓→</kbd>
+          {m.status.move} <kbd>Alt ⇧ ↑↓</kbd>
+          {m.status.length}{/if}
+        <kbd>Enter</kbd>
+        {m.status.edit} <kbd>Del</kbd>
+        {m.status.delete}
       {/if}
       {#if offersTracking(selected)}
-        <kbd>c</kbd> track
+        <kbd>c</kbd>
+        {m.status.track}
       {/if}
-      <kbd>Esc</kbd> deselect
+      <kbd>Esc</kbd>
+      {m.status.deselect}
     </p>
   {/if}
 
@@ -4788,14 +4853,14 @@
       onpointerleave={resumeToast}
       transition:fly={{ y: 12, duration: motion(180) }}
     >
-      {#if toast.kind === 'error'}<strong class="toast-error-cue">Error</strong>{/if}
-      <span>{toast.message}</span>
+      {#if toast.kind === 'error'}<strong class="toast-error-cue">{m.toast.error}</strong>{/if}
+      <span>{toast.message()}</span>
       {#if toast.undo != null}
         {const action = $derived(toast.undo)}
-        <button title={undoChord.label} onclick={() => turn('undo', action)}>Undo</button>
+        <button title={undoChord.label} onclick={() => turn('undo', action)}>{m.undo.undo}</button>
       {/if}
       {#if toast.kind === 'error'}
-        <button onclick={dismissToast}>Dismiss</button>
+        <button onclick={dismissToast}>{t().common.dismiss}</button>
       {/if}
     </div>
   {/if}
@@ -4804,7 +4869,7 @@
     {const run = $derived(laneOpen.run)}
     <Popover
       anchor={laneOpen.anchor}
-      label="Time entry: {run.customer}"
+      label={m.lane.popover(run.customer)}
       width={260}
       onclose={() => (laneOpen = null)}
     >
@@ -4826,7 +4891,7 @@
     {const absence = $derived(absenceShown)}
     <Popover
       anchor={absenceOpen.anchor}
-      label="Absence: {absenceTypeLabel(absence.absenceType)}"
+      label={t().tracking.absences.popover(absenceTypeLabel(absence.absenceType))}
       width={270}
       onclose={() => (absenceOpen = null)}
     >
@@ -4834,9 +4899,11 @@
         <h2>{absenceTypeLabel(absence.absenceType)}</h2>
         <p>{absenceSpanText(absence)}</p>
         <p>{absenceStatusText(absence.status)}</p>
-        {#if absence.halfDay}<p>Half day</p>{/if}
-        {#if absence.countHours != null}<p>{absence.countHours} hours of overtime reduction</p>{/if}
-        {#if absence.sickNote}<p>Sick note recorded</p>{/if}
+        {#if absence.halfDay}<p>{t().tracking.absences.halfDay}</p>{/if}
+        {#if absence.countHours != null}<p>
+            {t().tracking.absences.overtimeHours(formatNumber(absence.countHours))}
+          </p>{/if}
+        {#if absence.sickNote}<p>{t().tracking.absences.sickNoteRecorded}</p>{/if}
         {#if absence.note}<p class="text">{absence.note}</p>{/if}
         {#if absence.publicNote}<p class="text public">{absence.publicNote}</p>{/if}
       </div>
@@ -4936,13 +5003,13 @@
     {const prompt = $derived(asking)}
     <Popover
       anchor={anchorOf}
-      label="{prompt.title} “{prompt.occurrence.title}”"
+      label={m.scope[prompt.action].label(prompt.occurrence.title)}
       width={240}
       onclose={prompt.revert}
     >
       {#key prompt}
         <ScopePrompt
-          title={prompt.question ?? `${prompt.title}: which Occurrences?`}
+          title={prompt.whole ? m.scope.deleteMeeting : m.scope[prompt.action].question}
           available={prompt.available ??
             (prompt.occurrence.isFirst ? ['thisOne', 'all'] : undefined)}
           onpick={prompt.apply}

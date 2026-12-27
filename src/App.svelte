@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './i18n/i18n.svelte'
   import { tick } from 'svelte'
   import Accounts, { type AccountsFocus } from './Accounts.svelte'
   import AccountsLoading from './AccountsLoading.svelte'
@@ -9,6 +10,8 @@
   import UpdatePrompt from './update/UpdatePrompt.svelte'
   import WeekView from './week/WeekView.svelte'
   import { settingsChord } from './keys'
+
+  const m = $derived(t().app)
 
   // Setup is the first screen until there is something to show: an Account
   // or a connected Time tracker. Then the week view owns the window, and
@@ -183,18 +186,18 @@
   <div class="screen">
     {#if screen === 'loading'}
       <div class="startup">
-        <AccountsLoading label="Loading accounts and reminders…" />
+        <AccountsLoading label={m.loadingStartup} />
       </div>
     {:else if screen === 'setup'}
       <!-- The same config surface as the Settings dialog, so its controls
          wear the same field style. -->
       <div class="config">
         <Accounts bind:working={accountsWorking} />
-        <p class="next">Clockodo alone is enough: the calendar is optional.</p>
+        <p class="next">{m.clockodoAlone}</p>
         <TimeTracker bind:working={trackerWorking} />
         <p class="next">
           <button onclick={openWeek} disabled={accountsWorking || trackerWorking}>
-            Open the week view
+            {m.openWeek}
           </button>
         </p>
       </div>
@@ -205,7 +208,7 @@
       {#if settingsOpen}
         <Popover
           anchor={settingsAnchor}
-          label="Settings"
+          label={m.settings}
           width="60%"
           minWidth={960}
           onclose={closeSettings}
@@ -216,7 +219,7 @@
           className="config"
         >
           <button class="back" onclick={closeSettings} disabled={settingsWorking}>
-            Back to the calendar
+            {m.back}
           </button>
           {#key settingsOpenings}
             <Settings tab={settingsTab} focus={settingsFocus} bind:working={settingsWorking} />

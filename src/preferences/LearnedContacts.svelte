@@ -4,11 +4,14 @@
 <!-- The people each Calendar learned and suggests as attendees, to correct by
      hand. Read once on opening: the attendee picker reads them on demand. -->
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   import { onMount, tick } from 'svelte'
   import LearnedContactRow from './LearnedContactRow.svelte'
   import '../shared/settings-section.css'
   import { apiError, commands, type ApiError, type LearnedContactView } from '../contract'
   import { createPending } from '../shared/pending.svelte'
+
+  const m = $derived(t().preferences.contacts)
 
   /** Whether a save is still running: whoever shows this keeps it open until
    * it settles. */
@@ -61,17 +64,15 @@
 </script>
 
 <section class="settings-section compact" aria-labelledby="contacts-title" bind:this={section}>
-  <h1 id="contacts-title" tabindex="-1" bind:this={heading}>Learned contacts</h1>
+  <h1 id="contacts-title" tabindex="-1" bind:this={heading}>{m.title}</h1>
   <p class="meta">
-    The people tca met in each Calendar’s Events and suggests as attendees. A contact you save here
-    is no longer updated automatically, and one you delete comes back only if you invite them again.
-    Your changes stay on this computer.
+    {m.help}
   </p>
 
   {#if readError}
     <p class="error" role="alert">{readError.message}</p>
   {:else if !groups}
-    <p class="meta" role="status">Loading…</p>
+    <p class="meta" role="status">{t().common.loading}</p>
   {:else}
     {#each groups as group (group.id)}
       <section class="group" aria-labelledby={`contacts-${group.id}`}>
@@ -89,7 +90,7 @@
         </ul>
       </section>
     {:else}
-      <p class="meta">No learned contacts. People on your Events will be listed here.</p>
+      <p class="meta">{m.empty}</p>
     {/each}
   {/if}
 </section>

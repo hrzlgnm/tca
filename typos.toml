@@ -6,12 +6,25 @@
 # (e.g. `[ba24398]`), which tokenize into false positives.
 # Ignore bare short docker digests in release-please CHANGELOG entries
 # (e.g. `docker digest to 3ba858c`), which tokenize into false positives.
-extend-ignore-re = ["\\[[0-9a-f]{7}\\]", "docker digest to [0-9a-f]+"]
+# Ignore the German half of each message catalog, which ends its file: the
+# English half above the marker is checked.
+extend-ignore-re = [
+    "\\[[0-9a-f]{7}\\]",
+    "docker digest to [0-9a-f]+",
+    "(?s)// typos: German from here\n.*",
+]
 
 [files]
 # Bundled Hunspell dictionaries are word lists with their own spelling
 # (affix flags, dialect words): checking them as prose only yields noise.
-extend-exclude = ["src/spell/dictionaries/"]
+# The other files are German terms, and tests of what tca says in German.
+extend-exclude = [
+    "src/spell/dictionaries/",
+    "src/i18n/terms.md",
+    "src/i18n/i18n.test.ts",
+    "src/preferences/LanguageChoice.test.ts",
+    "src/week/german.test.ts",
+]
 
 [default.extend-words]
 # The English ordinal suffix ("2nd"), not a typo for "and".
@@ -22,3 +35,11 @@ recieve = "recieve"
 helo = "helo"
 # A German dictionary suggestion asserted in the spell-check tests.
 reviere = "reviere"
+# German words in the shell's messages, which sit beside their English ones,
+# and in single German tests among English ones.
+adresse = "adresse"
+deine = "deine"
+ist = "ist"
+ordner = "ordner"
+termine = "termine"
+titel = "titel"

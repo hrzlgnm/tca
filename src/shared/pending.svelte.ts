@@ -25,7 +25,7 @@ export function createPending<K = never>(hooks: PendingHooks<K> = {}) {
   const keyed = new SvelteMap<K, number>()
   const failures = new SvelteMap<K, ApiError>()
   let error = $state<ApiError | null>(null)
-  let notice = $state('')
+  let notice = $state<(() => string) | null>(null)
 
   return {
     /** A global run is in flight: the form it belongs to locks. */
@@ -40,17 +40,18 @@ export function createPending<K = never>(hooks: PendingHooks<K> = {}) {
     get error() {
       return error
     },
-    /** What the last global run achieved, cleared when the next one starts. */
-    get notice() {
-      return notice
+    /** What the last global run achieved, cleared when the next one starts.
+     * Set as a function, so it is worded in the language it is read in. */
+    get notice(): string {
+      return notice?.() ?? ''
     },
-    set notice(text: string) {
+    set notice(text: () => string) {
       notice = text
     },
     /** Forgets what the last global run said, when the form it answered changed. */
     dismiss() {
       error = null
-      notice = ''
+      notice = null
     },
     /** Whether a run for `id` is in flight. */
     running(id: K): boolean {
@@ -63,7 +64,7 @@ export function createPending<K = never>(hooks: PendingHooks<K> = {}) {
     async run(step: () => Promise<void>): Promise<void> {
       runs++
       error = null
-      notice = ''
+      notice = null
       try {
         hooks.onStart?.()
         await step()

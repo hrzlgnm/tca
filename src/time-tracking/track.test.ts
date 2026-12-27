@@ -9,6 +9,7 @@ import {
   coveredEntries,
   createChoiceCache,
   entryReadOnlyReason,
+  entryReadOnlyText,
   overlapText,
   singletonService,
   stepsFor,
@@ -235,16 +236,16 @@ describe('covered entries (#616)', () => {
   it('says why a lane entry is read-only, so the dialog never offers it (#616)', () => {
     const plain = at(1, '2026-12-14T08:00:00Z', '2026-12-14T08:15:00Z')
     const ctx = { zone: 'UTC', needsLogin: false, editLock: null }
+    const why = (...args: Parameters<typeof entryReadOnlyReason>) => {
+      const reason = entryReadOnlyReason(...args)
+      return reason && entryReadOnlyText(reason)
+    }
     expect(entryReadOnlyReason(plain, ctx)).toBeNull()
-    expect(entryReadOnlyReason(plain, { ...ctx, projectedIds: new Set([1]) })).toContain(
-      'still being booked',
-    )
-    expect(entryReadOnlyReason({ ...plain, clipped: true }, ctx)).toContain('extends beyond')
-    expect(entryReadOnlyReason({ ...plain, end: '2026-12-15T08:15:00Z' }, ctx)).toContain(
-      'Multi-day',
-    )
-    expect(entryReadOnlyReason(plain, { ...ctx, needsLogin: true })).toContain('needs login')
-    expect(entryReadOnlyReason(plain, { ...ctx, editLock: '2026-12-15' })).toContain('edit lock')
+    expect(why(plain, { ...ctx, projectedIds: new Set([1]) })).toContain('still being booked')
+    expect(why({ ...plain, clipped: true }, ctx)).toContain('extends beyond')
+    expect(why({ ...plain, end: '2026-12-15T08:15:00Z' }, ctx)).toContain('Multi-day')
+    expect(why(plain, { ...ctx, needsLogin: true })).toContain('needs login')
+    expect(why(plain, { ...ctx, editLock: '2026-12-15' })).toContain('edit lock')
   })
 
   it('reports deleted covered entries in the booked toast', () => {

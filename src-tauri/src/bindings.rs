@@ -56,6 +56,11 @@ pub mod events {
     #[tauri_specta(event_name = "openReminders")]
     pub struct OpenRemindersEvent(pub i32);
 
+    /// The window, the tray and the notifications changed language.
+    #[derive(Clone, Debug, Serialize, specta::Type, Event)]
+    #[tauri_specta(event_name = "languageChanged")]
+    pub struct LanguageChangedEvent(pub contract::LanguageState);
+
     #[derive(Clone, Copy, Debug, Serialize, specta::Type, Event)]
     #[tauri_specta(event_name = "icsOpened")]
     pub struct IcsOpenedEvent;
@@ -151,6 +156,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::reminders::summary_reminders,
             crate::reminders::recent_reminders,
             crate::reminders::dismiss_reminder,
+            crate::language::get_language,
+            crate::language::set_language,
             crate::spell::check_spelling,
             crate::spell::spell_model_enabled,
             crate::spell::import_known_words,
@@ -173,6 +180,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             events::StartupRemindersReadyEvent,
             events::OpenOccurrenceEvent,
             events::OpenRemindersEvent,
+            events::LanguageChangedEvent,
             events::IcsOpenedEvent,
         ])
 }

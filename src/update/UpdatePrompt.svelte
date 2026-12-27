@@ -2,13 +2,17 @@
 <!-- SPDX-License-Identifier: MIT -->
 
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   import { onMount, tick } from 'svelte'
   import { findUpdate, installUpdate, type Update } from './updater'
+
+  const m = $derived(t().update)
 
   // Raw: a proxy would hide the plugin's private fields from its methods.
   let update = $state.raw<Update | null>(null)
   let installing = $state(false)
-  let error = $state('')
+  /** Why installing failed, as it was reported. */
+  let error = $state<string | null>(null)
   let installButton = $state<HTMLButtonElement>()
 
   // One look per launch; "Later" lasts until the next one.
@@ -20,12 +24,12 @@
     if (!update || installing) return
     const focused = document.activeElement === installButton
     installing = true
-    error = ''
+    error = null
     try {
       // Still installing once this resolves: tca is about to restart.
       await installUpdate(update)
     } catch (err) {
-      error = `The update failed: ${err instanceof Error ? err.message : String(err)}`
+      error = err instanceof Error ? err.message : String(err)
       installing = false
       // Disabling the button dropped its focus: back to it, for the retry,
       // unless the user has moved on.
@@ -45,9 +49,9 @@
 <div
   class={{ offered: update }}
   role={update ? 'region' : undefined}
-  aria-label={update ? 'Update' : undefined}
+  aria-label={update ? m.title : undefined}
 >
-  <p aria-live="polite">{update ? `tca ${update.version} is available.` : ''}</p>
+  <p aria-live="polite">{update ? m.available(update.version) : ''}</p>
   {#if update}
     <button
       class="action primary"
@@ -56,7 +60,7 @@
       onkeydown={keepKeys}
       bind:this={installButton}
     >
-      {installing ? 'Installing update…' : 'Install update'}
+      {installing ? m.installing : m.install}
     </button>
     <!-- Not while installing: it would hide how that ends. -->
     <button
@@ -65,9 +69,9 @@
       onclick={() => (update = null)}
       onkeydown={keepKeys}
     >
-      Later
+      {m.later}
     </button>
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if error !== null}<p class="error" role="alert">{m.failed(error)}</p>{/if}
   {/if}
 </div>
 

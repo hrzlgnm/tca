@@ -9,6 +9,7 @@ import { relaunch } from '@tauri-apps/plugin-process'
 import { check, type Update } from '@tauri-apps/plugin-updater'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from '../App.svelte'
+import { ENGLISH, showLanguage } from '../i18n/i18n.svelte'
 import { aCalendar, anOccurrence, fakeCore, type FakeCore } from '../testing/fake-core'
 
 vi.mock('@tauri-apps/plugin-updater', () => ({ check: vi.fn() }))
@@ -223,6 +224,11 @@ test('a failed install says so, keeps tca running and can be retried', async () 
   await fireEvent.click(button('Install update'))
   const alert = await within(region).findByRole('alert')
   expect(alert.textContent).toBe('The update failed: Failed to install package')
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  await vi.waitFor(() =>
+    expect(alert.textContent).toBe('Das Update ist fehlgeschlagen: Failed to install package'),
+  )
+  showLanguage(ENGLISH)
   expect(relaunch).not.toHaveBeenCalled()
   expect(await weekView()).toBeTruthy()
 
@@ -267,4 +273,13 @@ test('the keyboard works the offer, whatever the Week view has selected', async 
   // Shift+Tab leaves the Week view's first button for the offer above it.
   const month = document.querySelector('button.month')!
   expect(await fireEvent.keyDown(month, { key: 'Tab', shiftKey: true })).toBe(true)
+})
+
+test('the prompt reads in German when German is active', async () => {
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  offer()
+  start()
+  expect(await screen.findByText('tca 0.3.0 ist verfügbar.')).toBeTruthy()
+  expect(button('Update installieren')).toBeTruthy()
+  expect(button('Später')).toBeTruthy()
 })

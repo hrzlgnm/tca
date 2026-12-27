@@ -14,11 +14,11 @@ import type {
   ApiError,
   ErrorField,
   Form,
-  SubscriptionKind,
   SyncActivity,
   TimeEntrySnapshot,
   TimeEntryView,
 } from './bindings'
+import { t } from './i18n/i18n.svelte'
 
 /** The Account setup form the UI fills in. */
 export type SetupForm = Form
@@ -26,12 +26,6 @@ export type SetupForm = Form
 /** A wall-clock time in the Display zone, `YYYY-MM-DDTHH:MM`: what the
  * core reads an edit's times as. */
 export type WallTime = string
-
-/** A Subscription kind in words, as the UI names it. */
-export const SUBSCRIPTION_KIND_LABELS: Record<SubscriptionKind, string> = {
-  feed: 'iCalendar feed',
-  caldav: 'Public CalDAV calendar',
-}
 
 /** The closed structural payload the shell accepts from the webview: never
  * UI state, command arguments or result payloads. */
@@ -92,7 +86,7 @@ const DIAGNOSTIC_ID = /^[0-9a-f]{1,16}$/
  * specifics only survive when present. */
 export function apiError(err: unknown): ApiError {
   if (err && typeof err === 'object' && 'kind' in err && 'message' in err) {
-    const { kind, message, field, tried, diagnosticId } = err as Record<string, unknown>
+    const { kind, field, tried, diagnosticId } = err as Record<string, unknown>
     // Only internal failures have a reference.
     const reference =
       kind === 'internal' && typeof diagnosticId === 'string' && DIAGNOSTIC_ID.test(diagnosticId)
@@ -101,11 +95,17 @@ export function apiError(err: unknown): ApiError {
     // The core's internal failures always carry a reference and are never
     // shown raw: the generic message plus the reference that finds the
     // record in the log, if the log can hold it. Without any, the frontend
-    // wrote the message itself.
-    let shown = String(message)
-    if (reference) shown = `Something went wrong inside tca (ref ${reference}).`
-    else if (kind === 'internal' && diagnosticId != null) shown = 'Something went wrong inside tca.'
-    const error: ApiError = { kind, message: shown } as ApiError
+    // wrote the message itself. Worded when read, so an error still shown
+    // follows a language change.
+    const generic = reference || (kind === 'internal' && diagnosticId != null)
+    const error = {
+      kind,
+      get message() {
+        return generic
+          ? t().common.internalFailure(reference)
+          : String((err as { message: unknown }).message)
+      },
+    } as ApiError
     if (typeof field === 'string' && Object.hasOwn(ERROR_FIELDS, field))
       error.field = field as ErrorField
     if (Array.isArray(tried)) error.tried = tried.map(String)
@@ -140,14 +140,14 @@ export const displayZone = () => Intl.DateTimeFormat().resolvedOptions().timeZon
  * `CALENDAR_COLORS`; keep in sync.
  */
 export const CALENDAR_COLORS = [
-  { name: 'Violet', hex: '#6e56cf' },
-  { name: 'Blue', hex: '#0b8fd6' },
-  { name: 'Green', hex: '#12a37f' },
-  { name: 'Amber', hex: '#d98a0b' },
-  { name: 'Red', hex: '#d9473f' },
-  { name: 'Pink', hex: '#d63f8c' },
-  { name: 'Slate', hex: '#5a7d8f' },
-]
+  { name: 'violet', hex: '#6e56cf' },
+  { name: 'blue', hex: '#0b8fd6' },
+  { name: 'green', hex: '#12a37f' },
+  { name: 'amber', hex: '#d98a0b' },
+  { name: 'red', hex: '#d9473f' },
+  { name: 'pink', hex: '#d63f8c' },
+  { name: 'slate', hex: '#5a7d8f' },
+] as const
 
 /** A Time entry version without the range-specific clipping flag. */
 export const timeEntrySnapshot = (entry: TimeEntryView): TimeEntrySnapshot => ({
@@ -184,3 +184,10 @@ export const onCoreEvent = <T>(
   },
   handle: (payload: T) => void,
 ) => event.listen((event) => handle(event.payload))
+
+/** How to word a rejected command, for a component that keeps the error on
+ * screen: called where it is shown, it follows a language change. */
+export function messageOf(err: unknown): () => string {
+  const error = apiError(err)
+  return () => error.message
+}

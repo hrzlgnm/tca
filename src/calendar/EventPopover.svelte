@@ -54,6 +54,7 @@
 </script>
 
 <script lang="ts">
+  import { formatDay, formatList, t } from '../i18n/i18n.svelte'
   import { untrack } from 'svelte'
   import AllDayReminderFields from './AllDayReminderFields.svelte'
   import ListPicker from '../shared/ListPicker.svelte'
@@ -72,15 +73,14 @@
   import { startingReminders } from './default-reminder'
   import {
     ALL_DAY_REMINDER_OFFSETS,
-    ALL_DAY_REMINDER_REFUSAL,
     TIMED_REMINDER_OFFSETS,
     parseAllDayReminder,
     reminderOffsetLabel,
   } from './reminder-offsets'
   import TimeField from '../shared/TimeField.svelte'
   import Icon from '../Icon.svelte'
-  import { CLASS_LABEL, CLASS_ICON, EVENT_CLASSES } from './event-class'
-  import { TRANSPARENCY_LABEL, EVENT_TRANSPARENCIES } from './event-transparency'
+  import { CLASS_ICON, EVENT_CLASSES } from './event-class'
+  import { EVENT_TRANSPARENCIES } from './event-transparency'
   import FreeBusyPanel from './FreeBusyPanel.svelte'
   import { spellcheck } from '../spell/spellcheck'
   import type { ApiError, AttendeeInput, ErrorField, PersonSuggestion } from '../contract'
@@ -90,12 +90,13 @@
     inputsOf,
     parseAttendee,
     personLabel,
-    ROLE_LABEL,
     sameAddress,
     sameAttendees,
   } from './attendees'
   import { conflictText, readOnlyReason } from './explain'
   import { partText, placeText, spanText } from './invitation-changes'
+
+  const m = $derived(t().calendar.event)
 
   let {
     anchor,
@@ -282,15 +283,13 @@
   function commitAttendee(): boolean {
     if (!attendeeInput.trim()) return true
     if (!schedules) {
-      refuse(
-        "This Calendar's server can't send Invitations: clear the address or pick another Calendar",
-        'attendees',
-      )
+      refuse(() => t().calendar.refusals.noScheduling, 'attendees')
       return false
     }
     const typed = parseAttendee(attendeeInput)
     if (!typed) {
-      refuse(`“${attendeeInput.trim()}” is not an email address`, 'attendees')
+      const refused = attendeeInput.trim()
+      refuse(() => t().calendar.refusals.notAnAddress(refused), 'attendees')
       return false
     }
     addAttendee(typed)
@@ -391,33 +390,32 @@
   // The Repeat row: a simple rule, a custom rule shown as a summary only,
   // or none. The core writes the RRULE from this structure.
   type RepeatFreq = RecurrenceFrequency | 'none' | 'custom'
-  const FREQ_CHOICES: { value: RepeatFreq; label: string }[] = [
-    { value: 'none', label: 'Does not repeat' },
-    { value: 'daily', label: 'Daily' },
-    { value: 'weekly', label: 'Weekly' },
-    { value: 'monthly', label: 'Monthly' },
-    { value: 'yearly', label: 'Yearly' },
-  ]
-  const END_CHOICES: { value: 'never' | 'count' | 'until'; label: string }[] = [
-    { value: 'never', label: 'Never' },
-    { value: 'count', label: 'After a number of times' },
-    { value: 'until', label: 'On a date' },
-  ]
-  const WEEKDAYS = [
-    { iso: 1, short: 'Mon' },
-    { iso: 2, short: 'Tue' },
-    { iso: 3, short: 'Wed' },
-    { iso: 4, short: 'Thu' },
-    { iso: 5, short: 'Fri' },
-    { iso: 6, short: 'Sat' },
-    { iso: 7, short: 'Sun' },
-  ]
+  const FREQ_CHOICES: { value: RepeatFreq; label: string }[] = $derived(
+    (['none', 'daily', 'weekly', 'monthly', 'yearly'] as const).map((value) => ({
+      value,
+      label: t().calendar.repeat.frequencies[value],
+    })),
+  )
+  const END_CHOICES: { value: 'never' | 'count' | 'until'; label: string }[] = $derived(
+    (['never', 'count', 'until'] as const).map((value) => ({
+      value,
+      label: t().calendar.repeat.endKinds[value],
+    })),
+  )
+  /** Monday first; 2024-01-01 was one. */
+  const WEEKDAYS = $derived(
+    [1, 2, 3, 4, 5, 6, 7].map((iso) => ({
+      iso,
+      short: formatDay(`2024-01-0${iso}`, { weekday: 'short' }),
+    })),
+  )
   let repeatFreq = $state<RepeatFreq>('none')
   let repeatInterval = $state(1)
   let repeatWeekdays = $state<number[]>([])
   let repeatWeekdaysTouched = $state(false)
   // Why the last selected weekday was not removed: shown, not silent.
-  let weekdayNote = $state('')
+  /** The last weekday cannot be dropped: said until the days change. */
+  let lastWeekdayKept = $state(false)
   let repeatEnd = $state<'never' | 'count' | 'until'>('never')
   let repeatCount = $state(10)
   let repeatUntil = $state('')
@@ -505,7 +503,7 @@
     return Number.isNaN(sundayBased) ? 1 : sundayBased === 0 ? 7 : sundayBased
   }
   const weekdayName = (iso: number) => WEEKDAYS.find((weekday) => weekday.iso === iso)?.short ?? ''
-  const weekdayNames = (days: number[]) => days.map(weekdayName).join(', ')
+  const weekdayNames = (days: number[]) => formatList(days.map(weekdayName))
   const shiftWeekday = (iso: number, by: number) => ((((iso - 1 + by) % 7) + 7) % 7) + 1
   /** How far the Day field moved the Occurrence from where it opened: a
    * save shifts the Primary (All) or the tail (This and following) by the
@@ -529,15 +527,6 @@
         }
       : null,
   )
-  const REPEAT_UNITS: Record<RepeatFreq, string> = {
-    none: 'period',
-    custom: 'period',
-    daily: 'day',
-    weekly: 'week',
-    monthly: 'month',
-    yearly: 'year',
-  }
-  const repeatUnit = $derived(REPEAT_UNITS[repeatFreq])
   function repeatRule(): Recurrence | null {
     if (repeatFreq === 'none' || repeatFreq === 'custom') return null
     const end: RecurrenceEnd =
@@ -584,14 +573,14 @@
       // fall back to the start's weekday, silently ignoring the choice.
       // Say so instead of leaving the button apparently unresponsive.
       if (days.size === 1) {
-        weekdayNote = 'Pick another day first: a weekly repeat needs at least one.'
+        lastWeekdayKept = true
         return
       }
       days.delete(iso)
     } else {
       days.add(iso)
     }
-    weekdayNote = ''
+    lastWeekdayKept = false
     repeatWeekdays = [...days].sort((a, b) => a - b)
     repeatWeekdaysTouched = true
     repeatTouched = true
@@ -601,7 +590,7 @@
     repeatInterval = 1
     repeatWeekdays = [startWeekday]
     repeatWeekdaysTouched = false
-    weekdayNote = ''
+    lastWeekdayKept = false
     repeatEnd = 'never'
     customSummary = ''
     repeatTouched = true
@@ -679,13 +668,13 @@
       filled = next
     })
   })
-  let error = $state<string | null>(null)
+  let error = $state<(() => string) | null>(null)
   /** Which repeat control the shown refusal is about, when it names one. */
   let errorField = $state<ErrorField | 'attendees' | 'reminder' | null>(null)
   const errorId = 'popover-error'
   /** Shows a refusal, and marks the control it is about: the field is set
    * where the refusal is made, never read back out of its prose. */
-  function refuse(message: string | null, field: typeof errorField = null) {
+  function refuse(message: (() => string) | null, field: typeof errorField = null) {
     error = message
     errorField = field
   }
@@ -765,13 +754,13 @@
   /** Why answering is disabled, when an Invitation's controls are. */
   const replyBlocked = $derived.by(() => {
     if (!detail || !occurrence?.isInvitation || !myAttendee || replyable) return null
-    if (occurrence.cancelled) return 'Its organizer cancelled it, so there is nothing to answer.'
+    if (occurrence.cancelled) return m.replyBlocked.cancelled
     if (!detail.replySupported) {
-      return "This server can't deliver Replies, or the Invitation asks the client to send them, so answering is disabled."
+      return m.replyBlocked.unsupported
     }
-    if (occurrence.calendarDisabled) return 'Its Calendar is disabled, so answering is disabled.'
-    if (occurrence.calendarReadOnly) return 'Its Calendar is read-only, so answering is disabled.'
-    return 'Its Calendar is gone from the server, so answering is disabled.'
+    if (occurrence.calendarDisabled) return m.replyBlocked.disabled
+    if (occurrence.calendarReadOnly) return m.replyBlocked.readOnly
+    return m.replyBlocked.gone
   })
   // Moving an Event reaches only its own Account's Calendars: the move
   // is one change, created and deleted under one Account's sync.
@@ -1015,7 +1004,7 @@
       : timedCustomReminder()
     if (minutes === null) {
       refuse(
-        allDay ? ALL_DAY_REMINDER_REFUSAL : 'Enter a whole number of minutes (0 or more)',
+        allDay ? () => t().reminders.allDayRefused : () => t().calendar.refusals.wholeMinutes,
         'reminder',
       )
       return
@@ -1038,21 +1027,21 @@
 
   function fields(): Saved | null {
     if (isNew && !choices.some((calendar) => calendar.id === calendarId)) {
-      refuse('No writable Calendar is available')
+      refuse(() => t().calendar.refusals.noCalendar)
       return null
     }
     if (!title.trim()) {
-      refuse('Give it a title')
+      refuse(() => t().calendar.refusals.noTitle)
       return null
     }
     if (allDay && (!day || !endDay || endDay < day)) {
-      refuse('The end date must be on or after the start date')
+      refuse(() => t().calendar.refusals.endDateBeforeStart)
       return null
     }
     // Enter saves without the form's own checks: an emptied field is
     // caught here, before it is read as a date.
     if (!allDay && (!day || !from || !to || !toDay)) {
-      refuse('Give it a day and times')
+      refuse(() => t().calendar.refusals.noTimes)
       return null
     }
     // Only a time the user changed must land on the quarter-hour grid: an
@@ -1064,7 +1053,7 @@
         keptOrOnQuarterHour(to, draft.end.slice(11, 16))
       )
     ) {
-      refuse('Times must be in 15-minute steps')
+      refuse(() => t().calendar.refusals.offGrid)
       return null
     }
     const start = `${day}T${from}`
@@ -1144,7 +1133,7 @@
         told.end !== null &&
         Date.parse(told.end.instantUtc) <= Date.parse(told.start.instantUtc)
       ) {
-        refuse('The end must be after the start')
+        refuse(() => t().calendar.refusals.endBeforeStart)
         return null
       }
     }
@@ -1165,14 +1154,14 @@
     // The repeat: a bad end keeps the popover open with a message.
     if (repeatFreq !== 'none' && repeatFreq !== 'custom') {
       if (!Number.isInteger(repeatInterval) || repeatInterval < 1 || repeatInterval > 99) {
-        refuse('The repeat interval is 1 to 99', 'interval')
+        refuse(() => t().calendar.refusals.interval, 'interval')
         return null
       }
       if (
         repeatEnd === 'count' &&
         (!Number.isInteger(repeatCount) || repeatCount < 1 || repeatCount > 999)
       ) {
-        refuse('A repeat ends after 1 to 999 times', 'count')
+        refuse(() => t().calendar.refusals.count, 'count')
         return null
       }
       if (repeatEnd === 'until') {
@@ -1180,11 +1169,11 @@
           /^\d{4}-\d{2}-\d{2}$/.test(repeatUntil) &&
           new Date(`${repeatUntil}T00:00:00Z`).toISOString().slice(0, 10) === repeatUntil
         if (!valid) {
-          refuse('The repeat needs an end date', 'until')
+          refuse(() => t().calendar.refusals.noUntil, 'until')
           return null
         }
         if (repeatFrom && repeatUntil < repeatFrom) {
-          refuse("The repeat can't end before it starts", 'until')
+          refuse(() => t().calendar.refusals.untilBeforeStart, 'until')
           return null
         }
       }
@@ -1211,7 +1200,7 @@
         ? recurrence.rule.end.date
         : null
     if (until && scope === 'thisAndFollowing' && until < seriesStartDate) {
-      refuse("The repeat can't end before it starts", 'until')
+      refuse(() => t().calendar.refusals.untilBeforeStart, 'until')
       asking = null
       return
     }
@@ -1236,8 +1225,8 @@
     ) {
       refuse(
         staysPut
-          ? "An Event with attendees can't move to another Calendar"
-          : 'That Calendar is not available to move to',
+          ? () => t().calendar.refusals.attendeesStayPut
+          : () => t().calendar.refusals.calendarUnavailable,
       )
       return
     }
@@ -1312,12 +1301,7 @@
     detail?.calendarName ?? calendars.find((calendar) => calendar.id === calendarId)?.name ?? '',
   )
   const dayText = (wall: string) =>
-    new Date(`${wall.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-GB', {
-      timeZone: 'UTC',
-      weekday: 'short',
-      day: 'numeric',
-      month: 'short',
-    })
+    formatDay(wall, { weekday: 'short', day: 'numeric', month: 'short' })
   const allDayDates = $derived(
     endDay && endDay > day ? `${dayText(day)} – ${dayText(endDay)}` : dayText(day || draft.start),
   )
@@ -1330,16 +1314,16 @@
   </div>
   {#if detail?.conflict}
     {const { changeId } = $derived(detail.conflict)}
-    <div class="actions" role="group" aria-label="Conflict" aria-describedby="conflict-text">
+    <div class="actions" role="group" aria-label={m.conflict} aria-describedby="conflict-text">
       <button
         type="button"
         aria-disabled={settling}
         onclick={() => onsettle?.(changeId, 'discard')}
       >
-        Discard my change
+        {m.discardChange}
       </button>
       <button type="button" aria-disabled={settling} onclick={() => onsettle?.(changeId, 'retry')}>
-        Try again
+        {m.tryAgain}
       </button>
     </div>
   {/if}
@@ -1350,17 +1334,24 @@
   <div class="changes-note" role="status">
     {#if changes.length > 0}
       <div id="changes-text">
-        <p>The organizer changed this Invitation.</p>
+        <p>{t().calendar.changes.title}</p>
         {#each changes as change (change.recurrenceId)}
           {const { time, location, repeat } = $derived(change)}
           {const of = $derived(partText(change, zone))}
           {#if time}<p>
-              {of}Time: <s>{spanText(time.from, zone)}</s> → {spanText(time.to, zone)}
+              {of}{t().calendar.changes.time} <s>{spanText(time.from, zone)}</s> → {spanText(
+                time.to,
+                zone,
+              )}
             </p>{/if}
           {#if location}<p>
-              {of}Place: <s>{placeText(location.from)}</s> → {placeText(location.to)}
+              {of}{t().calendar.changes.place} <s>{placeText(location.from)}</s> → {placeText(
+                location.to,
+              )}
             </p>{/if}
-          {#if repeat}<p>{of}Repeat: <s>{repeat.from}</s> → {repeat.to}</p>{/if}
+          {#if repeat}<p>
+              {of}{t().calendar.changes.repeat} <s>{repeat.from}</s> → {repeat.to}
+            </p>{/if}
         {/each}
       </div>
     {/if}
@@ -1376,7 +1367,7 @@
           ondismisschanges?.(changes)
         }}
       >
-        Got it
+        {t().calendar.changes.gotIt}
       </button>
     </div>
   {/if}
@@ -1384,15 +1375,15 @@
 
 {#snippet trackButton(run: () => void)}
   <button type="button" class="track" onclick={run}>
-    Track in Clockodo
+    {m.track}
     {#if readOnly}<kbd>c</kbd>{/if}
   </button>
 {/snippet}
 
-<Popover {anchor} label={isNew ? 'New Event' : (occurrence?.title ?? '')} width={480} {onclose}>
+<Popover {anchor} label={isNew ? m.new : (occurrence?.title ?? '')} width={480} {onclose}>
   {#if askingReply}
     <ScopePrompt
-      title="Reply to"
+      title={m.replyTo}
       available={['thisOne', 'all']}
       onpick={(scope) => {
         const answer = askingReply
@@ -1403,7 +1394,7 @@
     />
   {:else if asking}
     <ScopePrompt
-      title="Save changes to"
+      title={m.saveChangesTo}
       available={scopeChoices}
       onpick={pickScope}
       oncancel={() => (asking = null)}
@@ -1412,7 +1403,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div class="details" role="document" tabindex="-1" {onkeydown} {@attach focus}>
       <h2>{occurrence?.title}</h2>
-      {#if occurrence?.cancelled}<p class="repeat-note">Cancelled</p>{/if}
+      {#if occurrence?.cancelled}<p class="repeat-note">{m.cancelled}</p>{/if}
       {@render conflictNote()}
       {@render changesNote()}
       <p>
@@ -1424,7 +1415,7 @@
       </p>
       {#if detail?.location}<p>{detail.location}</p>{/if}
       {#if (detail?.occurrence.categories ?? occurrence?.categories ?? []).length}
-        <ul class="catlist" aria-label="Categories">
+        <ul class="catlist" aria-label={m.categories}>
           {#each detail?.occurrence.categories ?? occurrence?.categories ?? [] as category (category)}
             <li class="chip">
               <span
@@ -1443,72 +1434,68 @@
           <span class="class-mark" aria-hidden="true">
             <Icon path={CLASS_ICON[shownClass]} size={14} />
           </span>
-          {CLASS_LABEL[shownClass]}
+          {t().calendar.classes[shownClass]}
         </p>
       {/if}
       {#if shownTransparency === 'free'}
-        <p class="repeat-note">Free: does not block your time</p>
+        <p class="repeat-note">{m.freeNote}</p>
       {/if}
       <p class="muted">{calendarName}</p>
       {#if detail && !calendarWritable}
         {#if detail.reminderPlan.length}
-          <ul class="reminders-readonly" aria-label="Reminders">
+          <ul class="reminders-readonly" aria-label={m.reminders}>
             {#each detail.reminderPlan as reminder}
               <li class="pill chosen">
                 {reminderLabel(reminder.minutes)}
-                {#if reminder.fromCalendar}<span>from Calendar</span>{/if}
+                {#if reminder.fromCalendar}<span>{m.fromCalendar}</span>{/if}
               </li>
             {/each}
           </ul>
         {:else}
-          <p class="muted">No Reminders will fire.</p>
+          <p class="muted">{m.noReminders}</p>
         {/if}
       {/if}
       {#if detail?.recurrence && detail.recurrence.kind !== 'none'}
-        <p class="repeat-note">Repeats: {detail.recurrence.summary}</p>
+        <p class="repeat-note">{m.repeats(detail.recurrence.summary)}</p>
       {/if}
       {#if detail?.organizer}
         <p class="muted">
-          Organized by {personLabel(detail.organizer.name, detail.organizer.email)}
+          {m.organizedBy(personLabel(detail.organizer.name, detail.organizer.email))}
         </p>
       {/if}
       {#if detail?.attendees.length}
-        <ul aria-label="Attendees">
+        <ul aria-label={m.attendees}>
           {#each detail.attendees as attendee (attendee.email)}
             <li>
-              {attendee.name ?? attendee.email}{attendee.isMe ? ' (you)' : ''}
+              {attendee.name ?? attendee.email}{attendee.isMe ? ` (${m.you})` : ''}
               <span class="answer">{attendeeSummary(attendee)}</span>
             </li>
           {/each}
         </ul>
       {/if}
       {#if detail && occurrence?.isInvitation && myAttendee}
-        <div class="reply" role="group" aria-label="Reply">
-          {#each [{ partstat: 'accepted', label: 'Accept', key: 'a' }, { partstat: 'tentative', label: 'Maybe', key: 'm' }, { partstat: 'declined', label: 'Decline', key: 'x' }] as answer (answer.partstat)}
+        <div class="reply" role="group" aria-label={m.reply}>
+          {#each [{ partstat: 'accepted', key: 'a' }, { partstat: 'tentative', key: 'm' }, { partstat: 'declined', key: 'x' }] as const as answer (answer.partstat)}
             <button
               type="button"
               class={['pill', { chosen: myAttendee.partstat === answer.partstat }]}
               aria-pressed={myAttendee.partstat === answer.partstat}
               disabled={!replyable}
-              onclick={() => sendReply(answer.partstat as Partstat)}
+              onclick={() => sendReply(answer.partstat)}
             >
-              {answer.label}<kbd>{answer.key}</kbd>
+              {m.answers[answer.partstat]}<kbd>{answer.key}</kbd>
             </button>
           {/each}
           <!-- Always mounted, text only: a live region announces changes
                reliably, and a button inside it would not be its content. -->
           <span class="muted reply-state" role="status">
             {#if detail.replyState}
-              {detail.replyState === 'pending'
-                ? 'Reply pending…'
-                : detail.replyState === 'sent'
-                  ? 'Reply sent'
-                  : 'Reply failed'}
+              {m.replyStates[detail.replyState]}
             {/if}
           </span>
           {#if detail.replyState === 'failed'}
             <button type="button" class="pill" disabled={!replyable} onclick={() => onretry?.()}>
-              Retry
+              {t().common.retry}
             </button>
           {/if}
           {#if replyBlocked}
@@ -1520,19 +1507,19 @@
         {occurrence ? readOnlyReason(occurrence, calendarGone) : ''}{!deletable
           ? '.'
           : occurrence?.unscheduled
-            ? '. Delete removes it without telling them.'
+            ? m.deleteUntold
             : occurrence?.isInvitation
-              ? '; Delete removes it.'
-              : '; Delete removes it. The server may tell the others.'}
+              ? m.deleteInvitation
+              : m.deleteMeeting}
       </p>
       {#if detail?.meetingUrl}
-        <div class="actions" role="group" aria-label="Meeting">
-          <button type="button" onclick={() => onmeeting?.('join')}> Join </button>
-          <button type="button" onclick={() => onmeeting?.('copy')}> Copy </button>
+        <div class="actions" role="group" aria-label={m.meeting}>
+          <button type="button" onclick={() => onmeeting?.('join')}>{m.join}</button>
+          <button type="button" onclick={() => onmeeting?.('copy')}>{m.copy}</button>
         </div>
       {/if}
       {#if calendarWritable}
-        <div class="reminders" role="group" aria-label="Reminders">
+        <div class="reminders" role="group" aria-label={m.reminders}>
           {#each reminderChoices as minutes}
             <button
               type="button"
@@ -1555,14 +1542,14 @@
                 allDay,
               })}
           >
-            Save reminders
+            {m.saveReminders}
           </button>
         </div>
       {/if}
       {#if ontrack || deletable}
         <div class="actions">
           {#if deletable}
-            <button type="button" class="delete" onclick={ondelete}>Delete</button>
+            <button type="button" class="delete" onclick={ondelete}>{t().common.delete}</button>
           {/if}
           {#if ontrack}{@render trackButton(ontrack)}{/if}
         </div>
@@ -1579,14 +1566,14 @@
     >
       <input
         class="title"
-        aria-label="Title"
-        placeholder="Title"
+        aria-label={m.title}
+        placeholder={m.title}
         bind:value={title}
         oninput={() => refuse(null)}
         {@attach focusTitle}
         {@attach spellcheck}
       />
-      {#if occurrence?.cancelled}<p class="repeat-note">Cancelled</p>{/if}
+      {#if occurrence?.cancelled}<p class="repeat-note">{m.cancelled}</p>{/if}
       {@render conflictNote()}
       {#if canSwitchKind}
         <label class="all-day">
@@ -1619,85 +1606,89 @@
               }
             }}
           />
-          All day
+          {m.allDay}
         </label>
       {/if}
       {#if allDay}
-        <p class="muted">All day, {allDayDates}</p>
+        <p class="muted">{m.allDayOn(allDayDates)}</p>
         <label class="end-date">
-          End date
+          {m.endDate}
           <input type="date" bind:value={endDay} min={day} required />
         </label>
       {:else}
         <div class="when">
           <input
             type="date"
-            aria-label="Day"
+            aria-label={m.day}
             value={day}
             required
             oninput={(event) => setDay(event.currentTarget.value)}
           />
-          <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
-          <input type="date" aria-label="End date" bind:value={toDay} min={day} required />
-          <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
+          <TimeField label={m.start} bind:value={from} onpick={(v) => pickedTime('start', v)} />
+          <input type="date" aria-label={m.endDate} bind:value={toDay} min={day} required />
+          <TimeField label={m.end} bind:value={to} onpick={(v) => pickedTime('end', v)} />
         </div>
         {#if startInstants.length === 2 && !(typeof occurrence?.start === 'object' && occurrence.start.zoneId === null)}
           <label class="pass">
-            Start pass
-            <select aria-label="Start pass" bind:value={startPass}>
-              <option value={0}>First</option>
-              <option value={1}>Second</option>
+            {m.startPass}
+            <select aria-label={m.startPass} bind:value={startPass}>
+              <option value={0}>{m.first}</option>
+              <option value={1}>{m.second}</option>
             </select>
           </label>
         {/if}
         {#if endInstants.length === 2 && !(typeof occurrence?.end === 'object' && occurrence.end.zoneId === null)}
           <label class="pass">
-            End pass
-            <select aria-label="End pass" bind:value={endPass}>
-              <option value={0}>First</option>
-              <option value={1}>Second</option>
+            {m.endPass}
+            <select aria-label={m.endPass} bind:value={endPass}>
+              <option value={0}>{m.first}</option>
+              <option value={1}>{m.second}</option>
             </select>
           </label>
         {/if}
         {#if occurrence?.foreignZone && detail?.originalZone}
-          <p class="muted">Written in {detail.originalZone}</p>
+          <p class="muted">{m.writtenIn(detail.originalZone)}</p>
         {/if}
       {/if}
       <div class="repeat">
         <div class="repeat-row">
-          <span>Repeat</span>
+          <span>{t().calendar.repeat.label}</span>
           {#if repeatFreq === 'custom'}
-            <span>Custom</span>
+            <span>{t().calendar.repeat.custom}</span>
           {:else}
-            <ListPicker label="Repeat" choices={FREQ_CHOICES} bind:value={repeatFreq} />
+            <ListPicker
+              label={t().calendar.repeat.label}
+              choices={FREQ_CHOICES}
+              bind:value={repeatFreq}
+            />
           {/if}
         </div>
         {#if repeatFreq === 'custom'}
           <p class="repeat-note">{customSummary}</p>
           <div class="actions">
-            <button type="button" onclick={replaceCustom}>Replace…</button>
-            <button type="button" onclick={removeCustom}>Remove</button>
+            <button type="button" onclick={replaceCustom}>{t().calendar.repeat.replace}</button>
+            <button type="button" onclick={removeCustom}>{t().common.remove}</button>
           </div>
         {:else if repeatFreq !== 'none'}
           <div class="repeat-row">
-            <span>Every</span>
+            <span>{t().calendar.repeat.every}</span>
             <input
               type="number"
               min="1"
               max="99"
-              aria-label="Repeat every"
+              aria-label={t().calendar.repeat.interval}
               aria-invalid={repeatError === 'interval'}
               aria-describedby={repeatError === 'interval' ? errorId : undefined}
               bind:value={repeatInterval}
               oninput={() => (repeatTouched = true)}
             />
-            <span>{repeatUnit}{repeatInterval === 1 ? '' : 's'}</span>
+            <span>{t().calendar.repeat.unit(repeatFreq, repeatInterval)}</span>
           </div>
           {#if repeatFreq === 'weekly'}
             <div
               class="weekdays"
               role="group"
-              aria-label="Repeat on"
+              aria-label={t().calendar.repeat.on}
               aria-describedby={weekdaysDescribedBy}
             >
               {#each WEEKDAYS as weekday (weekday.iso)}
@@ -1714,38 +1705,44 @@
             {#if weekdayHint}
               <p id={weekdayDefaultId} class="repeat-note">
                 {#if !occurrence?.isSeries}
-                  Untouched, the day follows the start: {weekdayName(startWeekday)}.
+                  {t().calendar.repeat.followsStart(weekdayName(startWeekday))}
                 {:else if occurrence.isFirst}
-                  Untouched, the day stays the Series' day:
-                  {weekdayNames(
-                    effectiveWeekdays?.all ?? [shiftWeekday(startWeekday, pendingDayShift)],
-                  )}.
+                  {t().calendar.repeat.staysSeries(
+                    weekdayNames(
+                      effectiveWeekdays?.all ?? [shiftWeekday(startWeekday, pendingDayShift)],
+                    ),
+                  )}
                 {:else if effectiveWeekdays}
-                  Untouched, All keeps the Series' day ({weekdayNames(effectiveWeekdays.all)}); This
-                  and following uses this occurrence's day ({weekdayNames(
-                    effectiveWeekdays.thisAndFollowing,
-                  )}).
+                  {t().calendar.repeat.keepsSeries(
+                    weekdayNames(effectiveWeekdays.all),
+                    weekdayNames(effectiveWeekdays.thisAndFollowing),
+                  )}
                 {:else}
-                  Untouched, This and following uses this occurrence's day:
-                  {weekdayName(shiftWeekday(startWeekday, pendingDayShift))}.
+                  {t().calendar.repeat.usesOccurrence(
+                    weekdayName(shiftWeekday(startWeekday, pendingDayShift)),
+                  )}
                 {/if}
               </p>
             {/if}
-            {#if weekdayNote}<p id={weekdayNoteId} class="repeat-note" role="status">
-                {weekdayNote}
+            {#if lastWeekdayKept}<p id={weekdayNoteId} class="repeat-note" role="status">
+                {t().calendar.repeat.pickAnother}
               </p>{/if}
           {:else if repeatFreq === 'monthly' && startDayOfMonth > 28}
-            <p class="repeat-note">Months without this day are skipped.</p>
+            <p class="repeat-note">{t().calendar.repeat.monthsSkipped}</p>
           {/if}
           <div class="repeat-row">
-            <span>Ends</span>
-            <ListPicker label="Ends" choices={END_CHOICES} bind:value={repeatEnd} />
+            <span>{t().calendar.repeat.ends}</span>
+            <ListPicker
+              label={t().calendar.repeat.ends}
+              choices={END_CHOICES}
+              bind:value={repeatEnd}
+            />
             {#if repeatEnd === 'count'}
               <input
                 type="number"
                 min="1"
                 max="999"
-                aria-label="Repeat times"
+                aria-label={t().calendar.repeat.times}
                 aria-invalid={repeatError === 'count'}
                 aria-describedby={repeatError === 'count' ? errorId : undefined}
                 bind:value={repeatCount}
@@ -1754,7 +1751,7 @@
             {:else if repeatEnd === 'until'}
               <input
                 type="date"
-                aria-label="Repeat until"
+                aria-label={t().calendar.repeat.until}
                 min={repeatFrom ?? undefined}
                 aria-invalid={repeatError === 'until'}
                 aria-describedby={repeatError === 'until' ? errorId : undefined}
@@ -1766,20 +1763,20 @@
         {/if}
       </div>
       <input
-        aria-label="Location"
-        placeholder="Location"
+        aria-label={m.location}
+        placeholder={m.location}
         bind:value={location}
         {@attach spellcheck}
       />
       <textarea
-        aria-label="Description"
-        placeholder="Description"
+        aria-label={m.description}
+        placeholder={m.description}
         rows="3"
         bind:value={description}
         {@attach spellcheck}></textarea>
       <div class="category-field">
         {#if categories.length}
-          <ul class="catlist" aria-label="Categories">
+          <ul class="catlist" aria-label={m.categories}>
             {#each categories as category (category)}
               <li class="chip">
                 <span
@@ -1791,7 +1788,7 @@
                 <button
                   type="button"
                   class="remove"
-                  aria-label="Remove Category {category}"
+                  aria-label={m.removeCategory(category)}
                   onclick={() => removeCategory(category)}
                 >
                   ×
@@ -1801,8 +1798,8 @@
           </ul>
         {/if}
         <input
-          aria-label="Category"
-          placeholder="Category"
+          aria-label={m.category}
+          placeholder={m.category}
           role="combobox"
           autocomplete="off"
           aria-autocomplete="list"
@@ -1824,7 +1821,7 @@
             id={categoryListId}
             class="suggestions"
             role="listbox"
-            aria-label="Category suggestions"
+            aria-label={m.categorySuggestions}
           >
             {#each categoryChoices as category, index (category)}
               <li
@@ -1851,7 +1848,7 @@
       {#if canInvite}
         <div class="category-field">
           {#if attendees.length}
-            <ul class="catlist" aria-label="Attendees">
+            <ul class="catlist" aria-label={m.attendees}>
               {#each attendees as attendee (attendee.address)}
                 {const state = $derived(attendeeState(attendee.address))}
                 <li class="chip">
@@ -1862,16 +1859,16 @@
                         type="button"
                         class={['pill', { chosen: attendee.role === 'optional' }]}
                         aria-pressed={attendee.role === 'optional'}
-                        aria-label="{attendee.address}: {attendee.role}"
+                        aria-label="{attendee.address}: {t().calendar.roleSwitch[attendee.role]}"
                         onclick={() => toggleAttendeeRole(attendee.address)}
                       >
-                        {attendee.role}
+                        {t().calendar.roleSwitch[attendee.role]}
                       </button>
                     {:else if attendee.role === 'optional'}
-                      <span class="answer">{ROLE_LABEL[attendee.role]}</span>
+                      <span class="answer">{t().calendar.roles[attendee.role]}</span>
                     {/if}
                   {:else}
-                    <span class="answer">{ROLE_LABEL[attendee.role]}</span>
+                    <span class="answer">{t().calendar.roles[attendee.role]}</span>
                   {/if}
                   {#if state}
                     <span class="answer">{attendeeStateSummary(state)}</span>
@@ -1880,20 +1877,20 @@
                     <button
                       type="button"
                       class="pill"
-                      aria-label="Retry the Invitation to {attendee.address}"
+                      aria-label={m.retryInvitation(attendee.address)}
                       onclick={() => {
                         onresend(state.email)
                         // The button goes with the failure: keep the focus.
                         attendeeInputElement?.focus()
                       }}
                     >
-                      Retry
+                      {t().common.retry}
                     </button>
                   {/if}
                   <button
                     type="button"
                     class="remove"
-                    aria-label="Remove attendee {attendee.address}"
+                    aria-label={m.removeAttendee(attendee.address)}
                     onclick={() => removeAttendee(attendee.address)}
                   >
                     ×
@@ -1903,7 +1900,7 @@
             </ul>
           {/if}
           <input
-            aria-label="Add attendee"
+            aria-label={m.addAttendee}
             aria-invalid={repeatError === 'attendees'}
             aria-describedby={[
               repeatError === 'attendees' ? errorId : null,
@@ -1911,7 +1908,7 @@
             ]
               .filter(Boolean)
               .join(' ') || undefined}
-            placeholder="Add attendee by email address"
+            placeholder={m.addAttendeeExample}
             role="combobox"
             autocomplete="off"
             aria-autocomplete="list"
@@ -1943,7 +1940,7 @@
               id={attendeeListId}
               class="suggestions people"
               role="listbox"
-              aria-label="Attendee suggestions"
+              aria-label={m.attendeeSuggestions}
             >
               {#each attendeeChoices as person, index (person.email)}
                 <!-- Hovering highlights nothing: a resting pointer must not turn
@@ -1964,10 +1961,10 @@
           {/if}
           {#if !schedules}
             <p id="no-scheduling" class="repeat-note">
-              This Calendar's server can't send Invitations, so nobody can be invited here.
+              {m.cannotInvite}
             </p>
           {:else if !attendees.length && finding}
-            <p class="repeat-note" role="status">Add an attendee to find a time.</p>
+            <p class="repeat-note" role="status">{m.addToFind}</p>
           {:else if attendees.length && !allDay}
             <button
               type="button"
@@ -1986,7 +1983,7 @@
                 }
               }}
             >
-              Find a time…
+              {m.findTime}
             </button>
           {/if}
           {#if finderShown}
@@ -2015,31 +2012,31 @@
         </div>
       {/if}
       <div class="class-field">
-        <span>Class</span>
+        <span>{m.class}</span>
         <ListPicker
-          label="Class"
-          choices={EVENT_CLASSES.map((value) => ({ value, label: CLASS_LABEL[value] }))}
+          label={m.class}
+          choices={EVENT_CLASSES.map((value) => ({ value, label: t().calendar.classes[value] }))}
           bind:value={eventClass}
         />
       </div>
       <div class="class-field">
-        <span>Show as</span>
+        <span>{m.showAs}</span>
         <ListPicker
-          label="Show as"
+          label={m.showAs}
           choices={EVENT_TRANSPARENCIES.map((value) => ({
             value,
-            label: TRANSPARENCY_LABEL[value],
+            label: t().calendar.transparency[value],
           }))}
           bind:value={eventTransparency}
         />
       </div>
       {#if detail?.meetingUrl}
-        <div class="actions" role="group" aria-label="Meeting">
-          <button type="button" onclick={() => onmeeting?.('join')}> Join </button>
-          <button type="button" onclick={() => onmeeting?.('copy')}> Copy </button>
+        <div class="actions" role="group" aria-label={m.meeting}>
+          <button type="button" onclick={() => onmeeting?.('join')}>{m.join}</button>
+          <button type="button" onclick={() => onmeeting?.('copy')}>{m.copy}</button>
         </div>
       {/if}
-      <div class="reminders" role="group" aria-label="Reminders">
+      <div class="reminders" role="group" aria-label={m.reminders}>
         {#each reminderChoices as minutes}
           <button
             type="button"
@@ -2052,8 +2049,8 @@
         {/each}
         {#if allDay}
           <AllDayReminderFields
-            daysLabel="Custom reminder days before"
-            timeLabel="Custom reminder time"
+            daysLabel={m.customReminderDays}
+            timeLabel={m.customReminderTime}
             bind:days={customReminderDays}
             bind:time={customReminderTime}
             errorId={repeatError === 'reminder' ? errorId : undefined}
@@ -2064,17 +2061,17 @@
             class="custom-reminder"
             type="number"
             min="0"
-            aria-label="Custom reminder minutes"
+            aria-label={m.customReminderMinutes}
             aria-invalid={repeatError === 'reminder'}
             aria-describedby={repeatError === 'reminder' ? errorId : undefined}
             bind:value={customReminder}
             onkeydown={onCustomReminderKey}
           />
         {/if}
-        <button type="button" class="pill" onclick={addCustomReminder}>Add custom</button>
+        <button type="button" class="pill" onclick={addCustomReminder}>{m.addCustom}</button>
       </div>
       <ListPicker
-        label="Calendar"
+        label={t().common.calendar}
         choices={(isNew ? choices : moveChoices).map((calendar) => ({
           value: calendar.id,
           label: calendar.name,
@@ -2084,18 +2081,20 @@
       />
       {#if staysPut && choices.some((calendar) => calendar.accountId === accountId && calendar.id !== occurrence?.id.calendarId)}
         <p class="repeat-note">
-          It can't move to another Calendar: its attendees would be told it is cancelled.
+          {m.staysPut}
         </p>
       {/if}
       {#if error || saveError}<p id={errorId} class="error" role="alert">
-          {error || saveError?.message}
+          {error?.() ?? saveError?.message}
         </p>{/if}
       <div class="actions">
         {#if !isNew}
-          <button type="button" class="delete" onclick={ondelete}>Delete</button>
+          <button type="button" class="delete" onclick={ondelete}>{t().common.delete}</button>
         {/if}
         {#if ontrack}{@render trackButton(ontrack)}{/if}
-        <button type="submit" class="save">{isNew ? 'Create' : 'Save'}<kbd>Enter</kbd></button>
+        <button type="submit" class="save">
+          {isNew ? m.create : t().common.save}<kbd>Enter</kbd>
+        </button>
       </div>
     </form>
   {/if}

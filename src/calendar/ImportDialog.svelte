@@ -5,10 +5,11 @@
      holds, a Calendar to import into, and afterwards the report of what
      landed and what did not. Cancel, Escape or the scrim write nothing. -->
 <script lang="ts">
+  import { t } from '../i18n/i18n.svelte'
   import { untrack } from 'svelte'
   import {
     commands,
-    apiError,
+    messageOf,
     type CalendarView,
     type ImportPreview,
     type ImportPreviewEvent,
@@ -20,6 +21,8 @@
   import { addDays } from '../shared/layout'
   import Popover from '../shared/Popover.svelte'
   import type { Choice } from '../shared/choice'
+
+  const m = $derived(t().calendar.import)
   let {
     beside,
     busy = $bindable(false),
@@ -60,9 +63,9 @@
     }
   })
   let preview = $state<ImportPreview | null>(null)
-  let previewError = $state('')
+  let previewError = $state<(() => string) | null>(null)
   let report = $state<ImportReport | null>(null)
-  let importError = $state('')
+  let importError = $state<(() => string) | null>(null)
   let body = $state<HTMLElement>()
   // An async state replaces the controls that had focus (loading's Cancel,
   // the disabled Import): keep the keyboard inside the modal.
@@ -84,14 +87,14 @@
     if (file.problem || !file.bytes) return
     // A new attempt replaces the last answer, error included: a recovered
     // preview must not stay hidden behind an older error.
-    previewError = ''
+    previewError = null
     commands.previewIcsImport(file.bytes, zone).then(
       (answer) => {
         if (!current) return
         preview = answer
-        previewError = ''
+        previewError = null
       },
-      (cause) => current && (previewError = apiError(cause).message),
+      (cause) => current && (previewError = messageOf(cause)),
     )
     return () => {
       current = false
@@ -101,11 +104,11 @@
   async function runImport() {
     if (!file.bytes || busy) return
     busy = true
-    importError = ''
+    importError = null
     try {
       report = await commands.importIcs(calendarId, file.bytes, zone)
     } catch (cause) {
-      importError = apiError(cause).message
+      importError = messageOf(cause)
     } finally {
       busy = false
     }
@@ -140,21 +143,22 @@
     }
   }
 
-  /** `2026-12-18T13:00` as `2026-12-18 13:00`, a date alone unchanged. */
-  const shown = (text: string) => text.replace('T', ' ')
+  /** `2026-12-18T13:00` as `2026-12-18 13:00`, or a date alone. */
+  const shown = (text: string) =>
+    [t().common.numericDate(text.slice(0, 10)), text.slice(11)].filter(Boolean).join(' ')
   /** A row's time: an All-day Event's exclusive end as the last day it
    * covers, shown as a range only when it spans more than one day. */
   function timeText(event: ImportPreviewEvent): string {
     if (!event.allDay) return `${shown(event.start)} – ${shown(event.end)}`
     const last = addDays(event.end, -1)
-    return last > event.start ? `${event.start} – ${last}` : event.start
+    return last > event.start ? `${shown(event.start)} – ${shown(last)}` : shown(event.start)
   }
 </script>
 
 <div class="scrim" onclick={close} role="presentation"></div>
 <Popover
   anchor={beside}
-  label="Import {file.name}"
+  label={m.label(file.name)}
   width={560}
   onclose={close}
   closeOnOutsidePointer={false}
@@ -164,29 +168,29 @@
   className="import"
 >
   <div bind:this={body}>
-    <h2>Import “{file.name}”</h2>
+    <h2>{m.title(file.name)}</h2>
 
     {#if file.problem}
       <p class="problem" role="alert">{file.problem}</p>
       <div class="actions">
-        <button class="action" onclick={close}>Close</button>
+        <button class="action" onclick={close}>{t().common.close}</button>
       </div>
     {:else if report}
       <section class="part">
-        <h3>Imported</h3>
+        <h3>{m.imported}</h3>
         {#if report.imported.length}
           <ul class="rows">
             {#each report.imported as event (event.uid)}
-              <li><span class="summary">{event.summary || 'Untitled Event'}</span></li>
+              <li><span class="summary">{event.summary || t().calendar.event.untitled}</span></li>
             {/each}
           </ul>
         {:else}
-          <p>Nothing was imported.</p>
+          <p>{m.nothingImported}</p>
         {/if}
       </section>
       {#if report.skipped.length}
         <section class="part">
-          <h3>Skipped</h3>
+          <h3>{m.skipped}</h3>
           <ul class="rows skipped">
             {#each report.skipped as skip, index (index)}
               <li>
@@ -198,15 +202,15 @@
         </section>
       {/if}
       <div class="actions">
-        <button class="action" onclick={close}>Close</button>
+        <button class="action" onclick={close}>{t().common.close}</button>
       </div>
     {:else if previewError}
-      <p class="problem" role="alert">{previewError}</p>
+      <p class="problem" role="alert">{previewError()}</p>
       <div class="actions">
-        <button class="action" onclick={close}>Close</button>
+        <button class="action" onclick={close}>{t().common.close}</button>
       </div>
     {:else if preview && preview.events.length === 0}
-      <p>Nothing in this file can be imported.</p>
+      <p>{m.nothingToImport}</p>
       {#if preview.skipped.length}
         <ul class="rows skipped">
           {#each preview.skipped as skip, index (index)}
@@ -218,22 +222,22 @@
         </ul>
       {/if}
       <div class="actions">
-        <button class="action" onclick={close}>Close</button>
+        <button class="action" onclick={close}>{t().common.close}</button>
       </div>
     {:else if preview}
       <ul class="rows">
         {#each preview.events as event (event.uid)}
           <li>
-            <span class="summary">{event.summary || 'Untitled Event'}</span>
-            {#if event.allDay}<span class="badge">All day</span>{/if}
-            {#if event.series}<span class="badge">Series</span>{/if}
+            <span class="summary">{event.summary || t().calendar.event.untitled}</span>
+            {#if event.allDay}<span class="badge">{t().calendar.event.allDay}</span>{/if}
+            {#if event.series}<span class="badge">{m.series}</span>{/if}
             <span class="time">{timeText(event)}</span>
           </li>
         {/each}
       </ul>
       {#if preview.skipped.length}
         <section class="part">
-          <h3>Skipped</h3>
+          <h3>{m.skipped}</h3>
           <ul class="rows skipped">
             {#each preview.skipped as skip, index (index)}
               <li>
@@ -245,25 +249,25 @@
         </section>
       {/if}
       <div class="field">
-        <span class="label">Calendar</span>
+        <span class="label">{t().common.calendar}</span>
         {#if choices.length}
-          <ListPicker {choices} bind:value={calendarId} label="Calendar" />
+          <ListPicker {choices} bind:value={calendarId} label={t().common.calendar} />
         {:else}
-          <p>There is no Calendar to import into.</p>
+          <p>{m.noCalendar}</p>
         {/if}
       </div>
-      {#if importError}<p class="problem" role="alert">{importError}</p>{/if}
+      {#if importError}<p class="problem" role="alert">{importError()}</p>{/if}
       <div class="actions">
-        <button class="action" onclick={close} disabled={busy}>Cancel</button>
+        <button class="action" onclick={close} disabled={busy}>{t().common.cancel}</button>
         <button class="action primary" onclick={runImport} disabled={busy || choices.length === 0}>
           {#if busy}<Spinner />{/if}
-          Import
+          {m.import}
         </button>
       </div>
     {:else}
-      <p role="status"><Spinner /> Reading the file…</p>
+      <p role="status"><Spinner /> {m.reading}</p>
       <div class="actions">
-        <button class="action" onclick={close}>Cancel</button>
+        <button class="action" onclick={close}>{t().common.cancel}</button>
       </div>
     {/if}
   </div>

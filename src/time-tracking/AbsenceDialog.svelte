@@ -9,17 +9,21 @@
      approval status is never sent: Clockodo assigns it, and the
      answer's status is what the caller shows. -->
 <script lang="ts">
+  import { formatList, t } from '../i18n/i18n.svelte'
   import { tick, untrack } from 'svelte'
   import {
     commands,
     apiError,
+    messageOf,
     type AbsenceBooking,
     type AbsenceView,
     type TimeEntryView,
   } from '../contract'
-  import { ABSENCE_TYPES, absenceDateText, absenceTypeInfo } from './absence'
+  import { ABSENCE_TYPES, absenceTypeLabel, absenceDateText, absenceTypeInfo } from './absence'
   import { addDays, wallAt, zonedInstant, type IsoDate } from '../shared/layout'
   import Popover from '../shared/Popover.svelte'
+
+  const m = $derived(t().tracking.absences)
 
   let {
     anchor,
@@ -62,7 +66,7 @@
   let note = $state('')
   let publicNote = $state('')
   let busy = $state(false)
-  let error = $state<string | null>(null)
+  let error = $state<(() => string) | null>(null)
   /** A booking Clockodo never answered for: never offer it again from
    * this form — the lane resync shows what the tracker holds. */
   let uncertain = $state(false)
@@ -78,10 +82,10 @@
   const showSickNote = $derived(info.sickNote)
   /** The two states of a sick note, as the dropdown offers them: Clockodo's
    * field is a boolean, nothing else. */
-  const SICK_NOTE_OPTIONS = [
-    { value: false, label: 'Without sick note' },
-    { value: true, label: 'With sick note' },
-  ] as const
+  const SICK_NOTE_OPTIONS = $derived([
+    { value: false, label: m.withoutSickNote },
+    { value: true, label: m.withSickNote },
+  ])
   const sickNoteLabel = $derived(
     SICK_NOTE_OPTIONS.find((option) => option.value === sickNote)?.label ?? '',
   )
@@ -109,7 +113,7 @@
    * week, and only a landed read may show the warning. */
   let spanRead = $state<'reading' | 'ready' | 'failed'>('reading')
   let spanEntries = $state<TimeEntryView[]>([])
-  let spanError = $state<string | null>(null)
+  let spanError = $state<(() => string) | null>(null)
   $effect(() => {
     const from = startDate
     const to = resolvedEnd
@@ -143,7 +147,7 @@
           spanRead = 'ready'
         } catch (err) {
           if (cancelled) return
-          spanError = apiError(err).message
+          spanError = messageOf(err)
           spanRead = 'failed'
         }
       })()
@@ -171,14 +175,15 @@
   ])
   const warning = $derived.by(() => {
     if (spanRead !== 'ready' || !clashDays.length) return null
-    const shown = clashDays.slice(0, 3).map(absenceDateText).join(', ')
-    const more = clashDays.length > 3 ? ` and ${clashDays.length - 3} more` : ''
-    return `You already have tracked time on ${shown}${more}. Booking the Absence does not remove it.`
+    // With more to come, the sentence itself says “and”.
+    const dates = clashDays.slice(0, 3).map(absenceDateText)
+    const shown = clashDays.length > 3 ? dates.join(', ') : formatList(dates)
+    return m.clash(shown, Math.max(0, clashDays.length - 3))
   })
 
   /** Entries whose removal is in flight, and why the last one failed. */
   let removing = $state<ReadonlySet<number>>(new Set())
-  let removalError = $state<string | null>(null)
+  let removalError = $state<(() => string) | null>(null)
   let warningBox = $state<HTMLDivElement>()
   let startInput = $state<HTMLInputElement>()
   /** After a removal, focus the next Remove, else the warning, else the
@@ -203,7 +208,7 @@
       onremoved?.(entry.id)
       await focusAfterRemoval(at)
     } catch (err) {
-      removalError = apiError(err).message
+      removalError = messageOf(err)
       // The DELETE may have landed without an answer: reconcile from
       // Clockodo, keeping the error visible if that fails too.
       onfailed?.()
@@ -216,22 +221,21 @@
 
   /** The form's own refusals, in the core's words (#128): what the form
    * lets through, the core refuses again before asking Clockodo. */
-  function invalid(): string | null {
+  function invalid(): (() => string) | null {
     const iso = /^\d{4}-\d{2}-\d{2}$/
-    if (!iso.test(startDate)) return 'start date is not a valid date'
-    if (endDate && !iso.test(endDate)) return 'end date is not a valid date'
-    if (resolvedEnd < startDate) return 'end date is before the start date'
-    if (resolvedEnd.slice(0, 4) !== startDate.slice(0, 4))
-      return 'end date must be in the same calendar year as the start date; book each year separately'
+    if (!iso.test(startDate)) return () => m.refusals.startDate
+    if (endDate && !iso.test(endDate)) return () => m.refusals.endDate
+    if (resolvedEnd < startDate) return () => m.refusals.endBeforeStart
+    if (resolvedEnd.slice(0, 4) !== startDate.slice(0, 4)) return () => m.refusals.twoYears
     if (info.hourBased) {
       const value = Number(hours)
       if (!hours || !Number.isFinite(value) || value < 0.01 || value > 1000)
-        return 'hours: enter a number of hours between 0.01 and 1000'
+        return () => m.refusals.hours
     }
     // Counted as the core counts: characters, not UTF-16 units.
-    if ([...note.trim()].length > 512) return 'note is too long: at most 512 characters'
+    if ([...note.trim()].length > 512) return () => m.refusals.noteTooLong
     if ([...publicNote.trim()].length > 512) {
-      return 'public note is too long: at most 512 characters'
+      return () => m.refusals.publicNoteTooLong
     }
     return null
   }
@@ -266,7 +270,7 @@
         // The POST may have landed: resync the lane instead of leaving it stale.
         onfailed?.()
       }
-      error = failure.message
+      error = () => failure.message
       busy = false
     }
   }
@@ -291,7 +295,7 @@
 
 <Popover
   {anchor}
-  label="Book an Absence in Clockodo"
+  label={m.label}
   width={340}
   initialFocus
   closeOnOutsidePointer={!busy}
@@ -299,9 +303,9 @@
   {onkeydown}
 >
   <form class="absence" onsubmit={submit}>
-    <h2>Book an Absence</h2>
+    <h2>{m.title}</h2>
     <div class="field">
-      <span class="label" id="absence-type">Type</span>
+      <span class="label" id="absence-type">{m.type}</span>
       <button
         type="button"
         class="choose"
@@ -311,13 +315,13 @@
         aria-labelledby="absence-type absence-type-value"
         onclick={() => (typeOpen = !typeOpen)}
       >
-        <span class="current" id="absence-type-value">{info.label}</span>
+        <span class="current" id="absence-type-value">{absenceTypeLabel(absenceType)}</span>
         <span class="caret" aria-hidden="true"></span>
       </button>
       {#if typeOpen}
         <Popover
           anchor={typeTrigger ?? null}
-          label="Absence type"
+          label={m.typeLabel}
           width={260}
           initialFocus
           onclose={() => (typeOpen = false)}
@@ -330,7 +334,7 @@
                 aria-pressed={one.type === absenceType}
                 onclick={() => pickType(one.type)}
               >
-                {one.label}
+                {absenceTypeLabel(one.type)}
               </button>
             {/each}
           </div>
@@ -339,31 +343,31 @@
     </div>
     <div class="dates">
       <label>
-        Start date
+        {m.startDate}
         <input type="date" bind:this={startInput} bind:value={startDate} required />
       </label>
       <label>
-        End date
+        {m.endDate}
         <input type="date" bind:value={endDate} />
-        <span class="hint">Leave empty for a single day</span>
+        <span class="hint">{m.endHint}</span>
       </label>
     </div>
     {#if showHalfDay}
       <label class="check">
         <input type="checkbox" bind:checked={halfDay} />
-        Half day
+        {m.halfDay}
       </label>
     {/if}
     {#if showHours}
       <label>
-        Hours
+        {m.hours}
         <input type="number" step="any" min="0.01" max="1000" bind:value={hours} required />
-        <span class="hint">Hours of overtime reduction</span>
+        <span class="hint">{m.hoursHint}</span>
       </label>
     {/if}
     {#if showSickNote}
       <div class="field">
-        <span class="label" id="absence-sick-note">Sick note</span>
+        <span class="label" id="absence-sick-note">{m.sickNote}</span>
         <button
           type="button"
           class="choose"
@@ -379,7 +383,7 @@
         {#if sickNoteOpen}
           <Popover
             anchor={sickNoteTrigger ?? null}
-            label="Sick note"
+            label={m.sickNote}
             width={220}
             initialFocus
             onclose={() => (sickNoteOpen = false)}
@@ -401,22 +405,22 @@
       </div>
     {/if}
     <label>
-      Note
+      {m.note}
       <!-- No maxlength: browsers count UTF-16 units there, the limit is
            characters, checked on submit with a message. -->
-      <input type="text" bind:value={note} placeholder="Optional" />
-      <span class="hint">Only you and absence admins see it</span>
+      <input type="text" bind:value={note} placeholder={m.optional} />
+      <span class="hint">{m.noteHint}</span>
     </label>
     <label>
-      Public note
-      <input type="text" bind:value={publicNote} placeholder="Optional" />
-      <span class="hint">Visible to co-workers</span>
+      {m.publicNote}
+      <input type="text" bind:value={publicNote} placeholder={m.optional} />
+      <span class="hint">{m.publicNoteHint}</span>
     </label>
     {#if spanRead === 'reading'}
-      <p class="loading" role="status">Reading tracked time on these dates…</p>
+      <p class="loading" role="status">{m.reading}</p>
     {:else if spanError}
       <p class="error" role="alert">
-        Could not read the tracked time on these dates: {spanError}
+        {m.readFailed(spanError())}
       </p>
     {/if}
     {#if warning}
@@ -438,19 +442,23 @@
                 disabled={entry.id < 0 || removing.has(entry.id) || busy}
                 onclick={() => void removeEntry(entry)}
               >
-                {entry.id < 0 ? 'Booking…' : removing.has(entry.id) ? 'Removing…' : 'Remove'}
+                {entry.id < 0
+                  ? 'Booking…'
+                  : removing.has(entry.id)
+                    ? m.removing
+                    : t().common.remove}
               </button>
             </li>
           {/each}
         </ul>
-        {#if removalError}<p class="error" role="alert">{removalError}</p>{/if}
+        {#if removalError}<p class="error" role="alert">{removalError()}</p>{/if}
       </div>
     {/if}
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if error}<p class="error" role="alert">{error()}</p>{/if}
     <div class="actions">
-      <button type="button" disabled={busy} onclick={onclose}>Cancel</button>
+      <button type="button" disabled={busy} onclick={onclose}>{t().common.cancel}</button>
       <button type="submit" disabled={busy || uncertain}>
-        {busy ? 'Booking…' : 'Book Absence'}
+        {busy ? m.booking : m.book}
       </button>
     </div>
   </form>
