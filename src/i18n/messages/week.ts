@@ -92,6 +92,7 @@ export const en = {
     length: 'length',
     edit: 'edit',
     delete: 'delete',
+    copy: 'copy',
     track: 'track',
     deselect: 'deselect',
   },
@@ -102,6 +103,12 @@ export const en = {
     moved: (title: string) => `Moved “${title}”`,
     deleted: (title: string) => `Deleted “${title}”`,
     duplicated: (title: string) => `Duplicated “${title}” to tomorrow`,
+    copied: (title: string) => `Copied “${title}”`,
+    pasted: (title: string) => `Pasted “${title}”`,
+    eventsNotShown: (view: string) =>
+      `This view shows no Events: switch to “${view}” to paste the copied one`,
+    entriesNotShown: (view: string) =>
+      `This view shows no Time entries: switch to “${view}” to paste the copied one`,
     answered: {
       accepted: (title: string) => `Accepted “${title}”`,
       tentative: (title: string) => `Maybe “${title}”`,
@@ -161,6 +168,8 @@ export const en = {
     attendees: (title: string) => `Attendees of “${title}”…`,
     findTime: (title: string) => `Find a time for “${title}”…`,
     duplicate: (title: string) => `Duplicate “${title}” to tomorrow`,
+    copy: (title: string) => `Copy “${title}”`,
+    paste: (title: string) => `Paste “${title}”`,
     reply: (title: string) => `Reply to “${title}”…`,
     delete: (title: string) => `Delete “${title}”`,
     track: (title: string) => `Track “${title}” in Clockodo`,
@@ -391,6 +400,7 @@ export const de: typeof en = {
     length: 'Dauer',
     edit: 'bearbeiten',
     delete: 'löschen',
+    copy: 'kopieren',
     track: 'erfassen',
     deselect: 'Auswahl aufheben',
   },
@@ -401,6 +411,12 @@ export const de: typeof en = {
     moved: (title) => `„${title}“ verschoben`,
     deleted: (title) => `„${title}“ gelöscht`,
     duplicated: (title) => `„${title}“ auf morgen dupliziert`,
+    copied: (title) => `„${title}“ kopiert`,
+    pasted: (title) => `„${title}“ eingefügt`,
+    eventsNotShown: (view) =>
+      `Diese Ansicht zeigt keine Termine: Wechsle zu „${view}“, um den kopierten einzufügen`,
+    entriesNotShown: (view) =>
+      `Diese Ansicht zeigt keine Zeiteinträge: Wechsle zu „${view}“, um den kopierten einzufügen`,
     answered: {
       accepted: (title) => `„${title}“ zugesagt`,
       tentative: (title) => `„${title}“ mit „Vielleicht“ beantwortet`,
@@ -461,6 +477,8 @@ export const de: typeof en = {
     attendees: (title) => `Teilnehmende von „${title}“…`,
     findTime: (title) => `Zeit für „${title}“ finden…`,
     duplicate: (title) => `„${title}“ auf morgen duplizieren`,
+    copy: (title) => `„${title}“ kopieren`,
+    paste: (title) => `„${title}“ einfügen`,
     reply: (title) => `Auf „${title}“ antworten…`,
     delete: (title) => `„${title}“ löschen`,
     track: (title) => `„${title}“ in Clockodo erfassen`,
