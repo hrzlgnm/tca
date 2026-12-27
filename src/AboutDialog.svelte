@@ -42,11 +42,11 @@
     className="config"
   >
     <h2>tca</h2>
-    {#await version}
-      <p role="status">{t().common.loading}</p>
-    {:then version}
-      <p>{m.version(version)}</p>
-    {:catch}
+    <!-- One element throughout, so the version is announced as it arrives. -->
+    <p role="status">
+      {#await version}{t().common.loading}{:then version}{m.version(version)}{:catch}{/await}
+    </p>
+    {#await version catch}
       <p class="error" role="alert">{m.unreadable}</p>
     {/await}
     <div class="actions">

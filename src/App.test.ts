@@ -817,10 +817,13 @@ test.each([
 test('About opens before the version arrives', async () => {
   let answer = (_version: string) => {}
   const { dialog } = await openAbout(() => new Promise((resolve) => (answer = resolve)))
-  expect(within(dialog).getByText('Loading…')).toBeTruthy()
+  const status = within(dialog).getByRole('status')
+  expect(status.textContent?.trim()).toBe('Loading…')
   expect(within(dialog).queryByText(/^Version/)).toBeNull()
   answer('9.8.7')
-  expect(await within(dialog).findByText('Version 9.8.7')).toBeTruthy()
+  // The same status element, so that a screen reader announces the version.
+  await vi.waitFor(() => expect(status.textContent?.trim()).toBe('Version 9.8.7'))
+  expect(within(dialog).getByRole('status')).toBe(status)
   expect(within(dialog).queryByText('Loading…')).toBeNull()
 })
 
