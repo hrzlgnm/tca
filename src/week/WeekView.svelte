@@ -4292,7 +4292,8 @@
       {/if}
       <span class="sronly" role="status">{syncAnnouncement}</span>
     </span>
-    <!-- One group, so a narrow window moves them to the next row together. -->
+    <!-- The view switch, weekly total, Absence and Commands: one group, so a
+         narrow window moves them off the Calendar names' row together. -->
     <div class="controls">
       {#if tracker}
         <span class="viewswitch" role="group" aria-label={m.views.label} bind:this={viewSwitch}>
@@ -5183,8 +5184,9 @@
     margin: 0;
     padding: 0;
   }
-  .legend:empty {
-    flex-basis: 0;
+  /* A single name, or none, needs only its own width. */
+  .legend:not(:has(> li + li)) {
+    flex-basis: auto;
   }
   .legend li {
     display: flex;
@@ -5324,9 +5326,11 @@
     justify-content: flex-end;
     gap: 4px;
     /* Room for the spinner and "12 of 12 Calendars" even while empty, so a
-       sync never reflows the header. */
+       sync never reflows the header; the height matters once the slot has
+       a row to itself. */
     flex: none;
     width: 9em;
+    min-height: 1lh;
     overflow: hidden;
     text-align: end;
     white-space: nowrap;
