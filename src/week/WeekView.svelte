@@ -3646,6 +3646,8 @@
   let helpOpener: Element | null = null
   async function openHelp() {
     picking = false
+    // A drag still held must not land behind it.
+    cancelGestures()
     helpOpener = document.activeElement
     help = true
     // Here rather than as it mounts: reopened while it fades out, it never
@@ -4149,6 +4151,9 @@
       }
       return
     }
+    // One press of Escape leaves one thing: held down, it never goes on to
+    // clear the selection behind what it closed.
+    if (event.key === 'Escape' && event.repeat) return
     if (laneOpen) {
       if (event.key === 'Escape') laneOpen = null
       return

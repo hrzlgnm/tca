@@ -144,6 +144,19 @@ test('the selected Event stays selected', async () => {
   expect(document.activeElement).toBe(document.body)
 })
 
+test('a held Esc closes the help and nothing more', async () => {
+  await open()
+  await press('Tab')
+  await press('?')
+  await help()
+  await press('Escape')
+  await press('Escape', { repeat: true })
+  await helpGone()
+  expect(document.querySelector('.status')?.textContent).toMatch(/Planning.*deselect/s)
+  await press('Escape')
+  expect(document.querySelector('.status')).toBeNull()
+})
+
 test('a focused Time entry has the focus again', async () => {
   await open(withTracker)
   const entry = await waitFor(() => {
@@ -170,7 +183,10 @@ test('a press beside the help leaves it open, and a second Close keeps the focus
   entry.focus()
   await press('?')
   const close = within(await help()).getByRole('button', { name: 'Close' })
-  await fireEvent.pointerDown(document.body)
+  // The browser moves the focus on a mousedown nothing prevented.
+  const scrim = document.querySelector('.scrim')!
+  await fireEvent.pointerDown(scrim)
+  expect(await fireEvent.mouseDown(scrim)).toBe(false)
   expect(document.activeElement).toBe(close)
   // A double click: the second one lands while the help fades out.
   await fireEvent.click(close)
@@ -235,6 +251,24 @@ test('no week view shortcut runs while the help is open', async () => {
   expect(screen.queryByRole('dialog', { name: 'Commands' })).toBeNull()
   expect(core.calls('undo')).toEqual([])
   expect(await help()).toBeTruthy()
+})
+
+test('a drag held as the help opens is dropped, not applied behind it', async () => {
+  await open()
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, 700, 24 * 60)
+  const card = screen.getByRole('article', { name: /^Planning/ })
+  const at = card.style.top
+  const pointer = (clientY: number) => ({ clientX: 250, clientY, button: 0, pointerId: 1 })
+  await fireEvent.pointerDown(card, pointer(13.5 * 60))
+  await fireEvent.pointerMove(grid, pointer(15.5 * 60))
+  const moved = () => screen.getByRole('article', { name: /^Planning/ }).style.top
+  expect(moved()).not.toBe(at)
+  await press('?')
+  await help()
+  await fireEvent.pointerUp(grid, pointer(15.5 * 60))
+  expect(moved()).toBe(at)
+  expect(core.calls('update_event')).toEqual([])
 })
 
 test('an Event opened from a notification takes the help’s place', async () => {

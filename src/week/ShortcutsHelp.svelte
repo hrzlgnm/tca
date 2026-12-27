@@ -120,43 +120,49 @@
 </script>
 
 <!-- The week behind takes no mouse either, as it takes no keys. -->
-<div class="scrim" role="presentation"></div>
-<Popover
-  {anchor}
-  label={m.help.title}
-  width={680}
-  {onclose}
-  closeOnOutsidePointer={false}
-  modal={true}
-  className="config"
->
-  <header>
-    <h2>{m.help.title}</h2>
-    <button bind:this={closeButton} onclick={onclose}>{t().common.close}</button>
-  </header>
-  <div class="groups">
-    {#each groups as { heading, rows } (heading)}
-      <section>
-        <h3>{heading}</h3>
-        <dl>
-          {#each rows as [does, ...keys] (does)}
-            <div>
-              {#each keys as key (key)}<dt><kbd class="key-badge">{key}</kbd></dt>{/each}
-              <dd>{does}</dd>
-            </div>
-          {/each}
-        </dl>
-      </section>
-    {/each}
-  </div>
-</Popover>
+<div class="layer">
+  <!-- A press on it leaves the focus on Close. -->
+  <div class="scrim" role="presentation" onmousedown={(event) => event.preventDefault()}></div>
+  <Popover
+    {anchor}
+    label={m.help.title}
+    width={680}
+    {onclose}
+    closeOnOutsidePointer={false}
+    modal={true}
+    className="config"
+  >
+    <header>
+      <h2>{m.help.title}</h2>
+      <button class="action" bind:this={closeButton} onclick={onclose}>{t().common.close}</button>
+    </header>
+    <div class="groups">
+      {#each groups as { heading, rows } (heading)}
+        <section>
+          <h3>{heading}</h3>
+          <dl>
+            {#each rows as [does, ...keys] (does)}
+              <div>
+                {#each keys as key (key)}<dt><kbd class="key-badge">{key}</kbd></dt>{/each}
+                <dd>{does}</dd>
+              </div>
+            {/each}
+          </dl>
+        </section>
+      {/each}
+    </div>
+  </Popover>
+</div>
 
 <style>
-  /* Right under the popover, over all of the week. */
+  /* Over all of the week, the toast and its Undo button (95) included. */
+  .layer {
+    position: relative;
+    z-index: 96;
+  }
   .scrim {
     position: fixed;
     inset: 0;
-    z-index: 89;
   }
   header {
     display: flex;
