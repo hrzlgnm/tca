@@ -38,6 +38,7 @@ jobs:
 
       - name: 🏷️ Check for release
         id: check
+        shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
