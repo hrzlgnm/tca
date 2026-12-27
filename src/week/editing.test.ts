@@ -3771,14 +3771,14 @@ test('a fall-back Event duplicated to tomorrow keeps its real length', async () 
 })
 
 test('duplicating a Private Event keeps it Private, with its other fields', async () => {
-  const dentist = standup({
+  const privateStandup = standup({
     class: 'private',
     transparency: 'free',
     categories: ['Health', 'Family'],
   })
-  const sent = serve([dentist], {
+  const sent = serve([privateStandup], {
     get_occurrence: () =>
-      aDetail(dentist, {
+      aDetail(privateStandup, {
         location: 'Main St 1',
         description: 'Bring the card',
         reminders: [15, 60],
