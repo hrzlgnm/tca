@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.0](https://github.com/hrzlgnm/tca/compare/v0.7.0...v0.8.0) (2026-12-27)
+
+
+### Features
+
+* **week:** copy and paste Events and Time entries with Ctrl+C and Ctrl+V ([#762](https://github.com/hrzlgnm/tca/issues/762)) ([6c12a49](https://github.com/hrzlgnm/tca/commit/6c12a4986afc873ae6bffe84b3eccdb519ef9d76))
+
+
+### Bug Fixes
+
+* **week:** keep a duplicated Event's class, Categories and Reminders ([#760](https://github.com/hrzlgnm/tca/issues/760)) ([1469ac6](https://github.com/hrzlgnm/tca/commit/1469ac61a2abc4dc423e073b880bce509d4fc923))
+
 ## [0.7.0](https://github.com/hrzlgnm/tca/compare/v0.6.2...v0.7.0) (2026-12-27)
 
 
