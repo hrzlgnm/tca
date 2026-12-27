@@ -5,18 +5,17 @@ const STOPS =
   ':is(button, input, select, textarea, a[href], [tabindex]):not(:disabled, [tabindex="-1"])'
 
 /** Keeps Tab and Shift+Tab inside the modal dialog handling the event,
- * wrapping around at its ends. Other keys are left alone. */
+ * wrapping around where no stop is left ahead. Other keys are left alone. */
 export function wrapTab(event: KeyboardEvent) {
   if (event.key !== 'Tab') return
-  const stops = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(STOPS)]
+  const root = event.currentTarget as HTMLElement
+  const stops = [...root.querySelectorAll<HTMLElement>(STOPS)]
   if (!stops.length) return
-  const [first, last] = [stops[0], stops[stops.length - 1]]
-  const at = document.activeElement
-  if (event.shiftKey && (at === first || !stops.includes(at as HTMLElement))) {
-    event.preventDefault()
-    last.focus()
-  } else if (!event.shiftKey && (at === last || !stops.includes(at as HTMLElement))) {
-    event.preventDefault()
-    first.focus()
-  }
+  const at = document.activeElement ?? root
+  const ahead = event.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING
+  // From the dialog itself (a press on its background focuses it) the browser
+  // may start past the last stop, and leave.
+  if (at !== root && stops.some((stop) => at.compareDocumentPosition(stop) & ahead)) return
+  event.preventDefault()
+  stops.at(event.shiftKey ? -1 : 0)!.focus()
 }
