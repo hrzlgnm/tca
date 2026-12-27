@@ -17,25 +17,34 @@ export const keyPress = (pressed: string): Shortcut => ({
   match: (event) => event.key === pressed,
 })
 
-/** Whether a key is the one Undo is on: what types z, or on a layout with
- *  other letters (я, ζ) the key in its place. Not that key on every layout: on
- *  QWERTZ it types y, on Dvorak a semicolon. */
-const isZ = ({ key, code }: KeyboardEvent) =>
-  key.toLowerCase() === 'z' || (code === 'KeyZ' && !/^[\x20-\x7e]$/.test(key))
+/** Whether a key is a letter's: what types it, or on a layout with other
+ *  letters (я, ζ) the key in its place. Not that key on every layout: on
+ *  QWERTZ the one for z types y, on Dvorak a semicolon. */
+const isLetter = ({ key, code }: KeyboardEvent, letter: string) =>
+  key.toLowerCase() === letter ||
+  (code === `Key${letter.toUpperCase()}` && !/^[\x20-\x7e]$/.test(key))
+
+/** A letter with Ctrl or Cmd, and Shift only where the chord asks for it. */
+const letterChord = (letter: string, shift = false): Shortcut => ({
+  label: `Ctrl ${shift ? 'Shift ' : ''}${letter.toUpperCase()}`,
+  match: (event) =>
+    isLetter(event, letter) &&
+    !event.altKey &&
+    event.shiftKey === shift &&
+    (event.ctrlKey || event.metaKey),
+})
 
 /** Undo: Shift is Redo's, so it must be up. */
-export const undoChord: Shortcut = {
-  label: 'Ctrl Z',
-  match: (event) =>
-    isZ(event) && !event.altKey && !event.shiftKey && (event.ctrlKey || event.metaKey),
-}
+export const undoChord = letterChord('z')
 
 /** Redo, the same chord with Shift. */
-export const redoChord: Shortcut = {
-  label: 'Ctrl Shift Z',
-  match: (event) =>
-    isZ(event) && !event.altKey && event.shiftKey && (event.ctrlKey || event.metaKey),
-}
+export const redoChord = letterChord('z', true)
+
+/** Copies the selected Event or the focused Time entry. */
+export const copyChord = letterChord('c')
+
+/** Pastes what was copied. */
+export const pasteChord = letterChord('v')
 
 /** The platform's settings chord (Ctrl+, / Cmd+,): the App opens Settings on
  *  it, and the palette's Settings row prints it. */

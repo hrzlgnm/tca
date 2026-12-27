@@ -135,6 +135,7 @@
     mdiClockPlus,
     mdiCog,
     mdiContentCopy,
+    mdiContentPaste,
     mdiDelete,
     mdiEye,
     mdiEyeOff,
@@ -175,7 +176,7 @@
   import { createRangeLoader } from '../shared/range-load'
   import TrackDialog from '../time-tracking/TrackDialog.svelte'
   import { currentTheme, toggleTheme } from '../theme'
-  import { keyPress, redoChord, settingsChord, undoChord } from '../keys'
+  import { copyChord, keyPress, pasteChord, redoChord, settingsChord, undoChord } from '../keys'
   import { offerText, outcomeText } from './undo-text'
 
   const m = $derived(t().week)
@@ -1165,6 +1166,9 @@
     }
   }
 
+  /** An instant as the core writes it: whole seconds, in UTC. */
+  const instantAt = (ms: number) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z')
+
   /** `occurrence` drawn at `start`..`end`. */
   const at = (occurrence: OccurrenceView, start: WallTime, end: WallTime): OccurrenceView => ({
     ...occurrence,
@@ -1277,6 +1281,18 @@
   const focusedEntry = $derived(
     focusedId === null ? null : (timeEntries.find((one) => one.id === focusedId) ?? null),
   )
+
+  /** What a Time entry is called here: its text, else whom it is for. */
+  const entryTitle = (entry: TimeEntryView) =>
+    entry.text || [entry.customer, entry.project].filter(Boolean).join(' · ')
+  const entryDay = (entry: TimeEntryView) => splitWall(wallAt(entry.start, zone)).day
+  /** The day the selected Event starts on; an All-day one's start is its date
+   * itself (#126 review). */
+  const selectedDay = $derived.by(() => {
+    if (!selected) return null
+    if (typeof selected.start === 'string') return selected.start.slice(0, 10) as IsoDate
+    return splitWall(wallAt(selected.start.instantUtc, zone)).day
+  })
 
   /** How long successful-action and error toasts stay visible. */
   const TOAST_MS = 9_000
@@ -1419,6 +1435,40 @@
     return change(label, () => commands.createEvent(event, zone))
   }
 
+  /** Creates an Event that is drawn at once: a preview of its own, held until
+   * the core answers, then the real Occurrence replaces it (#221, #241
+   * review). An all-day preview is drawn from dates; a timed one keeps the
+   * instants a repeated-hour choice named. */
+  async function createDrawn(label: () => string, event: NewEvent) {
+    const { title, start, end, allDay } = event
+    const wallOf = (moment: typeof start) => {
+      const wall = typeof moment === 'string' ? moment : moment.local
+      return allDay || !wall.includes('T') ? `${wall.slice(0, 10)}T00:00` : wall.slice(0, 16)
+    }
+    const instantOf = (moment: typeof start) =>
+      typeof moment === 'string' ? zonedInstant(moment, zone) : moment.instantUtc
+    const exact = typeof start === 'object' || typeof end === 'object'
+    const mine = --createKey
+    pendingCreates = [
+      ...pendingCreates,
+      {
+        key: mine,
+        card: ghostCard({
+          title,
+          start: wallOf(start),
+          end: wallOf(end),
+          ...(allDay ? { allDay: true } : {}),
+          ...(exact ? { instants: { start: instantOf(start), end: instantOf(end) } } : {}),
+        }),
+      },
+    ]
+    try {
+      return await create(label, event)
+    } finally {
+      pendingCreates = pendingCreates.filter((one) => one.key !== mine)
+    }
+  }
+
   // Booking a Time entry from an Event (#44): the dialog at its card.
   /** What the tracking dialog books: see `TrackTarget` in TrackDialog. */
   let tracking = $state<{
@@ -1518,22 +1568,12 @@
       if (anotherSurfaceOpen()) return
     }
     const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
-    const selectedSpan = selected ? span(selected) : null
-    // An All-day Event's start is its date itself (#126 review).
-    const selectedDay = selected
-      ? typeof selected.start === 'string'
-        ? selected.start.slice(0, 10)
-        : selectedSpan
-          ? splitWall(selectedSpan.start).day
-          : null
-      : null
     const day = selectedDay ?? (visibleDays.includes(clock.day) ? clock.day : visibleDays[0])
     if (day === clock.day) {
       // Preserve the current instant: rebuilding it from wall labels
       // picks the first of a repeated hour (#126 review).
       const startMs = Math.floor(now / 60000) * 60000
-      const at = (ms: number) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z')
-      bookManual({ start: at(startMs), end: at(startMs + 3_600_000) }, grid ?? null)
+      bookManual({ start: instantAt(startMs), end: instantAt(startMs + 3_600_000) }, grid ?? null)
       return
     }
     const start = wallTime(day, clock.minutes)
@@ -1984,38 +2024,9 @@
         ...(eventClass && eventClass !== 'public' ? { class: eventClass } : {}),
         ...(transparency && transparency !== 'busy' ? { transparency } : {}),
       }
-      // The card is there the moment Create is pressed: a preview of its
-      // own, held until the core answers, then the real Occurrence replaces
-      // it (#221, #241 review). An all-day preview is drawn from dates; a
-      // timed one keeps the instants a repeated-hour choice named.
-      const wallOf = (moment: typeof start) => {
-        const wall = typeof moment === 'string' ? moment : (moment?.local ?? '')
-        return saved.allDay || !wall.includes('T')
-          ? `${wall.slice(0, 10)}T00:00`
-          : wall.slice(0, 16)
-      }
-      const timed = typeof start === 'object' && typeof end === 'object'
-      const mine = --createKey
-      pendingCreates = [
-        ...pendingCreates,
-        {
-          key: mine,
-          card: ghostCard({
-            title,
-            start: wallOf(start),
-            end: wallOf(end),
-            ...(saved.allDay ? { allDay: true } : {}),
-            ...(timed ? { instants: { start: start.instantUtc, end: end.instantUtc } } : {}),
-          }),
-        },
-      ]
       ghost = null
-      try {
-        const result = await create(() => m.toast.created(title), event)
-        if (result?.upserted[0]) select(result.upserted[0])
-      } finally {
-        pendingCreates = pendingCreates.filter((one) => one.key !== mine)
-      }
+      const result = await createDrawn(() => m.toast.created(title), event)
+      if (result?.upserted[0]) select(result.upserted[0])
       return
     }
     const id = current.occurrence.id
@@ -2382,36 +2393,206 @@
     }
   }
 
+  /** A new one-off Event with the fields a copy keeps: never the repeat, the
+   * attendees or an answer to an Invitation. */
+  const copyOfEvent = (
+    title: string,
+    { occurrence, location, description, reminders }: OccurrenceDetail,
+    placed: Pick<NewEvent, 'calendarId' | 'start' | 'end' | 'allDay'>,
+  ): NewEvent => ({
+    ...placed,
+    title,
+    ...(location ? { location } : {}),
+    ...(description ? { description } : {}),
+    // One line each: the core reads a newline in a Category but writes none.
+    ...(occurrence.categories.length
+      ? { categories: occurrence.categories.map((one) => one.replace(/\p{Cc}+/gu, ' ')) }
+      : {}),
+    // An absent class reads as Public: a Private Event's copy must name it.
+    ...(occurrence.class !== 'public' ? { class: occurrence.class } : {}),
+    ...(occurrence.transparency !== 'busy' ? { transparency: occurrence.transparency } : {}),
+    ...(reminders.length ? { reminders } : {}),
+  })
+
+  /** Ends for a new Event that starts at `start` and really lasts `length`
+   * minutes. Wall times, but an end in a repeated hour's second pass is named
+   * by its instant: the label alone means the first. */
+  function endsOf(start: WallTime, length: number): Pick<NewEvent, 'start' | 'end'> {
+    const from = zonedInstant(start, zone)
+    const named = (instantUtc: string) => {
+      const wall = wallAt(instantUtc, zone)
+      return zonedInstant(wall, zone) === instantUtc
+        ? wall
+        : { local: `${wall}:00`, zoneId: zone, instantUtc }
+    }
+    return { start: named(from), end: named(instantAt(Date.parse(from) + length * 60_000)) }
+  }
+
   function duplicateTomorrow(occurrence: OccurrenceView) {
     const times = span(occurrence)
     if (!times) return
-    const event = {
+    const placed = {
       calendarId: occurrence.id.calendarId,
-      title: occurrence.title,
-      start: shiftWall(times.start, 24 * 60),
-      // Its real length: across a clock change the shown end can mislead.
-      end: shiftWall(times.start, 24 * 60 + times.length),
+      ...endsOf(shiftWall(times.start, 24 * 60), times.length),
     }
     commands
       .getOccurrence(occurrence.id, zone)
-      .then((detail) => {
-        const { categories, class: eventClass, transparency } = detail.occurrence
-        return create(() => m.toast.duplicated(occurrence.title), {
-          ...event,
-          ...(detail.location ? { location: detail.location } : {}),
-          ...(detail.description ? { description: detail.description } : {}),
-          // One line each: the core reads a newline in a Category but writes none.
-          ...(categories.length
-            ? { categories: categories.map((one) => one.replace(/\p{Cc}+/gu, ' ')) }
-            : {}),
-          // An absent class reads as Public: a Private Event's copy must name it.
-          ...(eventClass !== 'public' ? { class: eventClass } : {}),
-          ...(transparency !== 'busy' ? { transparency } : {}),
-          ...(detail.reminders.length ? { reminders: detail.reminders } : {}),
-        })
-      })
+      .then((detail) =>
+        create(
+          () => m.toast.duplicated(occurrence.title),
+          copyOfEvent(occurrence.title, detail, placed),
+        ),
+      )
       .catch(fail)
   }
+
+  // Copy and paste (#759): one copied item, as it was when copied. It stays
+  // in tca: the system clipboard is neither read nor written.
+  type Copied = { title: string } & (
+    | { kind: 'event'; occurrence: OccurrenceView; detail: OccurrenceDetail }
+    | { kind: 'entry'; entry: TimeEntryView }
+  )
+  let copied = $state.raw<Copied | null>(null)
+  /** Copies settle in the order they were made, and a paste waits for them. */
+  let copying: Promise<void> = Promise.resolve()
+  function settleCopy(read: Promise<Copied>) {
+    const settle = read.then(
+      (item) => () => {
+        copied = item
+        say(() => m.toast.copied(item.title))
+      },
+      (err: unknown) => () => fail(err),
+    )
+    copying = copying.then(async () => (await settle)())
+  }
+  function copyEvent(occurrence: OccurrenceView) {
+    const { title } = occurrence
+    settleCopy(
+      commands
+        .getOccurrence(occurrence.id, zone)
+        .then((detail) => ({ kind: 'event', title, occurrence, detail })),
+    )
+  }
+  /** Copies the focused Time entry, else the selected Event: whether there
+   * was one. */
+  function copySelection(entry: TimeEntryView | null): boolean {
+    if (entry) copyEntry(entry)
+    else if (selected) copyEvent(selected)
+    else return false
+    return true
+  }
+  /** Why a Time entry can't be copied. The edit lock and a login still owed
+   * keep it from changing, not from being repeated on another day. */
+  function copyRefusal(entry: TimeEntryView) {
+    const reason = entryReason(entry)
+    return reason && reason.why !== 'locked' && reason.why !== 'needsLogin' ? reason : null
+  }
+  function copyEntry(entry: TimeEntryView) {
+    const refusal = copyRefusal(entry)
+    if (refusal) return say(() => entryReadOnlyText(refusal))
+    settleCopy(Promise.resolve({ kind: 'entry', title: entryTitle(entry), entry }))
+  }
+
+  /** Where the pointer is while it is over the week, for a paste: kept as a
+   * screen position, so scrolling or another week moves what it points at. */
+  let pointer: { x: number; y: number; over: 'grid' | 'allDay' } | null = null
+  const pointing = (over: 'grid' | 'allDay') => (event: PointerEvent) =>
+    (pointer = { x: event.clientX, y: event.clientY, over })
+  const pointingAway = () => (pointer = null)
+
+  /** What the last paste selected: the paste after it may select its own. */
+  let pastedKey: string | null = null
+  /** Tells later whether the view, the selection and the focus are still where they are
+   * now, so a paste never takes them from where the user moved them. */
+  function holdSelection() {
+    const [chosen, focus, left] = [selectedKey, document.activeElement, view]
+    return () => {
+      const active = document.activeElement as HTMLElement | null
+      return (
+        view === left &&
+        (selectedKey === chosen || selectedKey === pastedKey) &&
+        (!active ||
+          active === focus ||
+          active === document.body ||
+          active.dataset.key === pastedKey)
+      )
+    }
+  }
+
+  /** Pastes the copied item where the pointer is, else at its own time of day
+   * on the day of the selection, or today. `beside` is the focused Time
+   * entry, if any; the palette has no pointer to go by. */
+  async function paste(beside: TimeEntryView | null, byPointer: boolean) {
+    // Everything the key press meant is read now: a copy may still be loading.
+    const at = byPointer && pointer ? pointAt(pointer.x, pointer.y, Math.floor) : null
+    const slot = pointer?.over === 'grid' ? at : null
+    const day = beside ? entryDay(beside) : (selectedDay ?? today)
+    const untouched = holdSelection()
+    await copying
+    const item = copied
+    if (!item) return
+    if (item.kind === 'event') {
+      if (view === 'entries') return say(() => m.toast.eventsNotShown(m.views.combined))
+      const times = span(item.occurrence)
+      const start = times && (slot ?? wallTime(day, splitWall(times.start).minutes))
+      const onDay = start ? splitWall(start).day : at ? splitWall(at).day : day
+      if (!reveal(onDay)) return
+      const own = item.occurrence.id.calendarId
+      const calendarId = writableCalendars.some((one) => one.id === own)
+        ? own
+        : defaultCalendars[0]?.id
+      if (calendarId === undefined) return say(noWritableReason())
+      const placed = start
+        ? endsOf(start, times.length)
+        : { allDay: true, start: onDay, end: addDays(onDay, allDayLength(item.occurrence)) }
+      const result = await createDrawn(
+        () => m.toast.pasted(item.title),
+        copyOfEvent(item.title, item.detail, { calendarId, ...placed }),
+      )
+      const made = result?.upserted[0]
+      if (!made || !untouched()) return
+      // A focused Time entry would still be the one the keys act on.
+      if (focusedId !== null) (document.activeElement as HTMLElement | null)?.blur()
+      select(made)
+      pastedKey = key(made)
+      return
+    }
+    if (!tracker) return sayError(() => m.lane.noTracker)
+    if (view === 'calendar') return say(() => m.toast.entriesNotShown(m.views.combined))
+    if (tracker.needsLogin) return sayError(() => m.lane.needsLoginToBook)
+    const { entry } = item
+    const wall = slot ?? wallTime(day, splitWall(wallAt(entry.start, zone)).minutes)
+    const start = zonedInstant(wall, zone)
+    // Elapsed, not wall-clock, as a dragged copy keeps it (#126 review).
+    const end = instantAt(Date.parse(start) + Date.parse(entry.end) - Date.parse(entry.start))
+    const onDay = splitWall(wall).day
+    if (splitWall(wallAt(end, zone)).day !== onDay) return say(() => m.lane.staysOnDay)
+    const lock = lockFor(onDay)
+    if (lock) return say(() => t().tracking.entry.lockedBefore(lock))
+    if (blockedByAbsence(start, end)) return
+    if (!reveal(onDay)) return
+    const choice = entryChoiceOf(entry)
+    if (!choice) return openEntry({ ...entry, start, end }, 'create', grid ?? null, entry)
+    const booked = await bookCopy(entry, choice, { start, end })
+    if (!booked) return
+    await tick()
+    if (!untouched()) return
+    pastedKey = `${LANE_PREFIX}${booked.id}`
+    document.querySelector<HTMLElement>(`[data-key="${pastedKey}"]`)?.focus()
+  }
+
+  /** Shows the week of a day about to be pasted on, or says why it can't be
+   * seen: nothing is pasted out of sight. */
+  function reveal(day: IsoDate): boolean {
+    if (!weekendDrawn && isWeekendDay(weekRule, day)) {
+      say(() => m.toast.showWeekendFirst)
+      return false
+    }
+    if (!days.includes(day)) anchor = day
+    return true
+  }
+  const allDayLength = ({ start, end }: OccurrenceView) =>
+    Math.round((Date.parse(String(end)) - Date.parse(String(start))) / 86_400_000)
 
   /** The preview generation each drawn card belongs to: a queued write
    * settles only the preview it drew. */
@@ -2561,14 +2742,15 @@
    * pointer is off the card (#622). */
   let grabbed = $state<{ key: string; edge: ResizeEdge } | null>(null)
 
-  /** The wall time under a point of the grid, snapped. */
   /** A grid x as a percentage of its width, or null not yet laid out. */
   function acrossPct(x: number): number | null {
     const box = grid?.getBoundingClientRect()
     return box && box.width > 0 ? ((x - box.left) / box.width) * 100 : null
   }
 
-  function pointAt(x: number, y: number): WallTime | null {
+  /** The wall time under a point of the grid, snapped to the nearest step, or
+   * with `Math.floor` to the start of the slot it is in. */
+  function pointAt(x: number, y: number, snap = Math.round): WallTime | null {
     if (!grid) return null
     const box = grid.getBoundingClientRect()
     if (box.width <= 0) return null
@@ -2577,7 +2759,7 @@
       (column) => across >= column.left && across < column.left + column.width,
     )
     if (column < 0) return null
-    const minutes = Math.round((((y - box.top) / HOUR) * 60) / SNAP) * SNAP
+    const minutes = snap((((y - box.top) / HOUR) * 60) / SNAP) * SNAP
     return wallTime(visibleDays[column], Math.max(0, Math.min(24 * 60, minutes)))
   }
 
@@ -2629,11 +2811,10 @@
       Date.parse(entry.start) +
       (Date.parse(zonedInstant(startWall, zone)) -
         Date.parse(zonedInstant(wallAt(entry.start, zone), zone)))
-    const at = (ms: number) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z')
-    const start = at(startMs)
+    const start = instantAt(startMs)
     // Elapsed, not wall-clock, duration: across a DST transition the
     // wall labels stretch or fold, the span of work must not (#126 review).
-    const end = at(startMs + (Date.parse(entry.end) - Date.parse(entry.start)))
+    const end = instantAt(startMs + (Date.parse(entry.end) - Date.parse(entry.start)))
     if (splitWall(wallAt(end, zone)).day !== splitWall(startWall).day) return null
     return { startWall, start, end }
   }
@@ -2878,63 +3059,26 @@
       say(() => t().tracking.entry.lockedBefore(lock))
       return
     }
-    const prior: EntryEdit = {
-      entryId: entry.id,
-      expected: timeEntrySnapshot(entry),
-      choice,
-      start: entry.start,
-      end: entry.end,
-      text: entry.text ?? '',
-      zone,
-    }
-    const withOverlap = (text: () => string, excludeId: number) => {
-      const others = advisoryEntries.filter((one) => one.id !== excludeId)
-      return () => [text(), overlapText(others, span.start, span.end)].filter(Boolean).join(' · ')
+    if (copy) {
+      await bookCopy(entry, choice, span)
+      return
     }
     try {
-      if (copy) {
-        // The copy is drawn while Clockodo books it, then settled by the
-        // answer (#221).
-        const fields: RequestedEntry = {
-          start: span.start,
-          end: span.end,
-          customer: entry.customer,
-          project: entry.project,
-          service: entry.service,
-          text: entry.text,
-          billable: entry.billable,
-          customerId: choice.customerId,
-          projectId: choice.projectId,
-          subprojectId: choice.subprojectId,
-          serviceId: choice.serviceId,
-        }
-        const result = await entryWrites.copy(fields, {
-          category: null,
-          choice,
-          start: span.start,
-          end: span.end,
-          text: entry.text ?? '',
-          zone,
-        })
-        // The copy is already in the lane: it must not overlap itself.
-        say(
-          withOverlap(() => bookedText(result.entry), result.entry.id),
-          result.undo,
-        )
-      } else {
-        const result = await commands.updateTimeEntry({
-          ...prior,
-          start: span.start,
-          end: span.end,
-        })
-        // Patch the lane from the returned entry at once: the reload
-        // below may lag, and a queued drop re-reads from here (#126 review).
-        entryWrites.replace(result.entry.id, result.entry)
-        say(
-          withOverlap(() => bookedText(result.entry, 'Updated'), entry.id),
-          result.undo,
-        )
-      }
+      const result = await commands.updateTimeEntry({
+        entryId: entry.id,
+        expected: timeEntrySnapshot(entry),
+        choice,
+        ...span,
+        text: entry.text ?? '',
+        zone,
+      })
+      // Patch the lane from the returned entry at once: the reload
+      // below may lag, and a queued drop re-reads from here (#126 review).
+      entryWrites.replace(result.entry.id, result.entry)
+      say(
+        withOverlap(() => bookedText(result.entry, 'Updated'), span, entry.id),
+        result.undo,
+      )
     } catch (err) {
       fail(err)
       // The drop may have landed without an answer: resync from
@@ -2947,6 +3091,62 @@
     // Awaited: a queued second drop re-reads the entry as this one
     // left it, never the stale pre-move fields (#126 review).
     await reloadTracking()
+  }
+
+  /** `text`, and what of the span is tracked already by other entries. */
+  function withOverlap(
+    text: () => string,
+    span: { start: string; end: string },
+    excludeId: number,
+  ) {
+    const others = advisoryEntries.filter((one) => one.id !== excludeId)
+    return () => [text(), overlapText(others, span.start, span.end)].filter(Boolean).join(' · ')
+  }
+
+  /** Books a copy of `entry` at `span`: new work, with no Category mapping.
+   * The copy is drawn while Clockodo books it, then settled by the answer
+   * (#221). Null when it failed, which is said here. */
+  async function bookCopy(
+    entry: TimeEntryView,
+    choice: Choice,
+    span: { start: string; end: string },
+  ): Promise<TimeEntryView | null> {
+    let result: Booked
+    try {
+      const fields: RequestedEntry = {
+        ...span,
+        customer: entry.customer,
+        project: entry.project,
+        service: entry.service,
+        text: entry.text,
+        billable: entry.billable,
+        customerId: choice.customerId,
+        projectId: choice.projectId,
+        subprojectId: choice.subprojectId,
+        serviceId: choice.serviceId,
+      }
+      result = await entryWrites.copy(fields, {
+        category: null,
+        choice,
+        ...span,
+        text: entry.text ?? '',
+        zone,
+      })
+    } catch (err) {
+      fail(err)
+      // It may have been booked without an answer: resync from Clockodo.
+      await resync()
+      return null
+    }
+    // The copy is already in the lane: it must not overlap itself.
+    say(
+      withOverlap(() => bookedText(result.entry), span, result.entry.id),
+      result.undo,
+    )
+    // The next dialog reads the lists and last-used choice again.
+    choiceCache.invalidate()
+    await reloadTracking()
+    return result.entry
   }
 
   /** Keyboard writes queued per entry (#508, #518). `expected` starts as
@@ -3242,22 +3442,11 @@
         }
         const reminders = startingReminders(calendars, calendarId)
         const event = { ...draft, calendarId, ...(reminders.length ? { reminders } : {}) }
-        // The draft's preview becomes a create's own, held until the core
-        // answers (#221, #241 review).
-        const mine = --createKey
-        pendingCreates = [
-          ...pendingCreates,
-          {
-            key: mine,
-            card: ghostCard({ title: draft.title, start: draft.start, end: draft.end }),
-          },
-        ]
+        // The draft's preview becomes the create's own.
         ghost = null
-        create(() => m.toast.created(draft.title), event)
-          .then((result) => result?.upserted[0] && select(result.upserted[0]))
-          .finally(() => {
-            pendingCreates = pendingCreates.filter((one) => one.key !== mine)
-          })
+        void createDrawn(() => m.toast.created(draft.title), event).then(
+          (result) => result?.upserted[0] && select(result.upserted[0]),
+        )
       },
     }
   }
@@ -3375,6 +3564,9 @@
     }
   }
 
+  /** The Time entry that had the focus when the palette opened. */
+  let paletteEntryId = $state<number | null>(null)
+  const paletteEntry = $derived(timeEntries.find((one) => one.id === paletteEntryId) ?? null)
   /** The open palette's input, the only stop that types commands. */
   const paletteInput = () => document.querySelector<HTMLInputElement>('.palette input')
   function closePalette() {
@@ -3394,6 +3586,8 @@
       paletteInput()?.focus()
       return
     }
+    // The palette takes the focus: remember which Time entry had it.
+    paletteEntryId = focusedId
     paletteSession++
     paletteList = 'commands'
     palette = true
@@ -3461,6 +3655,26 @@
                 },
               ]
             : []),
+        ]
+      : []),
+    ...(paletteEntry || selected
+      ? [
+          {
+            label: m.palette.copy(paletteEntry ? entryTitle(paletteEntry) : selected!.title),
+            icon: mdiContentCopy,
+            shortcut: copyChord,
+            run: () => copySelection(paletteEntry),
+          },
+        ]
+      : []),
+    ...(copied
+      ? [
+          {
+            label: m.palette.paste(copied.title),
+            icon: mdiContentPaste,
+            shortcut: pasteChord,
+            run: () => void paste(paletteEntry, false),
+          },
         ]
       : []),
     ...(selected && offersTracking(selected)
@@ -3963,6 +4177,18 @@
       if (!event.repeat) void turn('redo')
       return
     }
+    if (copyChord.match(event)) {
+      // Selected text is what Ctrl+C means then, and the webview copies it.
+      if (picking || window.getSelection()?.toString()) return
+      if (event.repeat || copySelection(focusedEntry)) event.preventDefault()
+      return
+    }
+    if (pasteChord.match(event)) {
+      event.preventDefault()
+      if (picking) return
+      if (!event.repeat) void paste(focusedEntry, true)
+      return
+    }
     if (event.key === 'Escape') {
       if (staged && selected && key(staged.occurrence) === key(selected)) {
         if (stagedTimer) clearTimeout(stagedTimer)
@@ -4411,6 +4637,9 @@
     <div class="gutter"></div>
     <div
       class="adrow"
+      role="presentation"
+      onpointermove={pointing('allDay')}
+      onpointerleave={pointingAway}
       style="height:{view === 'entries' && absenceBars.length === 0 ? 0 : allDayRows * 24 + 8}px"
     >
       {#each absenceBars as bar (bar.absence.id + '/' + bar.first)}
@@ -4521,7 +4750,11 @@
         role="group"
         aria-label={view === 'entries' ? m.gridEntries : m.gridWeek}
         onpointerdown={onGridDown}
-        onpointermove={onGridMove}
+        onpointermove={(event) => {
+          pointing('grid')(event)
+          onGridMove(event)
+        }}
+        onpointerleave={pointingAway}
         onpointerup={onGridUp}
         onpointercancel={cancelGestures}
         ondblclick={onGridDouble}
@@ -4783,7 +5016,7 @@
               2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
           >
             <span class="t">
-              {moving.text || [moving.customer, moving.project].filter(Boolean).join(' · ')}
+              {entryTitle(moving)}
             </span>
             {#if entryPreview.end - entryPreview.start >= 0.5}
               <span>{clockText(entryPreview.start)} – {clockText(entryPreview.end)}</span>
@@ -4812,8 +5045,7 @@
     {const reason = $derived(entryReason(focusedEntry))}
     <p class="status entry" aria-live="polite">
       <b>
-        {focusedEntry.text ||
-          [focusedEntry.customer, focusedEntry.project].filter(Boolean).join(' · ')}
+        {entryTitle(focusedEntry)}
       </b>
       <span class="when">{entryWhen(focusedEntry)}</span>
       {#if reason}
@@ -4824,6 +5056,10 @@
         {m.status.move} <kbd>Alt ⇧ ↑↓</kbd>
         {m.status.length} <kbd>Enter</kbd>
         {m.status.edit}
+      {/if}
+      {#if !copyRefusal(focusedEntry)}
+        <kbd>{copyChord.label}</kbd>
+        {m.status.copy}
       {/if}
     </p>
   {:else if selected}
@@ -4846,6 +5082,8 @@
         {m.status.edit} <kbd>Del</kbd>
         {m.status.delete}
       {/if}
+      <kbd>{copyChord.label}</kbd>
+      {m.status.copy}
       {#if offersTracking(selected)}
         <kbd>c</kbd>
         {m.status.track}
