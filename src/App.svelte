@@ -29,7 +29,8 @@
   let accountsWorking = $state(false)
   let trackerWorking = $state(false)
   let aboutOpen = $state(false)
-  // Counts openings, as for Settings: each reads the version anew.
+  // Counts openings, as for Settings: one during the closing transition
+  // must take the focus and read the version again.
   let aboutOpenings = $state(0)
   let aboutAnchor = $state<Element | null>(null)
   /** A dialog of the shell's own is over the week. */
@@ -125,11 +126,16 @@
    * button that was pressed is gone). */
   async function openWeek() {
     screen = 'week'
-    await tick()
-    calendar?.querySelector<HTMLElement>('.cmd')?.focus()
+    await focusCommands()
   }
 
   let calendar = $state<HTMLElement>()
+
+  /** Focuses the Commands button, once the week is there and not inert. */
+  async function focusCommands() {
+    await tick()
+    calendar?.querySelector<HTMLElement>('.cmd')?.focus()
+  }
 
   function openSettings(anchor: Element | null, tab: SettingsTab, focus?: AccountsFocus) {
     settingsAnchor = anchor
@@ -144,9 +150,8 @@
     settingsOpen = false
     settingsAnchor = null
     // Back on a control that stays: whatever opened Settings (the palette)
-    // is gone. Once the calendar is no longer inert.
-    await tick()
-    calendar?.querySelector<HTMLElement>('.cmd')?.focus()
+    // is gone.
+    await focusCommands()
   }
 
   function openAbout(anchor: Element | null) {
@@ -159,9 +164,7 @@
     // Pressed again as it fades out: the focus is already back.
     if (!aboutOpen) return
     aboutOpen = false
-    // Once the calendar is no longer inert.
-    await tick()
-    calendar?.querySelector<HTMLElement>('.cmd')?.focus()
+    await focusCommands()
   }
 
   /** The platform's settings chord (Ctrl+, / Cmd+,) opens Settings: never

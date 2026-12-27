@@ -759,6 +759,16 @@ test('About lists no shortcut in the palette', async () => {
   expect(option.getAttribute('aria-disabled')).not.toBe('true')
 })
 
+test('About opens with no Calendar and no Time tracker', async () => {
+  serve([], { get_app_version: '9.8.7' })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Open the week view' }))
+  await screen.findByRole('button', { name: /Commands/ })
+  await runCommand('About tca…')
+  const dialog = await screen.findByRole('dialog', { name: 'About tca' })
+  expect(await within(dialog).findByText('Version 9.8.7')).toBeTruthy()
+})
+
 test('About keeps the keyboard while it is open', async () => {
   const { dialog } = await openAbout()
   const close = within(dialog).getByRole('button', { name: 'Close' })
@@ -773,6 +783,7 @@ test('About keeps the keyboard while it is open', async () => {
 
   // Neither the week's shortcuts nor the settings chord open anything.
   await fireEvent.keyDown(close, { key: 'k', ctrlKey: true })
+  await fireEvent.keyDown(close, { key: '?' })
   await fireEvent.keyDown(close, { key: ',', ctrlKey: true })
   expect(screen.getAllByRole('dialog')).toEqual([dialog])
 })
