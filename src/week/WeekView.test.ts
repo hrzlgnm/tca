@@ -1394,6 +1394,26 @@ test('a syncStatusChanged event shows and clears the syncing note in the header'
   expect(screen.queryByText('Syncing…')).toBeNull()
 })
 
+// jsdom has no layout, so this pins the rules that wrap the header (#752).
+test('a narrow header moves its controls to a second row, away from the Calendar names', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  const header = await screen.findByRole('banner')
+  const names = within(header).getByRole('list', { name: 'Calendars' })
+  await within(names).findAllByRole('listitem')
+  const controls = within(header).getByRole('button', { name: /Commands/ }).parentElement!
+
+  expect(getComputedStyle(header).flexWrap).toBe('wrap')
+  expect(getComputedStyle(names).flexBasis).toBe('192px')
+  expect(controls.parentElement).toBe(header)
+  expect(controls.contains(names)).toBe(false)
+  expect(getComputedStyle(controls).flexWrap).toBe('wrap')
+  // A fixed width, so a sync starting or ending never moves the wrap.
+  const syncing = within(header).getByRole('status').parentElement!
+  expect(getComputedStyle(syncing).width).toBe('108px')
+  expect(getComputedStyle(syncing).flexShrink).toBe('0')
+})
+
 test('a live sync outcome acknowledges its id', async () => {
   let acknowledged: unknown
   serve(() => [], {
