@@ -1,0 +1,16 @@
+/* Copyright 2026 hrzlgnm
+   SPDX-License-Identifier: MIT */
+
+/* A key as the week view, the palette and the shortcuts help print it. */
+:where(.key-badge) {
+  /* Never shrinks away while a long label beside it truncates. */
+  flex: none;
+  font:
+    500 10.5px var(--font),
+    ui-monospace,
+    monospace;
+  padding: 2px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--line2);
+  color: var(--muted);
+}

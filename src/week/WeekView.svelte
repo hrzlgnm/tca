@@ -114,6 +114,7 @@
   } from '../time-tracking/absence'
   import { motion } from '../shared/motion'
   import Palette, { type Command } from './Palette.svelte'
+  import ShortcutsHelp from './ShortcutsHelp.svelte'
   import Popover from '../shared/Popover.svelte'
   import { parseQuick } from '../calendar/quick'
   import { startingReminders } from '../calendar/default-reminder'
@@ -140,6 +141,7 @@
     mdiEye,
     mdiEyeOff,
     mdiFileImport,
+    mdiKeyboardOutline,
     mdiLock,
     mdiCalendarToday,
     mdiPencil,
@@ -176,7 +178,28 @@
   import { createRangeLoader } from '../shared/range-load'
   import TrackDialog from '../time-tracking/TrackDialog.svelte'
   import { currentTheme, toggleTheme } from '../theme'
-  import { copyChord, keyPress, pasteChord, redoChord, settingsChord, undoChord } from '../keys'
+  import '../shared/key-badge.css'
+  import {
+    absenceKey,
+    copyChord,
+    helpKey,
+    newEntryKey,
+    newEventKey,
+    nextViewKey,
+    nextWeekKey,
+    paletteChord,
+    paletteKey,
+    pasteChord,
+    pickWeekKey,
+    previousWeekKey,
+    redoChord,
+    settingsChord,
+    themeKey,
+    todayKey,
+    trackKey,
+    undoChord,
+    weekendKey,
+  } from '../keys'
   import { offerText, outcomeText } from './undo-text'
 
   const m = $derived(t().week)
@@ -3615,6 +3638,38 @@
     // back from the Commands button that closePalette handed it to.
     paletteInput()?.focus()
   }
+
+  /** The keyboard shortcuts help (#761). */
+  let help = $state(false)
+  let helpDialog = $state<ShortcutsHelp>()
+  /** What had the focus when the help opened. */
+  let helpOpener: Element | null = null
+  async function openHelp() {
+    picking = false
+    helpOpener = document.activeElement
+    help = true
+    // Here rather than as it mounts: reopened while it fades out, it never
+    // left the document.
+    await tick()
+    helpDialog?.focus()
+  }
+  function closeHelp() {
+    help = false
+    if (helpOpener === document.body) {
+      // Nothing had the focus: nor may the Close button keep it as it fades,
+      // or Enter would press it instead of opening the selected Event.
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    } else if (helpOpener instanceof HTMLElement && helpOpener.isConnected) helpOpener.focus()
+    // A reload took it away: a control that stays.
+    else commandsButton?.focus()
+    helpOpener = null
+  }
+  // What opens by itself (a notification's Event, a move's scope prompt, an
+  // .ics file) takes the help's place, never opens under it.
+  $effect(() => {
+    if (palette || editing || asking || tracking || bookingAbsence || importFile) help = false
+  })
+
   const paletteCommands = $derived<Command[]>([
     ...(selected
       ? [
@@ -3701,7 +3756,7 @@
           {
             label: m.palette.track(selected.title),
             icon: mdiClockOutline,
-            shortcut: keyPress('c'),
+            shortcut: trackKey,
             run: () => selected && track(selected),
           },
         ]
@@ -3722,11 +3777,11 @@
       ? {
           label: m.palette.newEventBlocked,
           icon: mdiPlus,
-          shortcut: keyPress('n'),
+          shortcut: newEventKey,
           disabled: true,
           run: () => say(noWritableReason()),
         }
-      : { label: m.palette.newEvent, icon: mdiPlus, shortcut: keyPress('n'), run: openPalette },
+      : { label: m.palette.newEvent, icon: mdiPlus, shortcut: newEventKey, run: openPalette },
     // Nothing to import into without a writable Calendar (#280's rule).
     {
       label: m.palette.import,
@@ -3734,15 +3789,15 @@
       disabled: writableCalendars.length === 0,
       run: pickIcs,
     },
-    { label: m.palette.today, icon: mdiCalendarToday, shortcut: keyPress('t'), run: goToday },
-    { label: m.palette.nextWeek, icon: mdiArrowRight, shortcut: keyPress('l'), run: () => go(1) },
+    { label: m.palette.today, icon: mdiCalendarToday, shortcut: todayKey, run: goToday },
+    { label: m.palette.nextWeek, icon: mdiArrowRight, shortcut: nextWeekKey, run: () => go(1) },
     {
       label: m.palette.previousWeek,
       icon: mdiArrowLeft,
-      shortcut: keyPress('h'),
+      shortcut: previousWeekKey,
       run: () => go(-1),
     },
-    { label: m.palette.pickWeek, icon: mdiCalendar, shortcut: keyPress('m'), run: togglePicker },
+    { label: m.palette.pickWeek, icon: mdiCalendar, shortcut: pickWeekKey, run: togglePicker },
     {
       label: m.palette.weekStart,
       icon: mdiCalendar,
@@ -3771,7 +3826,7 @@
           {
             label: m.palette.nextView,
             icon: mdiViewSequential,
-            shortcut: keyPress('w'),
+            shortcut: nextViewKey,
             run: cycleView,
           },
           // Still listed with no Calendar, so the switcher stays
@@ -3799,7 +3854,7 @@
           {
             label: m.palette.newEntry,
             icon: mdiClockPlus,
-            shortcut: keyPress('b'),
+            shortcut: newEntryKey,
             run: bookManualNow,
           },
         ]
@@ -3809,7 +3864,7 @@
           {
             label: m.palette.bookAbsence,
             icon: mdiAirplaneTakeoff,
-            shortcut: keyPress('a'),
+            shortcut: absenceKey,
             run: () => bookAbsenceNow(grid ?? null),
           },
         ]
@@ -3817,7 +3872,7 @@
     {
       label: weekendDrawn ? m.palette.hideWeekend : m.palette.showWeekend,
       icon: weekendDrawn ? mdiEyeOff : mdiEye,
-      shortcut: keyPress('W'),
+      shortcut: weekendKey,
       run: () => setWeekend(!weekendDrawn),
     },
     // The legend's toggles, for the keyboard: Tab walks the grid, not the header.
@@ -3840,7 +3895,7 @@
     {
       label: theme === 'dark' ? m.palette.lightTheme : m.palette.darkTheme,
       icon: theme === 'dark' ? mdiWeatherSunny : mdiWeatherNight,
-      shortcut: keyPress('d'),
+      shortcut: themeKey,
       run: switchTheme,
     },
     ...(autostartLoaded
@@ -3897,6 +3952,12 @@
           }
         },
       })),
+    {
+      label: m.help.title,
+      icon: mdiKeyboardOutline,
+      shortcut: helpKey,
+      run: openHelp,
+    },
     // Last, and always there: closing the window may only hide it, and the
     // tray's Quit needs a tray icon in reach.
     { label: m.palette.quit, icon: mdiPower, run: () => void commands.quit() },
@@ -4074,6 +4135,18 @@
       entryDrag = null
       laneDrag = null
     }
+    // The help holds every key: trying one there never changes the week.
+    if (help) {
+      if (event.key === 'Escape' || (helpKey.match(event) && !event.repeat)) {
+        event.preventDefault()
+        closeHelp()
+      } else if (event.key === 'Tab') {
+        // Its Close button is the only stop.
+        event.preventDefault()
+        helpDialog?.focus()
+      }
+      return
+    }
     if (laneOpen) {
       if (event.key === 'Escape') laneOpen = null
       return
@@ -4150,7 +4223,7 @@
         } else closePalette()
         return
       }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      if (paletteChord.match(event)) {
         event.preventDefault()
         openPalette()
         return
@@ -4173,7 +4246,7 @@
       typing(event.target)
     )
       return
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    if (paletteChord.match(event)) {
       event.preventDefault()
       openPalette()
       return
@@ -4239,11 +4312,14 @@
       return
     }
     if (event.ctrlKey || event.metaKey || event.altKey) return
-    if (event.key === '/') {
+    if (paletteKey.match(event)) {
       event.preventDefault()
       openPalette()
       return
     }
+    // Not over the mini-month, a dialog too; and held down, `?` would reopen
+    // the help it just closed.
+    if (helpKey.match(event) && (picking || event.repeat)) return
     // One dispatch path: a command's shortcut is the badge the palette
     // shows, so a key that runs something is always the one named there.
     const command = paletteCommands.find((candidate) => candidate.shortcut?.match(event))
@@ -4594,7 +4670,7 @@
         </button>
       {/if}
       <button class="cmd" bind:this={commandsButton} onclick={openPalette}>
-        <kbd>Ctrl K</kbd>
+        <kbd class="key-badge">{paletteChord.label}</kbd>
         {m.commands}
       </button>
     </div>
@@ -5068,16 +5144,18 @@
       </b>
       <span class="when">{entryWhen(focusedEntry)}</span>
       {#if reason}
-        <span>{m.status.readOnly(entryReadOnlyText(reason))}</span><kbd>Enter</kbd>
+        <span>{m.status.readOnly(entryReadOnlyText(reason))}</span><kbd class="key-badge">
+          Enter
+        </kbd>
         {m.status.details}
       {:else}
-        <kbd>Alt ←↑↓→</kbd>
-        {m.status.move} <kbd>Alt ⇧ ↑↓</kbd>
-        {m.status.length} <kbd>Enter</kbd>
+        <kbd class="key-badge">Alt ←↑↓→</kbd>
+        {m.status.move} <kbd class="key-badge">Alt ⇧ ↑↓</kbd>
+        {m.status.length} <kbd class="key-badge">Enter</kbd>
         {m.status.edit}
       {/if}
       {#if !copyRefusal(focusedEntry)}
-        <kbd>{copyChord.label}</kbd>
+        <kbd class="key-badge">{copyChord.label}</kbd>
         {m.status.copy}
       {/if}
     </p>
@@ -5089,25 +5167,25 @@
       {#if selected.readOnly}
         <span>
           {m.status.readOnly(lowerFirst(readOnlyReason(selected)))}
-        </span><kbd>Enter</kbd>
+        </span><kbd class="key-badge">Enter</kbd>
         {m.status.details}
-        {#if deletable(selected)}<kbd>Del</kbd>
+        {#if deletable(selected)}<kbd class="key-badge">Del</kbd>
           {m.status.delete}{/if}
       {:else}
-        {#if movable(selected)}<kbd>Alt ←↑↓→</kbd>
-          {m.status.move} <kbd>Alt ⇧ ↑↓</kbd>
+        {#if movable(selected)}<kbd class="key-badge">Alt ←↑↓→</kbd>
+          {m.status.move} <kbd class="key-badge">Alt ⇧ ↑↓</kbd>
           {m.status.length}{/if}
-        <kbd>Enter</kbd>
-        {m.status.edit} <kbd>Del</kbd>
+        <kbd class="key-badge">Enter</kbd>
+        {m.status.edit} <kbd class="key-badge">Del</kbd>
         {m.status.delete}
       {/if}
-      <kbd>{copyChord.label}</kbd>
+      <kbd class="key-badge">{copyChord.label}</kbd>
       {m.status.copy}
       {#if offersTracking(selected)}
-        <kbd>c</kbd>
+        <kbd class="key-badge">{trackKey.label}</kbd>
         {m.status.track}
       {/if}
-      <kbd>Esc</kbd>
+      <kbd class="key-badge">Esc</kbd>
       {m.status.deselect}
     </p>
   {/if}
@@ -5295,6 +5373,17 @@
       resetKey={paletteSession}
       bind:query={paletteQuery}
       onclose={closePalette}
+    />
+  {/if}
+
+  {#if help}
+    <ShortcutsHelp
+      bind:this={helpDialog}
+      anchor={commandsButton ?? null}
+      hasTracker={!!tracker}
+      canBook={!!tracker && !tracker.needsLogin}
+      {absenceBookable}
+      onclose={closeHelp}
     />
   {/if}
 
@@ -5551,16 +5640,6 @@
     .book-absence .word {
       display: none;
     }
-  }
-  kbd {
-    font:
-      500 10.5px var(--font),
-      ui-monospace,
-      monospace;
-    padding: 2px 5px;
-    border-radius: 5px;
-    border: 1px solid var(--line2);
-    color: var(--muted);
   }
   .error {
     margin: 0 24px;

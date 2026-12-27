@@ -1,8 +1,8 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-/** A keyboard shortcut: one declaration for the palette's badge and the
- *  handler that runs it, so the two cannot drift. */
+/** A keyboard shortcut: one declaration for the palette's badge, the
+ *  shortcuts help and the handler that runs it, so they cannot drift. */
 export interface Shortcut {
   /** The key or chord exactly as printed in the palette, e.g. "n" or "Ctrl ,". */
   label: string
@@ -12,7 +12,7 @@ export interface Shortcut {
 
 /** A shortcut on a single key, printed and matched exactly as pressed:
  *  case matters, as `w` and `W` do different things. */
-export const keyPress = (pressed: string): Shortcut => ({
+const keyPress = (pressed: string): Shortcut => ({
   label: pressed,
   match: (event) => event.key === pressed,
 })
@@ -33,6 +33,27 @@ const letterChord = (letter: string, shift = false): Shortcut => ({
     event.shiftKey === shift &&
     (event.ctrlKey || event.metaKey),
 })
+
+/** The week view's single keys. */
+export const helpKey = keyPress('?')
+export const paletteKey = keyPress('/')
+export const themeKey = keyPress('d')
+export const todayKey = keyPress('t')
+export const previousWeekKey = keyPress('h')
+export const nextWeekKey = keyPress('l')
+export const pickWeekKey = keyPress('m')
+export const weekendKey = keyPress('W')
+export const nextViewKey = keyPress('w')
+export const newEventKey = keyPress('n')
+export const newEntryKey = keyPress('b')
+export const absenceKey = keyPress('a')
+export const trackKey = keyPress('c')
+
+/** Opens the palette, as `paletteKey` does. */
+export const paletteChord: Shortcut = {
+  label: 'Ctrl K',
+  match: (event) => (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k',
+}
 
 /** Undo: Shift is Redo's, so it must be up. */
 export const undoChord = letterChord('z')
