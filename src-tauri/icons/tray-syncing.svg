@@ -34,7 +34,7 @@
     <rect x="376" y="254" width="28" height="76" rx="6"/>
   </g>
   <g transform="translate(368 368)">
-    <circle r="138" fill="#0F766E" stroke="#F8F7FF" stroke-width="12"/>
+    <circle r="131" fill="#0F766E" stroke="#F8F7FF" stroke-width="26"/>
     <g fill="none" stroke="#F8F7FF" stroke-width="32">
       <path d="M-68.9-12.2A70 70 0 0 1 53.6-45"/>
       <path d="M68.9 12.2A70 70 0 0 1-53.6 45"/>
