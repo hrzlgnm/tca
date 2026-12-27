@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title>tca calendar and sync arrows icon</title>
+  <rect x="58" y="52" width="396" height="408" rx="72" fill="#211A35" stroke="#120D1F" stroke-width="16"/>
+  <rect x="74" y="68" width="364" height="376" rx="56" fill="#8B5CF6"/>
+  <path d="M74 124a56 56 0 0 1 56-56h252a56 56 0 0 1 56 56v72H74z" fill="#5B21B6"/>
+  <rect x="142" y="40" width="44" height="116" rx="22" fill="#F8F7FF" stroke="#211A35" stroke-width="14"/>
+  <rect x="326" y="40" width="44" height="116" rx="22" fill="#F8F7FF" stroke="#211A35" stroke-width="14"/>
+  <circle cx="124" cy="158" r="10" fill="#C4B5FD"/>
+  <circle cx="388" cy="158" r="10" fill="#C4B5FD"/>
+  <g fill="#A78BFA">
+    <rect x="112" y="248" width="28" height="168" rx="6"/>
+    <rect x="156" y="248" width="28" height="168" rx="6"/>
+    <rect x="200" y="248" width="28" height="168" rx="6"/>
+    <rect x="244" y="248" width="28" height="168" rx="6"/>
+    <rect x="288" y="248" width="28" height="168" rx="6"/>
+    <rect x="332" y="248" width="28" height="168" rx="6"/>
+    <rect x="376" y="248" width="28" height="168" rx="6"/>
+  </g>
+  <g fill="#DDD6FE">
+    <rect x="112" y="214" width="28" height="20" rx="6"/>
+    <rect x="156" y="214" width="28" height="20" rx="6"/>
+    <rect x="200" y="214" width="28" height="20" rx="6"/>
+    <rect x="244" y="214" width="28" height="20" rx="6"/>
+    <rect x="288" y="214" width="28" height="20" rx="6"/>
+    <rect x="332" y="214" width="28" height="20" rx="6"/>
+    <rect x="376" y="214" width="28" height="20" rx="6"/>
+    <rect x="112" y="258" width="28" height="54" rx="6"/>
+    <rect x="112" y="342" width="28" height="44" rx="6"/>
+    <rect x="156" y="286" width="28" height="86" rx="6"/>
+    <rect x="200" y="254" width="28" height="66" rx="6"/>
+    <rect x="200" y="346" width="28" height="44" rx="6"/>
+    <rect x="244" y="262" width="28" height="64" rx="6"/>
+    <rect x="288" y="254" width="28" height="60" rx="6"/>
+    <rect x="376" y="254" width="28" height="76" rx="6"/>
+  </g>
+  <g transform="translate(368 368)">
+    <circle r="138" fill="#0F766E" stroke="#F8F7FF" stroke-width="12"/>
+    <g fill="none" stroke="#F8F7FF" stroke-width="32">
+      <path d="M-68.9-12.2A70 70 0 0 1 53.6-45"/>
+      <path d="M68.9 12.2A70 70 0 0 1-53.6 45"/>
+    </g>
+    <path d="M89.6-2.1L82.7-69.4L24.5-20.6zM-89.6 2.1L-82.7 69.4L-24.5 20.6z" fill="#F8F7FF"/>
+  </g>
+</svg>

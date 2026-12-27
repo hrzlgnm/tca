@@ -54,14 +54,6 @@ impl Language {
         self.pick("Open", "Öffnen")
     }
 
-    pub fn tray_status(self, syncing: bool) -> &'static str {
-        if syncing {
-            self.pick("Syncing…", "Wird synchronisiert…")
-        } else {
-            self.pick("Idle", "Bereit")
-        }
-    }
-
     pub fn tray_sync_now(self) -> &'static str {
         self.pick("Sync now", "Jetzt synchronisieren")
     }
@@ -412,8 +404,6 @@ mod tests {
         let labels = |language: Language| {
             [
                 language.tray_open(),
-                language.tray_status(false),
-                language.tray_status(true),
                 language.tray_sync_now(),
                 language.tray_quit(),
                 language.snooze(),
@@ -425,23 +415,13 @@ mod tests {
         assert_eq!(
             labels(English),
             [
-                "Open",
-                "Idle",
-                "Syncing…",
-                "Sync now",
-                "Quit",
-                "Snooze",
-                "Dismiss",
-                "Join",
-                "Copy"
+                "Open", "Sync now", "Quit", "Snooze", "Dismiss", "Join", "Copy"
             ]
         );
         assert_eq!(
             labels(German),
             [
                 "Öffnen",
-                "Bereit",
-                "Wird synchronisiert…",
                 "Jetzt synchronisieren",
                 "Beenden",
                 "Später erinnern",

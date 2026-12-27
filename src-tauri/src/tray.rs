@@ -3,13 +3,16 @@
 
 //! The tray icon (#42): tca stays resident with no window shown, so the
 //! Rust core keeps running sync (ADR 0004) and the Reminder planner (#40) -
-//! a hidden webview may be throttled, the core is not. The tray's menu opens
-//! the window, starts a sync, shows whether one is running, and quits.
+//! a hidden webview may be throttled, the core is not. The tray's icon and
+//! tooltip show whether a sync is running; its menu opens the window, starts
+//! a sync, and quits.
 
 use std::sync::{Arc, Mutex};
 
 use tauri::{
     AppHandle, Manager, Wry,
+    image::Image,
+    include_image,
     menu::{MenuBuilder, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
 };
@@ -24,7 +27,6 @@ use crate::{
 /// The tray icon's id, to find it again on the app handle.
 const TRAY_ID: &str = "tca";
 const SHOW_ID: &str = "tray.show";
-const STATUS_ID: &str = "tray.status";
 const SYNC_ID: &str = "tray.sync";
 const QUIT_ID: &str = "tray.quit";
 
@@ -34,8 +36,8 @@ pub fn starts_hidden(args: impl IntoIterator<Item = String>) -> bool {
     args.into_iter().any(|arg| arg == "--hidden")
 }
 
-/// What the tray says: the language and whether a sync runs, each changed on
-/// its own, so neither change can bring back the other's old text.
+/// What the tray shows: the language and whether a sync runs, each changed on
+/// its own, so neither change can bring back the other's old state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TrayState {
     display_name: &'static str,
@@ -44,8 +46,13 @@ struct TrayState {
 }
 
 impl TrayState {
-    fn status(self) -> &'static str {
-        self.language.tray_status(self.syncing)
+    /// Embedded in the binary, so it needs no icon theme or file at runtime.
+    fn icon(self) -> Image<'static> {
+        if self.syncing {
+            include_image!("./icons/tray-syncing.png")
+        } else {
+            include_image!("./icons/32x32.png")
+        }
     }
 
     fn tooltip(self) -> String {
@@ -56,7 +63,6 @@ impl TrayState {
 /// The menu's items, kept to relabel them.
 struct TrayItems {
     show: MenuItem<Wry>,
-    status: MenuItem<Wry>,
     sync: MenuItem<Wry>,
     quit: MenuItem<Wry>,
 }
@@ -64,18 +70,17 @@ struct TrayItems {
 impl TrayItems {
     fn new(app: &tauri::App, state: TrayState) -> tauri::Result<Self> {
         let language = state.language;
-        let item = |id, text, enabled| MenuItem::with_id(app, id, text, enabled, None::<&str>);
+        let item = |id, text| MenuItem::with_id(app, id, text, true, None::<&str>);
         Ok(Self {
-            show: item(SHOW_ID, language.tray_open(), true)?,
-            status: item(STATUS_ID, state.status(), false)?,
-            sync: item(SYNC_ID, language.tray_sync_now(), true)?,
-            quit: item(QUIT_ID, language.tray_quit(), true)?,
+            show: item(SHOW_ID, language.tray_open())?,
+            sync: item(SYNC_ID, language.tray_sync_now())?,
+            quit: item(QUIT_ID, language.tray_quit())?,
         })
     }
 }
 
 /// The tray's live pieces, managed on the app so a sync can report its
-/// activity and a language change can relabel them.
+/// activity and a language change can relabel the menu.
 pub struct TrayStatus {
     app: AppHandle,
     state: Mutex<TrayState>,
@@ -84,7 +89,7 @@ pub struct TrayStatus {
 }
 
 impl TrayStatus {
-    /// Shows whether a sync is running in the status line and the tooltip.
+    /// Shows whether a sync is running in the icon and the tooltip.
     pub fn set_syncing(&self, syncing: bool) {
         lock(&self.state).syncing = syncing;
         self.refresh();
@@ -110,9 +115,9 @@ impl TrayStatus {
     fn show_state(&self) {
         let state = *lock(&self.state);
         let _ = self.items.show.set_text(state.language.tray_open());
-        let _ = self.items.status.set_text(state.status());
         let _ = self.items.sync.set_text(state.language.tray_sync_now());
         let _ = self.items.quit.set_text(state.language.tray_quit());
+        let _ = self.tray.set_icon(Some(state.icon()));
         set_tooltip(&self.tray, &state.tooltip());
     }
 }
@@ -140,12 +145,12 @@ pub fn start(app: &tauri::App, display_name: &'static str) -> tauri::Result<()> 
     let items = TrayItems::new(app, state)?;
     let menu = MenuBuilder::new(app)
         .item(&items.show)
-        .item(&items.status)
         .item(&items.sync)
         .separator()
         .item(&items.quit)
         .build()?;
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
+        .icon(state.icon())
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -178,9 +183,6 @@ pub fn start(app: &tauri::App, display_name: &'static str) -> tauri::Result<()> 
     #[cfg(not(target_os = "linux"))]
     {
         tray = tray.tooltip(display_name);
-    }
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
     }
     let tray = tray.build(app)?;
     app.manage(TrayStatus {
@@ -261,14 +263,25 @@ mod tests {
     }
 
     #[test]
+    fn idle_and_syncing_show_different_icons_of_the_same_size() {
+        let mut state = idle("tca");
+        let idle_icon = state.icon();
+        state.syncing = true;
+        let syncing_icon = state.icon();
+        for icon in [&idle_icon, &syncing_icon] {
+            assert_eq!((icon.width(), icon.height()), (32, 32));
+            assert!(icon.rgba().iter().any(|&byte| byte != 0));
+        }
+        assert_ne!(idle_icon.rgba(), syncing_icon.rgba());
+    }
+
+    #[test]
     fn a_language_change_while_syncing_outlives_the_next_sync_update() {
         let mut state = idle("tca");
         state.syncing = true;
         state.language = Language::German;
-        assert_eq!(state.status(), "Wird synchronisiert…");
         assert_eq!(state.tooltip(), "tca - wird synchronisiert");
         state.syncing = false;
-        assert_eq!(state.status(), "Bereit");
         assert_eq!(state.tooltip(), "tca");
     }
 
