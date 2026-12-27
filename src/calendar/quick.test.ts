@@ -201,6 +201,7 @@ test('English words that look like short German days stay in the title', () => {
 test.each([
   ['Meet at 10 am so we can talk', 'Meet so we can talk', '2026-12-16T10:00'],
   ['Laundry 9 am do whites', 'Laundry do whites', '2026-12-16T09:00'],
+  ['9 am Do laundry', 'Do laundry', '2026-12-16T09:00'],
   ['Do 10 pushups at 8:00 today', null, '2026-12-16'],
   ['I am so excited at 13:00', 'I am so excited', '2026-12-16T13:00'],
   ['What should I do 14:00', 'What should I do', '2026-12-16T14:00'],
@@ -226,6 +227,8 @@ test('a short German day after am needs no time beside it', () => {
 test.each([
   ['Call 12 am Mittwoch', 'Call', '2026-12-16T00:00', '2026-12-16T01:00'],
   ['Call 12 am Mi', 'Call', '2026-12-16T00:00', '2026-12-16T01:00'],
+  ['Call 12 am Do', 'Call', '2026-12-17T00:00', '2026-12-17T01:00'],
+  ['Call 9 am So für 2 Stunden', 'Call', '2026-12-20T09:00', '2026-12-20T11:00'],
   ['Call 9:30 am Freitag', 'Call', '2026-12-18T09:30', '2026-12-18T10:30'],
   // No hour of a 12-hour clock: the `am` is the day's.
   ['Essen 14 am Freitag', 'Essen', '2026-12-18T14:00', '2026-12-18T15:00'],

@@ -278,3 +278,32 @@ test('the open Track dialog rewords why its entry is read-only', async () => {
     expect(screen.getByRole('note').textContent).toContain('is before the edit lock'),
   )
 })
+
+test('a toast on screen follows a language change', async () => {
+  showLanguage(ENGLISH)
+  const answers = [
+    () => {
+      throw { kind: 'internal', message: 'raw', tried: [], diagnosticId: 'a1' }
+    },
+    () => ({ upserted: [anOccurrence({ title: 'Dentist' })], removed: [] }),
+  ]
+  await open({ create_event: () => answers.shift()!() })
+  const create = async () => {
+    await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+    await fireEvent.input(screen.getByRole('combobox', { name: 'Command' }), {
+      target: { value: 'Dentist tomorrow at 9' },
+    })
+    await fireEvent.click(await screen.findByRole('option', { name: /^Create “Dentist”/ }))
+  }
+  await create()
+  expect(await screen.findByText('Something went wrong inside tca (ref a1).')).toBeTruthy()
+  german()
+  expect(await screen.findByText('In tca ist etwas schiefgelaufen (Ref. a1).')).toBeTruthy()
+
+  showLanguage(ENGLISH)
+  await waitFor(() => expect(screen.getByRole('button', { name: /Commands/ })).toBeTruthy())
+  await create()
+  expect(await screen.findByText('Created “Dentist”')).toBeTruthy()
+  german()
+  expect(await screen.findByText('„Dentist“ erstellt')).toBeTruthy()
+})

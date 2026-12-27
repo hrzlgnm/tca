@@ -54,9 +54,10 @@ const SHORT_DAY = new RegExp(
 )
 /** `do` and `so` are English words too (`I am so tired`, `what to do 14:00`):
  * as days they are capitalized, as German writes them, and before a number
- * only one that is surely a time (not `Do 10 pushups`). */
+ * only one that is surely a time (not `Do 10 pushups`). After `12 am` they
+ * must end the text or precede a duration (not `9 am Do laundry`). */
 const DO_OR_SO = new RegExp(
-  String.raw`\s(?:(?<!${HOUR})[Aa]m\s+(?:Do|So)\.?(?=\s)|(?<!\s[Tt]o\s*)(?:Do|So)\.?(?=\s+(?:(?:um|von)\s+\d|\d{1,2}(?::\d{2}|\s*(?:am|pm|[Uu]hr)\s|\s*(?:-|–|(?:to|bis|for|für)\s|$)))))`,
+  String.raw`\s(?:(?<!${HOUR})[Aa]m\s+(?:Do|So)\.?(?=\s)|(?<=${HOUR}[Aa]m\s+)(?:Do|So)\.?(?=\s*$|\s+(?:for|für)\s+\d)|(?<!\s[Tt]o\s*)(?:Do|So)\.?(?=\s+(?:(?:um|von)\s+\d|\d{1,2}(?::\d{2}|\s*(?:am|pm|[Uu]hr)\s|\s*(?:-|–|(?:to|bis|for|für)\s|$)))))`,
 )
 /** The longest Event quick create makes, in minutes. */
 const MAX_MINUTES = 366 * 24 * 60

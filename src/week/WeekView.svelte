@@ -22,6 +22,7 @@
   import {
     commands,
     apiError,
+    messageOf,
     events,
     idleSyncActivity,
     onCoreEvent,
@@ -486,7 +487,7 @@
     else if (!next.active && sync.active) syncAnnouncement = m.sync.done
     sync = next
   }
-  let outcomeStatus = $state<string | null>(null)
+  let outcomeStatus = $state<(() => string) | null>(null)
   let outcomeTimer: ReturnType<typeof setTimeout> | undefined
 
   const colorOf = $derived(new Map(calendars.map((calendar) => [calendar.id, calendar.color])))
@@ -1281,7 +1282,12 @@
   const TOAST_MS = 9_000
   const ERROR_TOAST_MS = 12_000
   /** `undo` is the action the toast's Undo button reverses. */
-  type ToastContent = { message: string; kind: 'ordinary' | 'error'; undo?: number | null }
+  type ToastContent = {
+    /** Worded where it is shown, so it follows a language change. */
+    message: () => string
+    kind: 'ordinary' | 'error'
+    undo?: number | null
+  }
   type Toast = ToastContent
   let toast = $state<Toast | null>(null)
   let toastRemaining = $state(TOAST_MS)
@@ -1328,11 +1334,11 @@
     toast = content
     toastTimer = setTimeout(dismissToast, duration)
   }
-  const say = (message: string, undo?: number | null) =>
+  const say = (message: () => string, undo?: number | null) =>
     showToast({ message, kind: 'ordinary', undo })
-  const sayError = (message: string, undo?: number | null) =>
+  const sayError = (message: () => string, undo?: number | null) =>
     showToast({ message, kind: 'error', undo })
-  const fail = (err: unknown) => sayError(apiError(err).message)
+  const fail = (err: unknown) => sayError(messageOf(err))
 
   const removedBy = (id: OccurrenceId, occurrence: OccurrenceView) =>
     occurrence.id.calendarId === id.calendarId &&
@@ -1391,7 +1397,7 @@
 
   /** Applies a core mutation and reports its result. */
   async function change(
-    /** Worded once the core answered: the language may change meanwhile. */
+    /** Worded where it is shown: the language may change meanwhile. */
     label: () => string,
     apply: () => Promise<MutationResult>,
     selectStart?: string,
@@ -1399,7 +1405,7 @@
     try {
       const result = await apply()
       absorb(result, selectStart)
-      say(label(), result.undo)
+      say(label, result.undo)
       return result
     } catch (err) {
       fail(err)
@@ -1434,7 +1440,7 @@
   function blockedByAbsence(start: string, end: string): boolean {
     const blocking = blockingAbsence(absences, start, end, zone)
     if (!blocking) return false
-    sayError(
+    sayError(() =>
       t().tracking.absences.blocksWork(
         absenceSpanText(blocking),
         absenceTypeLabel(blocking.absenceType),
@@ -1448,7 +1454,7 @@
     if (blockedByAbsence(span.start, span.end)) return
     const lock = lockFor(splitWall(wallAt(span.start, zone)).day)
     if (lock) {
-      say(t().tracking.entry.lockedBefore(lock))
+      say(() => t().tracking.entry.lockedBefore(lock))
       return
     }
     tracking = { target: { kind: 'manual', span }, anchor }
@@ -1491,11 +1497,11 @@
         // The refresh can lose the connection: say why nothing opens instead
         // of discarding the command silently (#218 review).
         if (!tracker) {
-          sayError(m.lane.noTracker)
+          sayError(() => m.lane.noTracker)
           return
         }
         if (tracker.needsLogin) {
-          sayError(m.lane.needsLoginToBook)
+          sayError(() => m.lane.needsLoginToBook)
           return
         }
         // The week shown is still the old one: no booking on it. The Calendar
@@ -1582,7 +1588,7 @@
           : visibleDays[0]
     const lock = lockFor(day)
     if (lock) {
-      say(t().tracking.entry.absencesLockedBefore(lock))
+      say(() => t().tracking.entry.absencesLockedBefore(lock))
       return
     }
     absenceOpen = null
@@ -1599,7 +1605,7 @@
     // the reload below reconciles whatever the new one holds.
     if (opening.epoch === loginEpoch && opening.login === (tracker?.email ?? null)) {
       absences = [...absences.filter((one) => one.id !== absence.id), absence]
-      say(bookedAbsenceText(absence))
+      say(() => bookedAbsenceText(absence))
     }
     reloadTracking()
   }
@@ -1647,7 +1653,7 @@
       void resync()
       return
     }
-    say(bookedText(result.entry, 'Booked', outcome?.deleted.length ?? 0), result.undo)
+    say(() => bookedText(result.entry, 'Booked', outcome?.deleted.length ?? 0), result.undo)
     // The reload below is newer than any pull begun before this answer, so
     // it reconciles from Clockodo instead of undoing it.
     reloadTracking()
@@ -1730,7 +1736,7 @@
       })
       return
     }
-    say(bookedText(result.entry, 'Updated', outcome?.deleted.length ?? 0), result.undo)
+    say(() => bookedText(result.entry, 'Updated', outcome?.deleted.length ?? 0), result.undo)
     void reloadTracking().then(() => {
       if (returnFocus) void focusEntry(result.entry.id)
     })
@@ -1785,7 +1791,7 @@
     entryWrites.deleted(entryId)
     if (tracking?.opening === opening) tracking = null
     choiceCache.invalidate()
-    say(m.toast.deletedEntry, undo)
+    say(() => m.toast.deletedEntry, undo)
     // The reload below is newer than any pull begun before this answer.
     reloadTracking()
   }
@@ -1888,10 +1894,10 @@
    * writable at all (only Subscriptions, say), or there is no Calendar. */
   const noWritableReason = () =>
     writableCalendars.length
-      ? m.toast.noneShown
+      ? () => m.toast.noneShown
       : calendars.length
-        ? m.toast.noneWritable
-        : m.toast.noAccount
+        ? () => m.toast.noneWritable
+        : () => m.toast.noAccount
 
   /** Opens a new Event's popover on the ghost. */
   function openNew(start: WallTime, end: WallTime, title = '', calendarId?: number) {
@@ -2027,7 +2033,7 @@
           ? saved.fields.start
           : saved.fields.start?.local.slice(0, 16),
       )
-      say(m.toast.saved(title), result.undo)
+      say(() => m.toast.saved(title), result.undo)
       if (mine === popoverSession()) closePopover()
     } catch (err) {
       if (mine === popoverSession()) {
@@ -2072,7 +2078,7 @@
    * every move already made has been sent. */
   async function turn(verb: 'undo' | 'redo', action?: number) {
     if (undoing) {
-      sayError(m.undo.running)
+      sayError(() => m.undo.running)
       return
     }
     undoing = true
@@ -2083,8 +2089,8 @@
       if (id === undefined) return
       const { outcome, changed } = await commands[verb](id, zone)
       if (changed) absorb(changed)
-      const { message, refused } = outcomeText(verb, outcome)
-      if (refused) sayError(message)
+      const message = () => outcomeText(verb, outcome).message
+      if (outcomeText(verb, outcome).refused) sayError(message)
       else say(message)
     } catch (err) {
       fail(err)
@@ -2138,10 +2144,10 @@
     const joins = action === 'join'
     try {
       await (joins ? commands.joinMeeting(id, zone) : commands.copyMeeting(id, zone))
-      if (!joins) say(m.toast.copiedLink)
+      if (!joins) say(() => m.toast.copiedLink)
     } catch (err) {
-      const reason = apiError(err).message
-      sayError(joins ? m.toast.openFailed(reason) : m.toast.copyFailed(reason))
+      const reason = messageOf(err)
+      sayError(() => (joins ? m.toast.openFailed(reason()) : m.toast.copyFailed(reason())))
     }
   }
 
@@ -2156,7 +2162,7 @@
         ? commands.retryPendingChange(changeId)
         : commands.discardPendingChange(changeId))
       closePopover()
-      say(how === 'retry' ? m.toast.retriedChange : m.toast.discardedChange)
+      say(() => (how === 'retry' ? m.toast.retriedChange : m.toast.discardedChange))
     } catch (err) {
       fail(err)
     } finally {
@@ -2253,7 +2259,7 @@
     // A drop never lands its start on a day that isn't drawn.
     if (!weekendDrawn && isWeekendDay(weekRule, start.slice(0, 10) as IsoDate)) {
       unmove(occurrence)
-      return say(m.toast.showWeekendFirst) ?? Promise.resolve()
+      return say(() => m.toast.showWeekendFirst) ?? Promise.resolve()
     }
     // A Series asks its scope at the card first (decision #8); the
     // preview stays drawn until the scope lands or is taken back.
@@ -2324,7 +2330,7 @@
   /** Deletes the Occurrence, asking first where more than its card goes or
    * the Meeting is someone else's; `reask` asks about an Invitation too. */
   function remove(occurrence: OccurrenceView, reask = false) {
-    if (!deletable(occurrence)) return say(readOnlyReason(occurrence))
+    if (!deletable(occurrence)) return say(() => readOnlyReason(occurrence))
     // A staged move's timer must not replace this Delete prompt.
     if (stagedTimer) clearTimeout(stagedTimer)
     if (staged) {
@@ -2451,7 +2457,7 @@
       (resize && isWeekendDay(weekRule, end.slice(0, 10) as IsoDate) && end.slice(11) !== '00:00'))
 
   function nudge(occurrence: OccurrenceView, startBy: number, endBy: number) {
-    if (!movable(occurrence)) return say(unmovable(occurrence))
+    if (!movable(occurrence)) return say(() => unmovable(occurrence))
     const now = shown.find((one) => key(one) === key(occurrence))
     const times = now && span(now)
     if (!times) return
@@ -2465,7 +2471,7 @@
     const end = resize ? shiftWall(times.end, endBy) : shiftWall(start, length)
     // A nudge never puts the Event on a day that isn't drawn; showing
     // the weekend first is the way there.
-    if (landsHidden(start, end, resize)) return say(m.toast.showWeekendFirst)
+    if (landsHidden(start, end, resize)) return say(() => m.toast.showWeekendFirst)
     // A fall-back resize can read its end before its start: refuse it.
     if (end <= start) return
     // The length a following move keeps: the real drawn span, not the wall
@@ -2840,7 +2846,7 @@
     // Only a move is covered by the exception: a copy (Ctrl) is new work.
     const alreadyOn = copy ? null : blockingAbsence(absences, entry.start, entry.end, zone)
     if (landsOn && landsOn.id !== alreadyOn?.id) {
-      sayError(
+      sayError(() =>
         t().tracking.absences.blocksMove(
           absenceSpanText(landsOn),
           absenceTypeLabel(landsOn.absenceType),
@@ -2860,7 +2866,7 @@
     }
     const lock = lockFor(splitWall(startWall).day)
     if (lock) {
-      say(t().tracking.entry.lockedBefore(lock))
+      say(() => t().tracking.entry.lockedBefore(lock))
       return
     }
     const prior: EntryEdit = {
@@ -2872,12 +2878,10 @@
       text: entry.text ?? '',
       zone,
     }
-    const overlapNote = (excludeId?: number) =>
-      overlapText(
-        advisoryEntries.filter((one) => one.id !== excludeId),
-        span.start,
-        span.end,
-      )
+    const withOverlap = (text: () => string, excludeId: number) => {
+      const others = advisoryEntries.filter((one) => one.id !== excludeId)
+      return () => [text(), overlapText(others, span.start, span.end)].filter(Boolean).join(' · ')
+    }
     try {
       if (copy) {
         // The copy is drawn while Clockodo books it, then settled by the
@@ -2904,8 +2908,10 @@
           zone,
         })
         // The copy is already in the lane: it must not overlap itself.
-        const note = overlapNote(result.entry.id)
-        say(bookedText(result.entry) + (note ? ` · ${note}` : ''), result.undo)
+        say(
+          withOverlap(() => bookedText(result.entry), result.entry.id),
+          result.undo,
+        )
       } else {
         const result = await commands.updateTimeEntry({
           ...prior,
@@ -2915,8 +2921,10 @@
         // Patch the lane from the returned entry at once: the reload
         // below may lag, and a queued drop re-reads from here (#126 review).
         entryWrites.replace(result.entry.id, result.entry)
-        const note = overlapNote(entry.id)
-        say(bookedText(result.entry, 'Updated') + (note ? ` · ${note}` : ''), result.undo)
+        say(
+          withOverlap(() => bookedText(result.entry, 'Updated'), entry.id),
+          result.undo,
+        )
       }
     } catch (err) {
       fail(err)
@@ -2955,7 +2963,7 @@
     const entry = entryById(id)
     if (!entry) return
     const reason = entryReason(entry)
-    if (reason) return say(entryReadOnlyText(reason))
+    if (reason) return say(() => entryReadOnlyText(reason))
     let placed: { start: string; end: string } | null
     const resizing = event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')
     if (resizing) {
@@ -2969,7 +2977,7 @@
         day = addDays(day, dir)
         if (!isWeekendDay(weekRule, day)) break
       }
-      if (!weekendDrawn && isWeekendDay(weekRule, day)) return say(m.toast.showWeekendFirst)
+      if (!weekendDrawn && isWeekendDay(weekRule, day)) return say(() => m.toast.showWeekendFirst)
       // Elapsed minutes between the two midnights: 23 or 25 hours across a
       // DST change, so the wall clock stays put (#513 review).
       const delta =
@@ -2980,7 +2988,7 @@
     } else {
       placed = moveEntry(entry, event.key === 'ArrowUp' ? -SNAP : SNAP, zone)
     }
-    if (!placed) return say(resizing ? m.lane.atLeast : m.lane.staysOnDay)
+    if (!placed) return say(() => (resizing ? m.lane.atLeast : m.lane.staysOnDay))
     writeEntrySpan(entry, placed)
   }
 
@@ -2991,13 +2999,13 @@
     const choice = entryChoiceOf(entry)
     if (!choice) return openEntry({ ...entry, ...span }, 'update', grid ?? null, entry)
     const lock = lockFor(wallClock(span.start, zone).day)
-    if (lock) return say(t().tracking.entry.lockedBefore(lock))
+    if (lock) return say(() => t().tracking.entry.lockedBefore(lock))
     // The same Absence rule as a drop (#513 review): a move or resize never
     // lands on a blocking Absence, except one the entry already overlaps.
     const landsOn = blockingAbsence(absences, span.start, span.end, zone)
     const alreadyOn = blockingAbsence(absences, entry.start, entry.end, zone)
     if (landsOn && landsOn.id !== alreadyOn?.id)
-      return sayError(
+      return sayError(() =>
         t().tracking.absences.blocksMove(
           absenceSpanText(landsOn),
           absenceTypeLabel(landsOn.absenceType),
@@ -3006,7 +3014,7 @@
     const id = entry.id
     let run = entrySpanRuns.get(id)
     // The drawn entry is the lost write's until the resync repaints it.
-    if (run?.lost) return say(m.lane.reloading)
+    if (run?.lost) return say(() => m.lane.reloading)
     if (!run) {
       run = { expected: timeEntrySnapshot(entry), span, queued: 0, lost: false }
       entrySpanRuns.set(id, run)
@@ -3034,7 +3042,7 @@
         if (--mine.queued > 0) return
         entrySpanRuns.delete(id)
         entryWrites.replace(id, result.entry)
-        say(bookedText(result.entry, 'Updated'), result.undo)
+        say(() => bookedText(result.entry, 'Updated'), result.undo)
         await reloadTracking()
       })
       .catch(async (err) => {
@@ -3344,7 +3352,7 @@
       const wanted = !current
       const kept = await commands.setAutostart(wanted)
       autostart = kept
-      say(
+      say(() =>
         kept === wanted
           ? kept
             ? m.toast.startsAtLogin
@@ -3509,7 +3517,11 @@
       // Read from the store, not a notification, so a Reminder shown
       // before a restart is still reachable (#374).
       stayOpen: true,
-      run: () => void listReminders(() => commands.recentReminders(zone), m.palette.noReminders),
+      run: () =>
+        void listReminders(
+          () => commands.recentReminders(zone),
+          () => m.palette.noReminders,
+        ),
     },
     ...(tracker
       ? [
@@ -3711,7 +3723,7 @@
   /** Lists Reminders in the palette: a tapped summary notification's, or
    * the recently shown ones. With none, says `none` if given and closes the
    * palette that asked. */
-  async function listReminders(load: () => Promise<ReminderView[]>, none?: string) {
+  async function listReminders(load: () => Promise<ReminderView[]>, none?: () => string) {
     const mine = ++paletteSession
     const asked = paletteQuery
     const shown = paletteList
@@ -4066,22 +4078,23 @@
         (change) => change.change === 'removed' || change.change === 'gone',
       )
       const failed = changes.filter((change) => change.change === 'failed')
-      const parts: string[] = []
+      const parts: (() => string)[] = []
       if (removed.length) {
-        parts.push(m.sync.deleted(removed.map((change) => change.name)))
+        parts.push(() => m.sync.deleted(removed.map((change) => change.name)))
       }
       if (failed.length) {
-        parts.push(m.sync.failed(failed.length))
+        parts.push(() => m.sync.failed(failed.length))
       }
       if (!parts.length) return
+      const message = () => parts.map((part) => part()).join('; ')
       clearTimeout(outcomeTimer)
       if (failed.length) {
         outcomeStatus = null
         outcomeTimer = undefined
-        sayError(parts.join('; '))
+        sayError(message)
         return
       }
-      outcomeStatus = parts.join('; ')
+      outcomeStatus = message
       outcomeTimer = outcomeStatus
         ? setTimeout(() => {
             outcomeStatus = null
@@ -4330,7 +4343,7 @@
   </header>
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if outcomeStatus}<p class="syncoutcome" role="status">{outcomeStatus}</p>{/if}
+  {#if outcomeStatus}<p class="syncoutcome" role="status">{outcomeStatus()}</p>{/if}
   {#if !weekendDrawn && hiddenOnly.length}
     <button class="weekendhint" onclick={() => setWeekend(true)}>
       {m.hiddenOnWeekend(hiddenOnly.length)}
@@ -4841,7 +4854,7 @@
       transition:fly={{ y: 12, duration: motion(180) }}
     >
       {#if toast.kind === 'error'}<strong class="toast-error-cue">{m.toast.error}</strong>{/if}
-      <span>{toast.message}</span>
+      <span>{toast.message()}</span>
       {#if toast.undo != null}
         {const action = $derived(toast.undo)}
         <button title={undoChord.label} onclick={() => turn('undo', action)}>{m.undo.undo}</button>

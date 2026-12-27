@@ -282,7 +282,7 @@ export interface EntryReadOnlyContext {
  * the words for the one error toast when one stopped the rest. */
 export interface CoveredOutcome {
   deleted: number[]
-  failure?: string
+  failure?: () => string
 }
 
 /** Words what the core said about the `covered` entries of a save. */
@@ -291,12 +291,13 @@ export function coveredOutcome(result: Booked, covered: number, edited: boolean)
   if (!failure) return { deleted }
   return {
     deleted,
-    failure: t().tracking.entry.coveredFailed(
-      edited,
-      failure.message.replace(/\.$/, ''),
-      deleted.length,
-      covered - deleted.length,
-    ),
+    failure: () =>
+      t().tracking.entry.coveredFailed(
+        edited,
+        failure.message.replace(/\.$/, ''),
+        deleted.length,
+        covered - deleted.length,
+      ),
   }
 }
 
