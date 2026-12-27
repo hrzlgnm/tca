@@ -4292,54 +4292,58 @@
       {/if}
       <span class="sronly" role="status">{syncAnnouncement}</span>
     </span>
-    {#if tracker}
-      <span class="viewswitch" role="group" aria-label={m.views.label} bind:this={viewSwitch}>
-        <button
-          aria-pressed={view === 'calendar'}
-          disabled={noCalendars}
-          onclick={() => setView('calendar')}
-        >
-          {m.views.calendar}
-        </button>
-        <button aria-pressed={view === 'combined'} onclick={() => setView('combined')}>
-          {m.views.combined}
-        </button>
-        <button
-          aria-pressed={view === 'entries'}
-          aria-describedby="time-entries-sync"
-          onclick={() => setView('entries')}
-        >
-          {m.views.entries}
-          <span class="syncmark" aria-hidden="true">
-            {#if sync.timeTracking}<Spinner size="10px" />{/if}
+    <!-- The view switch, weekly total, Absence and Commands: one group, so a
+         narrow window moves them off the Calendar names' row together. -->
+    <div class="controls">
+      {#if tracker}
+        <span class="viewswitch" role="group" aria-label={m.views.label} bind:this={viewSwitch}>
+          <button
+            aria-pressed={view === 'calendar'}
+            disabled={noCalendars}
+            onclick={() => setView('calendar')}
+          >
+            {m.views.calendar}
+          </button>
+          <button aria-pressed={view === 'combined'} onclick={() => setView('combined')}>
+            {m.views.combined}
+          </button>
+          <button
+            aria-pressed={view === 'entries'}
+            aria-describedby="time-entries-sync"
+            onclick={() => setView('entries')}
+          >
+            {m.views.entries}
+            <span class="syncmark" aria-hidden="true">
+              {#if sync.timeTracking}<Spinner size="10px" />{/if}
+            </span>
+          </button>
+          <span class="sronly" id="time-entries-sync">
+            {sync.timeTracking ? m.sync.tracking : ''}
           </span>
-        </button>
-        <span class="sronly" id="time-entries-sync">
-          {sync.timeTracking ? m.sync.tracking : ''}
         </span>
-      </span>
-    {/if}
-    {#if summary}
-      <span class="weeksummary" title={summary.label}>
-        <span class="sronly">{summary.label}</span>
-        <span aria-hidden="true">{summary.text}</span>
-      </span>
-    {/if}
-    {#if absenceBookable}
-      <button
-        class="book-absence"
-        aria-label={m.bookAbsence}
-        title="{m.bookAbsence} (a)"
-        onclick={(event) => bookAbsenceNow(event.currentTarget)}
-      >
-        <span aria-hidden="true"><Icon path={mdiAirplaneTakeoff} /></span>
-        <span class="word">{m.absence}</span>
+      {/if}
+      {#if summary}
+        <span class="weeksummary" title={summary.label}>
+          <span class="sronly">{summary.label}</span>
+          <span aria-hidden="true">{summary.text}</span>
+        </span>
+      {/if}
+      {#if absenceBookable}
+        <button
+          class="book-absence"
+          aria-label={m.bookAbsence}
+          title="{m.bookAbsence} (a)"
+          onclick={(event) => bookAbsenceNow(event.currentTarget)}
+        >
+          <span aria-hidden="true"><Icon path={mdiAirplaneTakeoff} /></span>
+          <span class="word">{m.absence}</span>
+        </button>
+      {/if}
+      <button class="cmd" bind:this={commandsButton} onclick={openPalette}>
+        <kbd>Ctrl K</kbd>
+        {m.commands}
       </button>
-    {/if}
-    <button class="cmd" bind:this={commandsButton} onclick={openPalette}>
-      <kbd>Ctrl K</kbd>
-      {m.commands}
-    </button>
+    </div>
   </header>
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -5076,8 +5080,9 @@
 
   header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 20px;
+    gap: 6px 20px;
     padding: 18px 24px 6px;
     position: relative;
   }
@@ -5164,11 +5169,10 @@
     color: #fff;
     font-weight: 600;
   }
-  /* A narrow window shortens Calendar names rather than wrapping them. */
   .legend {
-    /* Fills the middle, pinning the Commands button to the right edge, and
-       gives up its width before the syncing indicator does. */
-    flex: 1 1 0;
+    /* Fills the middle, pinning the controls to the right edge. With less
+       than this left beside them, the controls move to the next row. */
+    flex: 1 1 16em;
     display: flex;
     /* Wraps onto more rows rather than hiding names: each one is a toggle. */
     flex-wrap: wrap;
@@ -5179,6 +5183,10 @@
     list-style: none;
     margin: 0;
     padding: 0;
+  }
+  /* A single name, or none, needs only its own width. */
+  .legend:not(:has(> li + li)) {
+    flex-basis: auto;
   }
   .legend li {
     display: flex;
@@ -5242,6 +5250,14 @@
     vertical-align: 1px;
     padding: 0;
   }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: inherit;
+    margin-left: auto;
+  }
   .cmd,
   .book-absence {
     flex: none;
@@ -5264,7 +5280,7 @@
    * stays as reachable as without it (#615). */
   @media (max-width: 1100px) {
     header {
-      gap: 10px;
+      column-gap: 10px;
     }
     .book-absence .word {
       display: none;
@@ -5309,10 +5325,12 @@
     align-items: center;
     justify-content: flex-end;
     gap: 4px;
-    /* Room for the spinner and "12 of 12 Calendars" even while empty, so the
-       legend never reflows; it only shrinks once the legend has none left. */
-    flex: 0 1 9em;
-    min-width: 0;
+    /* Room for the spinner and "12 of 12 Calendars" even while empty, so a
+       sync never reflows the header; the height matters once the slot has
+       a row to itself. */
+    flex: none;
+    width: 9em;
+    min-height: 1lh;
     overflow: hidden;
     text-align: end;
     white-space: nowrap;
@@ -6095,13 +6113,9 @@
     border-radius: 9px;
   }
   .weeksummary {
-    min-width: 0;
-    overflow: hidden;
     color: var(--fg);
     font-size: 12px;
     font-variant-numeric: tabular-nums;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .viewswitch button {
     display: inline-flex;
