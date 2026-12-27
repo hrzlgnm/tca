@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type {
   AbsenceView,
   CalendarView,
+  OccurrenceDetail,
   OccurrenceView,
   TimeEntryView,
   TimeTrackerStatus,
@@ -191,7 +192,14 @@ test('a copy keeps the fields of the Event, but no attendees and no repeat', asy
     { occurrences: [dentist] },
     {
       get_occurrence: () =>
-        aDetail(dentist, { location: 'Main St 1', description: 'Bring the card', reminders: [15] }),
+        aDetail(dentist, {
+          location: 'Main St 1',
+          description: 'Bring the card',
+          reminders: [15],
+          attendees: [
+            { address: 'bob@example.org', name: 'Bob', partstat: 'accepted', isOrganizer: false },
+          ] as unknown as OccurrenceDetail['attendees'],
+        }),
     },
   )
   render(WeekView, { zone: 'UTC' })
@@ -426,14 +434,127 @@ test('a paste onto the hidden weekend is refused', async () => {
   expect(created()).toEqual([])
 })
 
-test('the toast undoes a paste', async () => {
-  serve({ occurrences: [standup()] }, { undo_action: () => new Promise(() => {}) })
+test('the toast and Ctrl+Z undo a paste', async () => {
+  const undo = { id: 1, kind: 'create', title: 'Standup', reversible: true }
+  serve(
+    { occurrences: [standup()] },
+    {
+      undo: { outcome: { outcome: 'done', action: undo, notifies: false }, changed: null },
+      get_undo_state: { undo, redo: null },
+    },
+  )
   render(WeekView, { zone: 'UTC' })
   await selectEvent(/Standup/)
   await press('c')
   await press('v')
   await says('Pasted')
-  expect((await findToast()).querySelector('button')?.textContent).toBe('Undo')
+  await fireEvent.click(within(await findToast()).getByRole('button', { name: 'Undo' }))
+  await waitFor(() => expect(core.calls('undo')).toHaveLength(1))
+  // The paste's own action, as the core numbered it.
+  expect(Object.values(core.calls('undo')[0][1] as Args)).toContain(1)
+  await says('Undid create “Standup”')
+  await press('z')
+  await waitFor(() => expect(core.calls('undo')).toHaveLength(2))
+})
+
+test('a paste still works once the original is gone', async () => {
+  const original = standup()
+  serve(
+    { occurrences: [original] },
+    { delete_event: () => ({ upserted: [], removed: [original.id] }) },
+  )
+  render(WeekView, { zone: 'UTC' })
+  await selectEvent(/Standup/)
+  await press('c')
+  await says('Copied')
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  await says('Deleted')
+  await press('v')
+  await waitFor(() => expect(created()).toMatchObject([{ title: 'Standup' }]))
+})
+
+test('a paste waiting for a copy that fails pastes nothing', async () => {
+  let refuse!: () => void
+  const gate = new Promise<void>((resolve) => (refuse = resolve))
+  let reads = 0
+  serve(
+    { occurrences: [standup()] },
+    {
+      get_occurrence: () => {
+        if (!reads++) return aDetail(standup())
+        return gate.then(() => {
+          throw { kind: 'internal', message: 'detail boom' }
+        })
+      },
+    },
+  )
+  render(WeekView, { zone: 'UTC' })
+  await selectEvent(/Standup/)
+  await press('c')
+  await says('Copied')
+  await press('c')
+  await press('v')
+  refuse()
+  await says('detail boom')
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(created()).toEqual([])
+  // The earlier copy is still there for the next one.
+  await press('v')
+  await waitFor(() => expect(created()).toHaveLength(1))
+})
+
+test('the chords stand down in the popover and the week picker', async () => {
+  serve({ occurrences: [standup()] })
+  render(WeekView, { zone: 'UTC' })
+  await selectEvent(/Standup/)
+  await press('c')
+  await says('Copied')
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: /Standup/ })
+  expect(await press('v', {}, popover)).toBe(true)
+  await fireEvent.keyDown(within(popover).getByLabelText('Title'), { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await fireEvent.keyDown(window, { key: 'm' })
+  await screen.findByRole('dialog', { name: 'Pick a week' })
+  await press('v')
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(created()).toEqual([])
+})
+
+test('a paste in another week checks the Absences of the week it lands in', async () => {
+  const sick: AbsenceView = {
+    id: 5,
+    startDate: '2026-12-16',
+    endDate: '2026-12-16',
+    absenceType: 4,
+    status: 'approved',
+    halfDay: false,
+  }
+  serve(
+    { entries: [mockups], tracker: ada },
+    {
+      get_time_tracking_range: (args: Args) => {
+        const { fromDate, toDate } = (args as { query: Record<string, string> }).query
+        const here = fromDate <= '2026-12-16' && '2026-12-16' <= toDate
+        return {
+          timeEntries: here ? [mockups] : [],
+          absences: here ? [sick] : [],
+          nonbusinessDays: [],
+          targets: [],
+        }
+      },
+    },
+  )
+  render(WeekView, { zone: 'UTC' })
+  const run = await focusEntry(/Mockups/)
+  await press('c')
+  await says('Copied')
+  run.blur()
+  await fireEvent.keyDown(window, { key: 'l' })
+  await waitFor(() => expect(document.querySelector('button.ad.absence')).toBeNull())
+  await press('v')
+  expect((await screen.findByRole('alert')).textContent).toMatch(/Dec 16|16 Dec/)
+  expect(bookings()).toEqual([])
 })
 
 test('the palette copies and pastes, naming the item, once there is one', async () => {

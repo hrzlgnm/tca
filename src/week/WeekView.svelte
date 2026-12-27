@@ -1612,17 +1612,9 @@
     // drop the draft, and let an uncertain booking be sent again.
     if (bookingAbsence) return
     const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
-    const selectedSpan = selected ? span(selected) : null
-    const selectedDay = selected
-      ? typeof selected.start === 'string'
-        ? selected.start.slice(0, 10)
-        : selectedSpan
-          ? splitWall(selectedSpan.start).day
-          : null
-      : null
     const day =
-      selectedDay && visibleDays.includes(selectedDay as IsoDate)
-        ? (selectedDay as IsoDate)
+      selectedDay && visibleDays.includes(selectedDay)
+        ? selectedDay
         : visibleDays.includes(clock.day)
           ? clock.day
           : visibleDays[0]
@@ -2453,17 +2445,26 @@
     | { kind: 'entry'; entry: TimeEntryView }
   )
   let copied = $state.raw<Copied | null>(null)
-  /** Copies settle in the order they were made, and a paste waits for them. */
-  let copying: Promise<void> = Promise.resolve()
+  /** The copies still being read, settled in the order they were made: a paste
+   * waits for them, and learns whether the last one succeeded. */
+  let copying: Promise<boolean> | null = null
   function settleCopy(read: Promise<Copied>) {
     const settle = read.then(
       (item) => () => {
         copied = item
         say(() => m.toast.copied(item.title))
+        return true
       },
-      (err: unknown) => () => fail(err),
+      (err: unknown) => () => {
+        fail(err)
+        return false
+      },
     )
-    copying = copying.then(async () => (await settle)())
+    const mine = Promise.resolve(copying).then(async () => (await settle)())
+    copying = mine
+    void mine.then(() => {
+      if (copying === mine) copying = null
+    })
   }
   function copyEvent(occurrence: OccurrenceView) {
     const { title } = occurrence
@@ -2502,9 +2503,10 @@
 
   /** What the last paste selected: the paste after it may select its own. */
   let pastedKey: string | null = null
-  /** Tells later whether the view, the selection and the focus are still where they are
-   * now, so a paste never takes them from where the user moved them. */
-  function holdSelection() {
+  /** Watches the view, the selection and the focus from now on. The answer
+   * says whether they are still the paste's to move, not where the user moved
+   * them meanwhile. */
+  function watchSelection() {
     const [chosen, focus, left] = [selectedKey, document.activeElement, view]
     return () => {
       const active = document.activeElement as HTMLElement | null
@@ -2520,28 +2522,39 @@
   }
 
   /** Pastes the copied item where the pointer is, else at its own time of day
-   * on the day of the selection, or today. `beside` is the focused Time
-   * entry, if any; the palette has no pointer to go by. */
-  async function paste(beside: TimeEntryView | null, byPointer: boolean) {
+   * on the day of the selection, or today. The palette has no pointer to go
+   * by. */
+  async function paste(focused: TimeEntryView | null, byPointer: boolean) {
     // Everything the key press meant is read now: a copy may still be loading.
-    const at = byPointer && pointer ? pointAt(pointer.x, pointer.y, Math.floor) : null
-    const slot = pointer?.over === 'grid' ? at : null
-    const day = beside ? entryDay(beside) : (selectedDay ?? today)
-    const untouched = holdSelection()
-    await copying
+    const pointed = byPointer && pointer ? pointAt(pointer.x, pointer.y, Math.floor) : null
+    const slot = pointer?.over === 'grid' ? pointed : null
+    const day = focused ? entryDay(focused) : (selectedDay ?? today)
+    const week = days
+    const untouched = watchSelection()
+    // The copy this paste was for failed, and said so: an older one is not
+    // what was asked for.
+    if (copying && !(await copying)) return
     const item = copied
     if (!item) return
+    /** Shows the week the paste lands in, unless the user has gone to another
+     * since: nothing is pasted out of sight. Says whether it moved. */
+    const showWeekOf = (target: IsoDate) => {
+      if (days !== week || days.includes(target)) return false
+      anchor = target
+      return true
+    }
     if (item.kind === 'event') {
       if (view === 'entries') return say(() => m.toast.eventsNotShown(m.views.combined))
       const times = span(item.occurrence)
       const start = times && (slot ?? wallTime(day, splitWall(times.start).minutes))
-      const onDay = start ? splitWall(start).day : at ? splitWall(at).day : day
-      if (!reveal(onDay)) return
+      const onDay = start ? splitWall(start).day : pointed ? splitWall(pointed).day : day
+      if (hiddenWeekend(onDay)) return
       const own = item.occurrence.id.calendarId
       const calendarId = writableCalendars.some((one) => one.id === own)
         ? own
         : defaultCalendars[0]?.id
       if (calendarId === undefined) return say(noWritableReason())
+      showWeekOf(onDay)
       const placed = start
         ? endsOf(start, times.length)
         : { allDay: true, start: onDay, end: addDays(onDay, allDayLength(item.occurrence)) }
@@ -2569,8 +2582,13 @@
     if (splitWall(wallAt(end, zone)).day !== onDay) return say(() => m.lane.staysOnDay)
     const lock = lockFor(onDay)
     if (lock) return say(() => t().tracking.entry.lockedBefore(lock))
+    if (hiddenWeekend(onDay)) return
+    if (showWeekOf(onDay)) {
+      // Only the shown week's Absences are known: read the new one's first.
+      await tick()
+      await reloadTracking()
+    }
     if (blockedByAbsence(start, end)) return
-    if (!reveal(onDay)) return
     const choice = entryChoiceOf(entry)
     if (!choice) return openEntry({ ...entry, start, end }, 'create', grid ?? null, entry)
     const booked = await bookCopy(entry, choice, { start, end })
@@ -2581,14 +2599,10 @@
     document.querySelector<HTMLElement>(`[data-key="${pastedKey}"]`)?.focus()
   }
 
-  /** Shows the week of a day about to be pasted on, or says why it can't be
-   * seen: nothing is pasted out of sight. */
-  function reveal(day: IsoDate): boolean {
-    if (!weekendDrawn && isWeekendDay(weekRule, day)) {
-      say(() => m.toast.showWeekendFirst)
-      return false
-    }
-    if (!days.includes(day)) anchor = day
+  /** Refuses a paste onto a weekend day that isn't drawn, saying so. */
+  function hiddenWeekend(day: IsoDate): boolean {
+    if (weekendDrawn || !isWeekendDay(weekRule, day)) return false
+    say(() => m.toast.showWeekendFirst)
     return true
   }
   const allDayLength = ({ start, end }: OccurrenceView) =>
@@ -3086,7 +3100,7 @@
       await resync()
       return
     }
-    // A drop is a booking or an edit too: the next dialog reads again.
+    // A drop is an edit too: the next dialog reads again.
     choiceCache.invalidate()
     // Awaited: a queued second drop re-reads the entry as this one
     // left it, never the stale pre-move fields (#126 review).
