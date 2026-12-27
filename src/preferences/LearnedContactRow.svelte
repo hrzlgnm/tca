@@ -100,17 +100,19 @@
       <button type="button" class="quiet delete" aria-label={m.delete(label)} onclick={remove}>
         {t().common.delete}
       </button>
-      {#if contact.edited}<span class="badge">{m.edited}</span>{/if}
+      {#if contact.edited}<span class="badge">{m.edited}</span>
+      {:else}<span class="badge unused" data-word={m.edited} aria-hidden="true"></span>{/if}
     </fieldset>
   </form>
   {#if failure}<p class="error" role="alert">{failure.message}</p>{/if}
 </li>
 
 <style>
-  /* The last column holds the badge, kept free without one so that every
-     row's fields line up. */
+  /* The last column holds the badge, as wide as its word in the language
+     shown. A row without one reserves that width, so that every row's
+     fields line up. */
   fieldset {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto 3.5rem;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto auto;
     align-items: end;
   }
   label {
@@ -121,5 +123,9 @@
   }
   .badge {
     line-height: 32px;
+  }
+  .unused::before {
+    content: attr(data-word);
+    visibility: hidden;
   }
 </style>

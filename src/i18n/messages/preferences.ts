@@ -65,7 +65,7 @@ export const de: typeof en = {
   language: {
     title: 'Sprache',
     names: { system: 'System', en: 'English', de: 'Deutsch' },
-    help: 'Für das Fenster, die Taskleiste und die Schaltflächen in Benachrichtigungen. „System“ folgt der Sprache deines Betriebssystems.',
+    help: 'Für das Fenster, das Tray-Symbol und die Schaltflächen in Benachrichtigungen. „System“ folgt der Sprache deines Betriebssystems.',
   },
   sound: {
     title: 'Erinnerungen',
