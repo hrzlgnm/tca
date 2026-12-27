@@ -29,6 +29,7 @@
   import { cubicOut } from 'svelte/easing'
   import { fade, fly } from 'svelte/transition'
   import { motion } from '../shared/motion'
+  import '../shared/key-badge.css'
 
   let {
     commands,
@@ -195,7 +196,7 @@
           </svg>
           <span class="label">{command.label}</span>
         </span>
-        {#if command.shortcut}<kbd>{command.shortcut.label}</kbd>{/if}
+        {#if command.shortcut}<kbd class="key-badge">{command.shortcut.label}</kbd>{/if}
       </li>
     {/each}
   </ul>
@@ -295,17 +296,5 @@
   }
   .empty:not(:empty) {
     padding: 9px 12px;
-  }
-  kbd {
-    /* The shortcut never shrinks away while a long label truncates. */
-    flex: none;
-    font:
-      500 10.5px var(--font),
-      ui-monospace,
-      monospace;
-    padding: 2px 5px;
-    border-radius: 5px;
-    border: 1px solid var(--line2);
-    color: var(--muted);
   }
 </style>
