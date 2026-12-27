@@ -3770,6 +3770,43 @@ test('a fall-back Event duplicated to tomorrow keeps its real length', async () 
   expect(args.event).toMatchObject({ start: '2026-10-26T02:30', end: '2026-10-26T03:15' })
 })
 
+test('duplicating a Private Event keeps it Private, with its other fields', async () => {
+  const dentist = standup({
+    class: 'private',
+    transparency: 'free',
+    categories: ['Health', 'Family'],
+  })
+  const sent = serve([dentist], {
+    get_occurrence: () =>
+      aDetail(dentist, {
+        location: 'Main St 1',
+        description: 'Bring the card',
+        reminders: [15, 60],
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: '/' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'Duplicate' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() => expect(sent.filter(([cmd]) => cmd === 'create_event')).toHaveLength(1))
+  const [, args] = sent.find(([cmd]) => cmd === 'create_event')!
+  expect(args.event).toEqual({
+    calendarId: 1,
+    title: 'Standup',
+    location: 'Main St 1',
+    description: 'Bring the card',
+    categories: ['Health', 'Family'],
+    class: 'private',
+    transparency: 'free',
+    reminders: [15, 60],
+    start: '2026-12-17T09:00',
+    end: '2026-12-17T09:15',
+  })
+})
+
 test('on a Series first Occurrence only this one and all are offered', async () => {
   const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
     id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },

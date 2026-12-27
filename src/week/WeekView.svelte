@@ -2394,13 +2394,19 @@
     }
     commands
       .getOccurrence(occurrence.id, zone)
-      .then((detail) =>
-        create(() => m.toast.duplicated(occurrence.title), {
+      .then((detail) => {
+        const { categories, class: eventClass, transparency } = detail.occurrence
+        return create(() => m.toast.duplicated(occurrence.title), {
           ...event,
           ...(detail.location ? { location: detail.location } : {}),
           ...(detail.description ? { description: detail.description } : {}),
-        }),
-      )
+          ...(categories.length ? { categories } : {}),
+          // An absent class reads as Public: a Private Event's copy must name it.
+          ...(eventClass !== 'public' ? { class: eventClass } : {}),
+          ...(transparency !== 'busy' ? { transparency } : {}),
+          ...(detail.reminders.length ? { reminders: detail.reminders } : {}),
+        })
+      })
       .catch(fail)
   }
 
