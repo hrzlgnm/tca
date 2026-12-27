@@ -53,15 +53,33 @@ impl TrayState {
     }
 }
 
+/// The menu's items, kept to relabel them.
+struct TrayItems {
+    show: MenuItem<Wry>,
+    status: MenuItem<Wry>,
+    sync: MenuItem<Wry>,
+    quit: MenuItem<Wry>,
+}
+
+impl TrayItems {
+    fn new(app: &tauri::App, state: TrayState) -> tauri::Result<Self> {
+        let language = state.language;
+        let item = |id, text, enabled| MenuItem::with_id(app, id, text, enabled, None::<&str>);
+        Ok(Self {
+            show: item(SHOW_ID, language.tray_open(), true)?,
+            status: item(STATUS_ID, state.status(), false)?,
+            sync: item(SYNC_ID, language.tray_sync_now(), true)?,
+            quit: item(QUIT_ID, language.tray_quit(), true)?,
+        })
+    }
+}
+
 /// The tray's live pieces, managed on the app so a sync can report its
 /// activity and a language change can relabel them.
 pub struct TrayStatus {
     app: AppHandle,
     state: Mutex<TrayState>,
-    show: MenuItem<Wry>,
-    status: MenuItem<Wry>,
-    sync: MenuItem<Wry>,
-    quit: MenuItem<Wry>,
+    items: TrayItems,
     tray: TrayIcon<Wry>,
 }
 
@@ -91,10 +109,10 @@ impl TrayStatus {
 
     fn show_state(&self) {
         let state = *lock(&self.state);
-        let _ = self.show.set_text(state.language.tray_open());
-        let _ = self.status.set_text(state.status());
-        let _ = self.sync.set_text(state.language.tray_sync_now());
-        let _ = self.quit.set_text(state.language.tray_quit());
+        let _ = self.items.show.set_text(state.language.tray_open());
+        let _ = self.items.status.set_text(state.status());
+        let _ = self.items.sync.set_text(state.language.tray_sync_now());
+        let _ = self.items.quit.set_text(state.language.tray_quit());
         set_tooltip(&self.tray, &state.tooltip());
     }
 }
@@ -119,18 +137,13 @@ pub fn start(app: &tauri::App, display_name: &'static str) -> tauri::Result<()> 
         language: language::current(app.handle()),
         syncing: false,
     };
-    let language = state.language;
-    let item = |id, text, enabled| MenuItem::with_id(app, id, text, enabled, None::<&str>);
-    let show = item(SHOW_ID, language.tray_open(), true)?;
-    let status = item(STATUS_ID, state.status(), false)?;
-    let sync = item(SYNC_ID, language.tray_sync_now(), true)?;
-    let quit = item(QUIT_ID, language.tray_quit(), true)?;
+    let items = TrayItems::new(app, state)?;
     let menu = MenuBuilder::new(app)
-        .item(&show)
-        .item(&status)
-        .item(&sync)
+        .item(&items.show)
+        .item(&items.status)
+        .item(&items.sync)
         .separator()
-        .item(&quit)
+        .item(&items.quit)
         .build()?;
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
@@ -173,10 +186,7 @@ pub fn start(app: &tauri::App, display_name: &'static str) -> tauri::Result<()> 
     app.manage(TrayStatus {
         app: app.handle().clone(),
         state: Mutex::new(state),
-        show,
-        status,
-        sync,
-        quit,
+        items,
         tray,
     });
     Ok(())
