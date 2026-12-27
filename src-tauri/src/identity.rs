@@ -9,6 +9,13 @@ pub const RELEASE_IDENTIFIER: &str = "com.github.hrzlgnm.tca";
 /// release Store.
 pub const DEV_IDENTIFIER: &str = "com.github.hrzlgnm.tca.dev";
 
+/// The running app's version: the one logged at startup and bumped by
+/// release-please.
+#[tauri::command]
+pub fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_owned()
+}
+
 /// Maps build provenance to the effective identifier. `is_dev_build` is the
 /// `dev` cfg alias `tauri-build` sets unless the Tauri CLI's release pipeline
 /// enabled the `custom-protocol` feature: `tauri dev` (any profile) and plain
@@ -111,6 +118,20 @@ mod tests {
         assert!(
             config.contains(&format!("\"title\": \"{}\"", display_name(false))),
             "tauri.conf.json must keep declaring the release display name"
+        );
+    }
+
+    #[test]
+    fn app_version_agrees_with_the_configured_version() {
+        let version = get_app_version();
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+        assert!(!version.is_empty());
+        let config =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json"))
+                .expect("tauri.conf.json loads");
+        assert!(
+            config.contains(&format!("\"version\": \"{version}\"")),
+            "tauri.conf.json must declare the package's version"
         );
     }
 
