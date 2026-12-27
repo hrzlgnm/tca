@@ -3807,6 +3807,22 @@ test('duplicating a Private Event keeps it Private, with its other fields', asyn
   })
 })
 
+test('duplicating an Event keeps a Category written over two lines, on one', async () => {
+  // The core reads an escaped newline from the server, but writes none.
+  const odd = standup({ categories: ['Health\nCare', 'Family'] })
+  const sent = serve([odd])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: '/' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'Duplicate' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() => expect(sent.filter(([cmd]) => cmd === 'create_event')).toHaveLength(1))
+  const [, args] = sent.find(([cmd]) => cmd === 'create_event')!
+  expect(args.event).toMatchObject({ categories: ['Health Care', 'Family'] })
+})
+
 test('on a Series first Occurrence only this one and all are offered', async () => {
   const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
     id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },

@@ -6225,7 +6225,7 @@ fn parse_relative_trigger(text: &str) -> Option<i64> {
     let text = text.trim();
     let before = text.starts_with('-');
     let body = text.trim_start_matches(['-', '+']);
-    let body = body.strip_prefix("PT").or_else(|| body.strip_prefix("P"))?;
+    let body = body.strip_prefix('P')?;
     let mut minutes = 0i64;
     let mut number = String::new();
     for ch in body.chars() {
@@ -6233,9 +6233,14 @@ fn parse_relative_trigger(text: &str) -> Option<i64> {
             number.push(ch);
             continue;
         }
+        // Between the days and the time: `P1DT1H`.
+        if ch == 'T' && number.is_empty() {
+            continue;
+        }
         let value = number.parse::<i64>().ok()?;
         number.clear();
         match ch {
+            'W' => minutes += value * 7 * 1440,
             'D' => minutes += value * 1440,
             'H' => minutes += value * 60,
             'M' => minutes += value,
@@ -6458,6 +6463,32 @@ END:VEVENT\r\n",
         );
         // Five minutes before the end of the hour is 55 after the start.
         assert_eq!(one.reminder_offsets(""), vec![-55]);
+    }
+
+    #[test]
+    fn an_alarm_reads_days_with_a_time_and_weeks() {
+        let offsets = |trigger: &str| {
+            event(&format!(
+                "BEGIN:VEVENT\r\n\
+UID:long@tca\r\n\
+DTSTAMP:20260101T000000Z\r\n\
+DTSTART:20261214T140000Z\r\n\
+DTEND:20261214T150000Z\r\n\
+BEGIN:VALARM\r\n\
+ACTION:DISPLAY\r\n\
+TRIGGER:{trigger}\r\n\
+END:VALARM\r\n\
+END:VEVENT\r\n"
+            ))
+            .reminder_offsets("")
+        };
+        assert_eq!(offsets("-P1DT1H"), vec![1500]);
+        assert_eq!(offsets("-P1DT1H30M"), vec![1530]);
+        assert_eq!(offsets("-P1W"), vec![10080]);
+        assert_eq!(offsets("-P1D"), vec![1440]);
+        assert_eq!(offsets("-PT15M"), vec![15]);
+        // An absolute trigger is no offset.
+        assert_eq!(offsets("20261214T130000Z"), Vec::<i64>::new());
     }
 
     #[test]

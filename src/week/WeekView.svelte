@@ -2400,7 +2400,10 @@
           ...event,
           ...(detail.location ? { location: detail.location } : {}),
           ...(detail.description ? { description: detail.description } : {}),
-          ...(categories.length ? { categories } : {}),
+          // One line each: the core reads a newline in a Category but writes none.
+          ...(categories.length
+            ? { categories: categories.map((one) => one.replace(/\p{Cc}+/gu, ' ')) }
+            : {}),
           // An absent class reads as Public: a Private Event's copy must name it.
           ...(eventClass !== 'public' ? { class: eventClass } : {}),
           ...(transparency !== 'busy' ? { transparency } : {}),
