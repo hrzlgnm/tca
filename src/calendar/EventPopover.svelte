@@ -1224,7 +1224,8 @@
 
   /** The save with its scope known. Moving a Series by days moves its
    * weekdays along, so one shown as every workday sends that rule again to
-   * stay Monday to Friday; "this one" moves no rule. */
+   * stay Monday to Friday. "This one" moves no rule, and whole weeks move
+   * no weekday: the core then moves the rule's end date along. */
   function keepingWorkdays(saved: Saved): Saved {
     const rule = repeatRule()
     if (
@@ -1233,7 +1234,7 @@
       saved.fields.recurrence ||
       repeatFreq !== 'workdays' ||
       !rule ||
-      day === splitWall(draft.start).day
+      pendingDayShift === 0
     )
       return saved
     return { ...saved, fields: { ...saved.fields, recurrence: { action: 'set', rule } } }

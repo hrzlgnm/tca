@@ -4713,6 +4713,26 @@ test('a weekend start the core refuses reads the same, and keeps the popover ope
 })
 
 test.each([
+  ['All', /All/],
+  ['This and following', /This and following/],
+] as const)(
+  'a workday Series moved by a whole week leaves its rule alone: %s',
+  async (_, scope) => {
+    // The end date moves along in the core; sent again, it would stay behind.
+    const { popover, sent } = await openRepeating(
+      { ...WORKDAY_RULE, end: { kind: 'until', date: '2026-12-18' } },
+      'Every workday',
+    )
+    await fireEvent.input(within(popover).getByLabelText('Day'), {
+      target: { value: '2026-12-23' },
+    })
+    await saveAt(popover, scope)
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0][1].fields).toEqual({ start: '2026-12-23T09:00', end: '2026-12-23T10:00' })
+  },
+)
+
+test.each([
   ['All', /All/, true],
   ['This and following', /This and following/, true],
   ['This one', /This one/, false],
