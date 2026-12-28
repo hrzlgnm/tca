@@ -2683,6 +2683,12 @@ pub fn discard_pending_change(store: &mut Store, change_id: i64) -> Result<i64, 
         // it must not reverse what happened to the Event since (a reverted
         // Delete no longer owns the Event's tombstone).
         store.remove_change(change.id)?;
+    } else if change.kind == "reply" && change.state == ChangeState::Pending {
+        // Answering again takes over the failed Reply's change: whoever
+        // discards that failure has not seen the new answer.
+        return Err(ApiError::validation(
+            "a newer answer has replaced the Reply that failed",
+        ));
     } else {
         pending::refuse_half_rejoined(store, &change).map_err(pending_error)?;
         pending::discard_change(store, change.id).map_err(pending_error)?;

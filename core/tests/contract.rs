@@ -2967,6 +2967,29 @@ fn a_discarded_failed_reply_leaves_the_servers_answer() {
 }
 
 #[test]
+fn discarding_a_failed_reply_never_drops_the_answer_that_replaced_it() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let invite = id(f.cal, "invite@tca", None);
+    let answer = |store: &mut Store, partstat| {
+        contract::reply_event(store, &invite, partstat, Scope::All, "UTC").unwrap();
+        store.pending_changes().unwrap()[0].id
+    };
+    let failed = answer(&mut f.store, contract::Partstat::Declined);
+    f.store
+        .mark_conflict(failed, pending::REPLY_REFUSED)
+        .unwrap();
+    let newer = answer(&mut f.store, contract::Partstat::Accepted);
+    assert_eq!(newer, failed, "it takes over the same change");
+
+    let err = contract::discard_pending_change(&mut f.store, failed.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    let left = f.store.pending_changes().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].intent["partstat"], "ACCEPTED");
+}
+
+#[test]
 fn a_scoped_reply_to_an_invitation_without_a_primary_reads_as_pending() {
     let f = fixture();
     let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
