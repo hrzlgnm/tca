@@ -1929,6 +1929,7 @@ fn no_longer_applies(err: &ReplayError) -> &'static str {
             | EditError::SeriesKindChange
             | EditError::BadRecurrence
             | EditError::RecurrenceBeforeStart
+            | EditError::WorkdaysFromWeekend
             | EditError::RecurrenceOnOccurrence
             | EditError::UnsupportedRuleShift => pending::EDIT_NO_LONGER_APPLIES,
         },

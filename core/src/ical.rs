@@ -464,6 +464,9 @@ pub enum RecurrenceProblem {
     Weekdays,
     Count,
     Until,
+    /// Every workday, on an Event that starts on a Saturday or Sunday: a
+    /// Series' start always occurs, whether or not its rule names the day.
+    WeekendStart,
 }
 
 impl RecurrenceProblem {
@@ -476,11 +479,32 @@ impl RecurrenceProblem {
             }
             Self::Count => "a repeat count is between 1 and 999",
             Self::Until => "the repeat's end is not a YYYY-MM-DD date",
+            Self::WeekendStart => {
+                "A repeat on every workday has to start on a workday: pick a day from Monday to Friday."
+            }
         }
     }
 }
 
 impl Recurrence {
+    /// Whether this is every workday: each week, on exactly Monday to Friday.
+    fn is_every_workday(&self) -> bool {
+        self.freq == RecurrenceFrequency::Weekly
+            && self.interval == 1
+            && self
+                .weekdays
+                .as_ref()
+                .is_some_and(|days| (1..=7).all(|day| days.contains(&day) == (day <= 5)))
+    }
+
+    /// Why this rule can't be set on an Event starting on `weekday` (ISO, 1 =
+    /// Monday) on its own clock, if it can't.
+    pub fn problem_starting(&self, weekday: u8) -> Option<RecurrenceProblem> {
+        self.problem().or_else(|| {
+            (weekday > 5 && self.is_every_workday()).then_some(RecurrenceProblem::WeekendStart)
+        })
+    }
+
     /// Why this rule can't be written, if it can't.
     pub fn problem(&self) -> Option<RecurrenceProblem> {
         if !(1..=99).contains(&self.interval) {
@@ -835,6 +859,8 @@ pub enum EditError {
     BadRecurrence,
     /// The repeat's chosen end falls before the Event starts.
     RecurrenceBeforeStart,
+    /// Every workday can't be set on a start that falls on a weekend.
+    WorkdaysFromWeekend,
     /// A repeat rule belongs to the Series' Primary, never to one
     /// Occurrence's Override.
     RecurrenceOnOccurrence,
@@ -858,6 +884,7 @@ impl fmt::Display for EditError {
             }
             Self::BadRecurrence => f.write_str("that repeat rule can't be written"),
             Self::RecurrenceBeforeStart => f.write_str("the repeat can't end before it starts"),
+            Self::WorkdaysFromWeekend => f.write_str(RecurrenceProblem::WeekendStart.message()),
             Self::RecurrenceOnOccurrence => {
                 f.write_str("a repeat rule belongs to the whole Series, not one Occurrence")
             }
@@ -2461,6 +2488,7 @@ impl EventResource {
         at: &str,
         changes: &Changes,
     ) -> Result<(), EditError> {
+        let changes = &self.counting_on(tail, changes);
         // A repeat replacement starts at the tail's DTSTART. When the cut is
         // an extra RDATE before the next rule Occurrence, the tail carried it
         // only as an RDATE, which the replacement drops: start the new Series
@@ -2534,6 +2562,31 @@ impl EventResource {
             }
         }
         Ok(())
+    }
+
+    /// Whether `changes` sets every workday just as this Series already has
+    /// it: a day change sends it only to stay Monday to Friday, so it is no
+    /// new repeat.
+    fn repeats_same_workdays(&self, changes: &Changes) -> bool {
+        matches!(&changes.recurrence, Some(RecurrenceChange::Set { rule })
+        if rule.is_every_workday()
+            && self.recurrence_view(None).rule.is_some_and(|was| {
+                was.is_every_workday() && was.end == rule.end
+            }))
+    }
+
+    /// `changes` for a Split's `tail`: every workday sent again unchanged goes
+    /// on counting with what the tail has left.
+    fn counting_on(&self, tail: &EventResource, changes: &Changes) -> Changes {
+        let same = self.repeats_same_workdays(changes);
+        let mut changes = changes.clone();
+        if same
+            && let Some(RecurrenceChange::Set { rule }) = &mut changes.recurrence
+            && let Some(left) = tail.recurrence_view(None).rule
+        {
+            rule.end = left.end;
+        }
+        changes
     }
 
     /// The Primary's SUMMARY text, if it has one.
@@ -2846,6 +2899,7 @@ impl EventResource {
         }
         let was_series = self.is_series();
         let was = BeforeEdit::of(self);
+        let same_workdays = self.repeats_same_workdays(changes);
         let times = match changes.times {
             Some((start, end)) => Some(self.times_text(start, end)?),
             None => None,
@@ -2881,11 +2935,20 @@ impl EventResource {
             set_times(primary, times);
         }
         if was_series {
-            self.reach_overrides(changes, &was)?;
+            let keeps_rule = changes.recurrence.is_none() || same_workdays;
+            self.reach_overrides(changes, &was, keeps_rule)?;
         }
         // After a time shift reached the rule: the new rule is written whole,
         // already told on the new DTSTART, so it must not be shifted again.
-        if let Some(recurrence) = &changes.recurrence {
+        // Every workday sent again unchanged only keeps its days: its end is
+        // the one the shift moved along.
+        if same_workdays && let Some(shifted) = self.recurrence_view(None).rule {
+            let rule = Recurrence {
+                weekdays: Some((1..=5).collect()),
+                ..shifted
+            };
+            self.apply_recurrence(&RecurrenceChange::Set { rule })?;
+        } else if let Some(recurrence) = &changes.recurrence {
             self.apply_recurrence(recurrence)?;
         }
         // The whole Event's list: an Override names its own attendees, and
@@ -2932,8 +2995,12 @@ impl EventResource {
         let parts = match change {
             RecurrenceChange::Remove => None,
             RecurrenceChange::Set { rule } => {
-                if rule.problem().is_some() {
-                    return Err(EditError::BadRecurrence);
+                match rule.problem_starting(iso_weekday(start)) {
+                    None => {}
+                    Some(RecurrenceProblem::WeekendStart) => {
+                        return Err(EditError::WorkdaysFromWeekend);
+                    }
+                    Some(_) => return Err(EditError::BadRecurrence),
                 }
                 Some(written_rule(rule, start, &clock)?)
             }
@@ -2967,7 +3034,12 @@ impl EventResource {
     /// EXDATEs and RECURRENCE-IDs by the Primary's shift. An Override
     /// whose own start differs from its RECURRENCE-ID keeps its times;
     /// one that merely mirrors the Occurrence's times moves with them.
-    fn reach_overrides(&mut self, changes: &Changes, was: &BeforeEdit) -> Result<(), EditError> {
+    fn reach_overrides(
+        &mut self,
+        changes: &Changes,
+        was: &BeforeEdit,
+        keeps_rule: bool,
+    ) -> Result<(), EditError> {
         let shift = match (changes.times, was.times) {
             (Some(new), Some(old)) => Some(self.series_shift(old, new)?),
             (Some(_), None) => return Err(EditError::NotTimed),
@@ -2982,9 +3054,7 @@ impl EventResource {
         // A repeat change replaces every rule, RDATE and EXDATE below:
         // shifting or rejecting the old rule first would only get in its way.
         match shift {
-            Some(shift) if changes.recurrence.is_none() => {
-                shift_recurrence(self.primary_mut(), &shift)
-            }
+            Some(shift) if keeps_rule => shift_recurrence(self.primary_mut(), &shift),
             _ => Ok(()),
         }
     }

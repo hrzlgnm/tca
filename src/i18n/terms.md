@@ -11,6 +11,7 @@ The German word for each term of `GLOSSARY.md` the interface shows. Use the same
 | All-day Event | ganztägiger Termin |
 | Series | Serie |
 | Occurrence | Vorkommen |
+| Workday | Arbeitstag |
 | Meeting | Besprechung |
 | Invitation | Einladung |
 | Reply | Antwort |

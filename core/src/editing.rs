@@ -17,7 +17,9 @@ use crate::{
         pending_error, whole, writable,
     },
     history::ActionKind,
-    ical::{Changes, Edit, EditError, EventResource, Kind, RecurrenceChange, When},
+    ical::{
+        Changes, Edit, EditError, EventResource, Kind, RecurrenceChange, RecurrenceProblem, When,
+    },
     pending,
     store::{CalendarId, LocalEvent, Store},
     undo, views,
@@ -275,6 +277,15 @@ fn plan(
     })
 }
 
+/// An edit the Event refuses, as the user is told: a repeat that can't start
+/// where the edit puts it names its field, like any other repeat problem.
+fn refused(err: EditError) -> ApiError {
+    match err {
+        EditError::WorkdaysFromWeekend => RecurrenceProblem::WeekendStart.into(),
+        err => ApiError::validation(err.to_string()),
+    }
+}
+
 /// Tries the edit on a copy first: an edit that can't apply is refused
 /// before anything is queued.
 fn preflight(local: &LocalEvent, scope: Scope, plan: &Plan) -> Result<(), ApiError> {
@@ -283,7 +294,7 @@ fn preflight(local: &LocalEvent, scope: Scope, plan: &Plan) -> Result<(), ApiErr
             .event
             .clone()
             .try_apply(&Edit::Update(plan.changes.clone()))
-            .map_err(|err| ApiError::validation(err.to_string())),
+            .map_err(refused),
         Scope::ThisOne => local
             .event
             .clone()
@@ -291,7 +302,7 @@ fn preflight(local: &LocalEvent, scope: Scope, plan: &Plan) -> Result<(), ApiErr
                 recurrence_id: plan.recurrence_id.clone(),
                 changes: plan.changes.clone(),
             })
-            .map_err(|err| ApiError::validation(err.to_string())),
+            .map_err(refused),
         Scope::ThisAndFollowing => {
             let probe = local.event.clone();
             let tail = probe
@@ -304,7 +315,7 @@ fn preflight(local: &LocalEvent, scope: Scope, plan: &Plan) -> Result<(), ApiErr
                 // is reanchored here exactly as it will be there.
                 probe
                     .retime_tail(&mut tail, &plan.recurrence_id, &plan.changes)
-                    .map_err(|err| ApiError::validation(err.to_string()))?;
+                    .map_err(refused)?;
             }
             Ok(())
         }
@@ -548,7 +559,7 @@ fn move_event(
     let mut moved = local.event.clone();
     moved
         .try_apply(&Edit::Update(changes.clone()))
-        .map_err(|err| ApiError::validation(err.to_string()))?;
+        .map_err(refused)?;
     let change = pending::queue_move(
         store,
         &whole(local),

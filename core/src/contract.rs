@@ -118,7 +118,7 @@ impl From<RecurrenceProblem> for ApiError {
     fn from(problem: RecurrenceProblem) -> Self {
         let field = match problem {
             RecurrenceProblem::Interval => ErrorField::Interval,
-            RecurrenceProblem::Weekdays => ErrorField::Weekdays,
+            RecurrenceProblem::Weekdays | RecurrenceProblem::WeekendStart => ErrorField::Weekdays,
             RecurrenceProblem::Count => ErrorField::Count,
             RecurrenceProblem::Until => ErrorField::Until,
         };
@@ -1890,6 +1890,7 @@ fn create(
             .map(|at| at.to_zoned_datetime(display.clone()).date().to_string()),
     };
     refuse_early_end(new, start_day.as_deref())?;
+    refuse_weekend_start(new, start_day.as_deref())?;
     let calendar = store
         .all_calendars()?
         .into_iter()
@@ -2028,6 +2029,20 @@ fn refuse_early_end(new: &NewEvent, start_day: Option<&str>) -> Result<(), ApiEr
         );
     }
     Ok(())
+}
+
+/// Refuses every workday on an Event whose `start_day`, on its own clock, is
+/// a Saturday or Sunday: here for the same reason as [`refuse_early_end`].
+fn refuse_weekend_start(new: &NewEvent, start_day: Option<&str>) -> Result<(), ApiError> {
+    let weekday = start_day
+        .and_then(|day| day.parse::<Date>().ok())
+        .map(|day| day.weekday().to_monday_one_offset() as u8);
+    match (&new.recurrence, weekday) {
+        (Some(rule), Some(weekday)) => rule
+            .problem_starting(weekday)
+            .map_or(Ok(()), |problem| Err(problem.into())),
+        _ => Ok(()),
+    }
 }
 
 /// Reads an `.ics` file and answers what it would import, writing nothing:
@@ -3283,6 +3298,7 @@ mod tests {
         for (problem, field) in [
             (RecurrenceProblem::Interval, ErrorField::Interval),
             (RecurrenceProblem::Weekdays, ErrorField::Weekdays),
+            (RecurrenceProblem::WeekendStart, ErrorField::Weekdays),
             (RecurrenceProblem::Count, ErrorField::Count),
             (RecurrenceProblem::Until, ErrorField::Until),
         ] {

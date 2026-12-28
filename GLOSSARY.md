@@ -96,6 +96,10 @@ _Avoid_: Fork, detach
 One concrete instance of an Event in time; a one-off Event has exactly one.
 _Avoid_: Instance, slot
 
+**Workday**:
+A day from Monday to Friday, whatever the public holidays, **Absences** or a hidden weekend. An Event repeating every workday is a **Series** on exactly these days, each week.
+_Avoid_: Weekday (any of the seven days), business day, working day
+
 **Override**:
 An Occurrence of a Series whose details were changed individually. When the Series' rule is removed, its Overrides stay in the resource as Events of their own.
 _Avoid_: Exception, detached instance

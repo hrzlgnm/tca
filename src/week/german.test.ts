@@ -140,6 +140,23 @@ test('the Event popover, its choices and refusals read in German', async () => {
   expect((await inside.findByRole('alert')).textContent).toContain('Gib einen Titel ein')
 })
 
+test('every workday and its weekend refusal read in German', async () => {
+  await open({
+    update_event: () => {
+      throw { kind: 'validation', message: 'as the core says it', field: 'weekdays' }
+    },
+  })
+  await openPlanning()
+  const inside = within(await screen.findByRole('dialog', { name: 'Planning' }))
+  await fireEvent.click(inside.getByRole('combobox', { name: 'Wiederholung' }))
+  await fireEvent.click(inside.getByRole('option', { name: 'Jeden Arbeitstag' }))
+  await fireEvent.click(inside.getByRole('button', { name: /^Speichern/ }))
+  await fireEvent.keyDown(await screen.findByRole('listbox'), { key: 'Enter' })
+  expect((await inside.findByRole('alert')).textContent).toContain(
+    'Wähle einen Tag von Montag bis Freitag.',
+  )
+})
+
 test('an Invitation names you among its attendees in German', async () => {
   const invited = { ...planning, isInvitation: true, readOnly: true }
   const me = { email: 'ada@example.org', name: 'Ada', partstat: 'accepted', role: 'required' }

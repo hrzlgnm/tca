@@ -11,6 +11,7 @@ import type {
   AttendeeAvailability,
   BusyPeriod,
   EventFields,
+  Recurrence,
   FreeBusyView,
   MutationResult,
   OccurrenceDetail,
@@ -4521,6 +4522,274 @@ test('a Series repeat change asks only this-and-following or all, and sends the 
     ]),
   )
 })
+
+const WORKDAY_RULE: Recurrence = {
+  freq: 'weekly',
+  interval: 1,
+  weekdays: [1, 2, 3, 4, 5],
+  end: { kind: 'never' },
+}
+const WEEKEND_START =
+  'A repeat on every workday has to start on a workday: pick a day from Monday to Friday.'
+
+const repeatShown = (popover: HTMLElement) =>
+  within(popover).getByRole('combobox', { name: 'Repeat' }).textContent?.trim()
+
+/** Opens the Wednesday Occurrence of a Series on `rule`, once its repeat
+ * reads as `shown`. */
+async function openRepeating(rule: Recurrence, shown: string, more: FakeOverrides = {}) {
+  const wednesday = timed('Standup', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Standup', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+  })
+  const days = rule.weekdays ?? [3]
+  const sent = serve([wednesday], {
+    get_occurrence: () =>
+      aDetail(wednesday, {
+        recurrence: {
+          kind: 'editable',
+          rule,
+          summary: 'Weekly',
+          effectiveWeekdays: { all: days, thisAndFollowing: days },
+        },
+      }),
+    ...more,
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  await waitFor(() => expect(repeatShown(popover)).toContain(shown))
+  return { popover, sent }
+}
+
+async function saveAt(popover: HTMLElement, scope: RegExp) {
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
+  const prompt = await screen.findByRole('listbox', { name: /Save changes/ })
+  await fireEvent.click(within(prompt).getByRole('option', { name: scope }))
+}
+
+const pressedDays = (popover: HTMLElement) =>
+  within(within(popover).getByRole('group', { name: 'Repeat on' }))
+    .getAllByRole('button', { pressed: true })
+    .map((button) => button.textContent?.trim())
+
+test.each([
+  ['Never', null, { kind: 'never' }],
+  ['After a number of times', ['Repeat times', '7'], { kind: 'count', count: 7 }],
+  ['On a date', ['Repeat until', '2027-01-29'], { kind: 'until', date: '2027-01-29' }],
+] as const)('a new Event repeats every workday, ending: %s', async (ends, field, end) => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openNewEvent()
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Repeat' }))
+  expect(
+    within(popover)
+      .getAllByRole('option')
+      .map((option) => option.textContent?.trim()),
+  ).toEqual(['Does not repeat', 'Daily', 'Every workday', 'Weekly', 'Monthly', 'Yearly'])
+  await fireEvent.click(within(popover).getByRole('option', { name: 'Every workday' }))
+  expect(within(popover).queryByRole('spinbutton', { name: 'Repeat every' })).toBeNull()
+  expect(within(popover).queryByRole('group', { name: 'Repeat on' })).toBeNull()
+  if (field) {
+    await choose(popover, 'Ends', ends)
+    await fireEvent.input(within(popover).getByLabelText(field[0]), {
+      target: { value: field[1] },
+    })
+  }
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Standup' },
+  })
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Create/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect((sent[0][1].event as { recurrence: Recurrence }).recurrence).toEqual({
+    ...WORKDAY_RULE,
+    end,
+  })
+})
+
+test.each([
+  ['Every workday', 1, [1, 2, 3, 4, 5]],
+  ['Weekly', 2, [1, 2, 3, 4, 5]],
+  ['Weekly', 1, [1, 2, 3, 4]],
+  ['Weekly', 1, [1, 2, 3, 4, 5, 6]],
+] as const)('a Series reads as %s every %i on %j', async (shown, interval, weekdays) => {
+  const { popover } = await openRepeating(
+    { ...WORKDAY_RULE, interval, weekdays: [...weekdays] },
+    shown,
+  )
+  expect(repeatShown(popover)).toContain(shown)
+})
+
+test('a workday Series saved with only a new title sends no repeat', async () => {
+  const { popover, sent } = await openRepeating(WORKDAY_RULE, 'Every workday')
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Daily standup' },
+  })
+  await saveAt(popover, /All/)
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual({ title: 'Daily standup' })
+})
+
+test('a workday Series saved untouched closes and sends nothing', async () => {
+  const { popover, sent } = await openRepeating(WORKDAY_RULE, 'Every workday')
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull())
+  expect(sent).toEqual([])
+})
+
+test('switching from every workday to weekly keeps Monday to Friday picked', async () => {
+  const { popover, sent } = await openRepeating(WORKDAY_RULE, 'Every workday')
+  await choose(popover, 'Repeat', 'Weekly')
+  expect(pressedDays(popover)).toEqual(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'])
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Fri' }))
+  await saveAt(popover, /All/)
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect((sent[0][1].fields as EventFields).recurrence).toEqual({
+    action: 'set',
+    rule: { ...WORKDAY_RULE, weekdays: [1, 2, 3, 4] },
+  })
+})
+
+test('every workday picked and left again starts weekly from its five days, each week', async () => {
+  const { popover } = await openRepeating({ ...WORKDAY_RULE, interval: 3, weekdays: [2] }, 'Weekly')
+  await choose(popover, 'Repeat', 'Every workday')
+  await choose(popover, 'Repeat', 'Weekly')
+  expect(pressedDays(popover)).toEqual(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'])
+  const interval = within(popover).getByRole('spinbutton', { name: 'Repeat every' })
+  expect((interval as HTMLInputElement).value).toBe('1')
+  // All five picked by hand is still Weekly until the Event is opened again.
+  expect(repeatShown(popover)).toContain('Weekly')
+})
+
+test('a new Event on a Saturday cannot repeat every workday, and keeps its input', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openNewEvent()
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Standup' },
+  })
+  await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: '2026-12-19' } })
+  await choose(popover, 'Repeat', 'Every workday')
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Create/ }))
+  expect((await within(popover).findByRole('alert')).textContent).toContain(WEEKEND_START)
+  expect(sent).toEqual([])
+  expect((within(popover).getByRole('textbox', { name: 'Title' }) as HTMLInputElement).value).toBe(
+    'Standup',
+  )
+  expect(repeatShown(popover)).toContain('Every workday')
+  // A workday then saves.
+  await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: '2026-12-18' } })
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Create/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+})
+
+test('five workdays picked by hand cannot start on a Saturday either', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openNewEvent()
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Standup' },
+  })
+  await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: '2026-12-19' } })
+  await choose(popover, 'Repeat', 'Weekly')
+  for (const name of ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'])
+    await fireEvent.click(within(popover).getByRole('button', { name }))
+  expect(repeatShown(popover)).toContain('Weekly')
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Create/ }))
+  expect((await within(popover).findByRole('alert')).textContent).toContain(WEEKEND_START)
+  expect(sent).toEqual([])
+})
+
+test('a weekend start the core refuses reads the same, and keeps the popover open', async () => {
+  const { popover } = await openRepeating({ ...WORKDAY_RULE, weekdays: [3] }, 'Weekly', {
+    update_event: () => {
+      throw { kind: 'validation', message: 'as the core says it', field: 'weekdays' }
+    },
+  })
+  await choose(popover, 'Repeat', 'Every workday')
+  await saveAt(popover, /All/)
+  expect((await within(popover).findByRole('alert')).textContent?.trim()).toBe(WEEKEND_START)
+  expect(repeatShown(popover)).toContain('Every workday')
+})
+
+test.each([
+  ['All', /All/],
+  ['This and following', /This and following/],
+] as const)(
+  'a workday Series moved by a whole week leaves its rule alone: %s',
+  async (_, scope) => {
+    // The end date moves along in the core; sent again, it would stay behind.
+    const { popover, sent } = await openRepeating(
+      { ...WORKDAY_RULE, end: { kind: 'until', date: '2026-12-18' } },
+      'Every workday',
+    )
+    await fireEvent.input(within(popover).getByLabelText('Day'), {
+      target: { value: '2026-12-23' },
+    })
+    await saveAt(popover, scope)
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0][1].fields).toEqual({ start: '2026-12-23T09:00', end: '2026-12-23T10:00' })
+  },
+)
+
+test.each([
+  ['All', /All/, true],
+  ['This and following', /This and following/, true],
+  ['This one', /This one/, false],
+] as const)('a workday Series moved to another day: %s', async (_, scope, sendsRule) => {
+  const { popover, sent } = await openRepeating(WORKDAY_RULE, 'Every workday')
+  await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: '2026-12-17' } })
+  await saveAt(popover, scope)
+  await waitFor(() => expect(sent).toHaveLength(1))
+  const saved = sent[0][1].fields as EventFields
+  expect(saved.start).toBe('2026-12-17T09:00')
+  expect(saved.recurrence).toEqual(sendsRule ? { action: 'set', rule: WORKDAY_RULE } : undefined)
+})
+
+test.each([
+  // 23:30 in New York shows at 05:30 the next day in Berlin: an hour later is
+  // another day there, though the Day shown stays the same.
+  ['a time past its own midnight', 'America/New_York', '2026-12-16', '06:30', true],
+  // A new Day here that is still the same one there.
+  ['a Day that is no other there', 'Pacific/Auckland', '2026-12-15', '23:30', false],
+  // A zone the webview doesn't know is judged by the Day shown.
+  ['an unknown zone, Day kept', 'Custom/Office', '2026-12-16', '06:30', false],
+  ['an unknown zone, Day changed', 'Custom/Office', '2026-12-17', '05:30', true],
+] as const)(
+  'a workday Series is kept on its own clock: %s',
+  async (_, zoneId, day, from, sendsRule) => {
+    const at = (instantUtc: string) => ({ local: '2026-12-15T23:30:00', zoneId, instantUtc })
+    const occurrence = timed('Standup', '2026-12-16T04:30:00Z', '2026-12-16T04:45:00Z', {
+      id: { calendarId: 1, uid: 'Standup', recurrenceId: '20261215T233000' },
+      isSeries: true,
+      start: at('2026-12-16T04:30:00Z'),
+      end: at('2026-12-16T04:45:00Z'),
+    })
+    const days = { all: WORKDAY_RULE.weekdays!, thisAndFollowing: WORKDAY_RULE.weekdays! }
+    const sent = serve([occurrence], {
+      get_occurrence: () =>
+        aDetail(occurrence, {
+          recurrence: {
+            kind: 'editable',
+            rule: WORKDAY_RULE,
+            summary: 'Weekly',
+            effectiveWeekdays: days,
+          },
+        }),
+    })
+    render(WeekView, { zone: 'Europe/Berlin' })
+    await screen.findByRole('article', { name: /Standup/ })
+    const popover = await openFirst('Standup')
+    await waitFor(() => expect(repeatShown(popover)).toContain('Every workday'))
+    await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: day } })
+    await setTime(popover, 'Start', from)
+    await saveAt(popover, /All/)
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect((sent[0][1].fields as EventFields).recurrence).toEqual(
+      sendsRule ? { action: 'set', rule: WORKDAY_RULE } : undefined,
+    )
+  },
+)
 
 /** Opens a weekly Series on a Wednesday, optionally picks a day, bumps the
  * interval and saves at `scope`: the weekday list is what the assertions
