@@ -51,6 +51,9 @@ use push::OutcomeKind;
 /// reports nothing.
 const FULL_RECONCILE_EVERY_SECS: i64 = 24 * 60 * 60;
 
+/// How many resources one `calendar-multiget` asks for.
+const MULTIGET_BATCH: usize = 50;
+
 /// The login one sync run uses: the Account's URL and user name from the
 /// store, the password from the keyring, gathered by the caller for every run.
 pub struct Credentials {
@@ -914,6 +917,7 @@ impl Sync {
         let mut fetched = 0;
         let mut removed = 0;
         let mut reconciled = false;
+        let mut batching = true;
         let note_reconcile = |fetched: u32, removed: u32| {
             Record::new(Level::Debug, Category::Sync, Operation::SYNC_RECONCILE)
                 .field(Field::Id("calendar", calendar.id.raw()))
@@ -928,11 +932,25 @@ impl Sync {
                     // resolve against the collection that answered, not the
                     // one that was asked.
                     let deleted = deleted_hrefs(&url, &report.changes);
-                    let (f, r) = self.apply(store, &url, login, calendar.id, &report.changes)?;
+                    let (f, r) = self.apply(
+                        store,
+                        &url,
+                        login,
+                        calendar.id,
+                        &report.changes,
+                        &mut batching,
+                    )?;
                     fetched += f;
                     removed += r;
                     if force_reconcile || full_due || ctag != state.ctag {
-                        let (f, r) = self.reconcile(store, &url, login, calendar.id, &deleted)?;
+                        let (f, r) = self.reconcile(
+                            store,
+                            &url,
+                            login,
+                            calendar.id,
+                            &deleted,
+                            &mut batching,
+                        )?;
                         note_reconcile(f, r);
                         fetched += f;
                         removed += r;
@@ -946,10 +964,18 @@ impl Sync {
                     // stored href it omits is only confirmed by the reconcile.
                     let (url, report) = dav::sync_collection(&self.client, url, login, None)?;
                     let deleted = deleted_hrefs(&url, &report.changes);
-                    let (f, r) = self.apply(store, &url, login, calendar.id, &report.changes)?;
+                    let (f, r) = self.apply(
+                        store,
+                        &url,
+                        login,
+                        calendar.id,
+                        &report.changes,
+                        &mut batching,
+                    )?;
                     fetched += f;
                     removed += r;
-                    let (f, r) = self.reconcile(store, &url, login, calendar.id, &deleted)?;
+                    let (f, r) =
+                        self.reconcile(store, &url, login, calendar.id, &deleted, &mut batching)?;
                     note_reconcile(f, r);
                     fetched += f;
                     removed += r;
@@ -961,8 +987,14 @@ impl Sync {
                     // No `sync-collection` on this server: the ctag gates a full
                     // reconcile, which is all the change detection there is.
                     if force_reconcile || full_due || ctag != state.ctag {
-                        let (f, r) =
-                            self.reconcile(store, url, login, calendar.id, &HashSet::new())?;
+                        let (f, r) = self.reconcile(
+                            store,
+                            url,
+                            login,
+                            calendar.id,
+                            &HashSet::new(),
+                            &mut batching,
+                        )?;
                         note_reconcile(f, r);
                         fetched += f;
                         removed += r;
@@ -1000,7 +1032,7 @@ impl Sync {
         })
     }
 
-    /// Applies one `sync-collection` answer: changed resources are GETs and
+    /// Applies one `sync-collection` answer: changed resources are fetched and
     /// stored, deleted ones forgotten. Tombstoned resources are skipped when
     /// listed as changed; their Pending changes own them until replay.
     fn apply(
@@ -1010,8 +1042,11 @@ impl Sync {
         login: Option<&Login<'_>>,
         calendar: CalendarId,
         changes: &[dav::SyncChange],
+        batching: &mut bool,
     ) -> Result<(u32, u32), SyncError> {
         let mut tally = Tally::default();
+        let mut moved = Vec::new();
+        let mut seen = HashSet::new();
         for change in changes {
             match change {
                 dav::SyncChange::Changed { href, etag } => {
@@ -1035,7 +1070,9 @@ impl Sync {
                         Some(known) if known.local => continue,
                         _ => {}
                     }
-                    tally.add(self.pull_resource(store, url, login, calendar, &path)?);
+                    if seen.insert(path.clone()) {
+                        moved.push(path);
+                    }
                 }
                 dav::SyncChange::Deleted { href } => {
                     let path = resource_path(url, href)?;
@@ -1059,6 +1096,7 @@ impl Sync {
                 }
             }
         }
+        self.pull_moved(store, url, login, calendar, &moved, batching, &mut tally)?;
         Ok((tally.fetched, tally.removed))
     }
 
@@ -1073,6 +1111,7 @@ impl Sync {
         login: Option<&Login<'_>>,
         calendar: CalendarId,
         reported_deleted: &HashSet<String>,
+        batching: &mut bool,
     ) -> Result<(u32, u32), SyncError> {
         // Members are fetched where the listing answered, which a redirect
         // may have moved from `url`.
@@ -1085,6 +1124,7 @@ impl Sync {
         let stored: HashMap<String, Option<String>> =
             lock(store).resource_etags(calendar)?.into_iter().collect();
         let mut tally = Tally::default();
+        let mut moved = Vec::new();
         for (path, etag) in &listing {
             // Equal ETags mean current; a missing ETag on either side
             // proves nothing, so it is fetched, never skipped.
@@ -1093,9 +1133,10 @@ impl Sync {
                 _ => false,
             };
             if !current && !is_owned_by_a_change(store, calendar, path)? {
-                tally.add(self.pull_resource(store, url, login, calendar, path)?);
+                moved.push(path.clone());
             }
         }
+        self.pull_moved(store, url, login, calendar, &moved, batching, &mut tally)?;
         for path in stored.keys().filter(|path| !listing.contains_key(*path)) {
             tally.add(if reported_deleted.contains(path) {
                 forget(store, calendar, path)?
@@ -1104,6 +1145,57 @@ impl Sync {
             });
         }
         Ok((tally.fetched, tally.removed))
+    }
+
+    /// Fetches and stores the resources at `paths`, in batches while
+    /// `batching` holds. A failed batch clears it for the rest of this
+    /// Calendar's pull, which then goes on one GET at a time: a server may
+    /// not know the request, or be too slow for a whole batch. Only a GET
+    /// decides that a resource is gone (ADR 0004), so one that a batch
+    /// doesn't answer in full gets its own.
+    #[allow(clippy::too_many_arguments)]
+    fn pull_moved(
+        &self,
+        store: &Mutex<Store>,
+        url: &Url,
+        login: Option<&Login<'_>>,
+        calendar: CalendarId,
+        paths: &[String],
+        batching: &mut bool,
+        tally: &mut Tally,
+    ) -> Result<(), SyncError> {
+        for batch in paths.chunks(MULTIGET_BATCH) {
+            let copies = if *batching && batch.len() > 1 {
+                match dav::multiget(&self.client, url, login, batch) {
+                    Ok(copies) => copies,
+                    Err(DavError::Unauthorized) => return Err(SyncError::Unauthorized),
+                    Err(err) => {
+                        Record::new(Level::Debug, Category::Sync, Operation::SYNC_PULL)
+                            .field(Field::Id("calendar", calendar.raw()))
+                            .field(Field::Flag("batch_failed", true))
+                            .with_error(&err)
+                            .emit();
+                        *batching = false;
+                        HashMap::new()
+                    }
+                }
+            } else {
+                HashMap::new()
+            };
+            for path in batch {
+                let stored = copies
+                    .get(path)
+                    .map(|found| store_fetched(store, calendar, path, found));
+                tally.add(match stored {
+                    // A body that doesn't parse may be the batch's doing.
+                    None | Some(Err(SyncError::Store(StoreError::Parse(_)))) => {
+                        self.pull_resource(store, url, login, calendar, path)?
+                    }
+                    Some(stored) => stored?,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Asks the server for the resource at `path`: stores the copy it
