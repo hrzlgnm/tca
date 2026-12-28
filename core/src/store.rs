@@ -3095,7 +3095,13 @@ impl Store {
     /// change stands as the server copy again; an intent that cannot
     /// apply is skipped, and what is underneath shows.
     pub fn local_events(&self) -> Result<Vec<LocalEvent>, StoreError> {
-        self.local_events_where("deleted_at IS NULL", [])
+        self.local_events_where("deleted_at IS NULL", &[])
+    }
+
+    /// The live Events that a Pending change or a Conflict names. A reverted
+    /// change names none: the server copy stands again.
+    pub fn changed_events(&self) -> Result<Vec<LocalEvent>, StoreError> {
+        self.read_local_events(Rows::Changed)
     }
 
     /// The local view of the live Event with `uid` in `calendar`, if any.
@@ -3132,99 +3138,98 @@ impl Store {
     fn local_events_where(
         &self,
         filter: &str,
-        params: impl rusqlite::Params,
+        params: &[&dyn rusqlite::ToSql],
     ) -> Result<Vec<LocalEvent>, StoreError> {
-        self.local_events_matching(filter, params, None)
+        self.read_local_events(Rows::Matching(filter, params))
     }
 
     /// The live Events that may have an Occurrence in `window`, skipping the
     /// ones whose stored search span cannot reach it. A resource whose span
-    /// is not known yet is read and indexed here, once. Pending changes can
-    /// move an Event past its stored span, so while any exist every resource
-    /// is read, as before.
+    /// is not known yet is read and indexed here, once. A Pending change can
+    /// move an Event past its stored span, so the Events with one are read
+    /// whatever their span says.
     pub fn local_events_in(&self, window: Range<Timestamp>) -> Result<Vec<LocalEvent>, StoreError> {
-        self.local_events_matching("deleted_at IS NULL", [], Some(&window))
+        self.read_local_events(Rows::Near(&window))
     }
 
-    fn local_events_matching(
-        &self,
-        filter: &str,
-        params: impl rusqlite::Params,
-        window: Option<&Range<Timestamp>>,
-    ) -> Result<Vec<LocalEvent>, StoreError> {
+    fn read_local_events(&self, which: Rows<'_>) -> Result<Vec<LocalEvent>, StoreError> {
         let changes = self.pending_changes()?;
         let replayed = replayed_by_resource(&changes);
         let mut found = Vec::new();
         let mut spans = Vec::new();
-        let mut read = |rows: &mut rusqlite::Rows<'_>| -> Result<(), StoreError> {
-            while let Some(row) = rows.next()? {
-                let calendar = CalendarId(row.get(0)?);
-                let href: String = row.get(1)?;
-                let known: bool = row.get(3)?;
-                let flags = replayed
-                    .get(&(calendar, href.as_str()))
-                    .cloned()
-                    .unwrap_or_default();
-                // Bytes were parsed when stored; if a newer parser rejects
-                // them, the other Events must still show. The raw bytes stay.
-                let Ok(mut event) = EventResource::parse(row.get_ref(2)?.as_blob()?) else {
-                    continue;
-                };
-                let span = (!known).then(|| event.search_span());
-                for change in flags.changes {
-                    if let Some(intent) = Intent::from_stored(&change.kind, &change.intent) {
-                        let _ = intent.replay_over(&mut event);
+        // `skip_changed` leaves out the rows that are read by name instead.
+        let mut read =
+            |rows: &mut rusqlite::Rows<'_>, skip_changed: bool| -> Result<(), StoreError> {
+                while let Some(row) = rows.next()? {
+                    let calendar = CalendarId(row.get(0)?);
+                    let href: String = row.get(1)?;
+                    if skip_changed && replayed.contains_key(&(calendar, href.as_str())) {
+                        continue;
+                    }
+                    let known: bool = row.get(3)?;
+                    let flags = replayed
+                        .get(&(calendar, href.as_str()))
+                        .cloned()
+                        .unwrap_or_default();
+                    // Bytes were parsed when stored; if a newer parser rejects
+                    // them, the other Events must still show. The raw bytes stay.
+                    let Ok(mut event) = EventResource::parse(row.get_ref(2)?.as_blob()?) else {
+                        continue;
+                    };
+                    let span = (!known).then(|| event.search_span());
+                    for change in flags.changes {
+                        if let Some(intent) = Intent::from_stored(&change.kind, &change.intent) {
+                            let _ = intent.replay_over(&mut event);
+                        }
+                    }
+                    found.push(LocalEvent {
+                        calendar,
+                        href: href.clone(),
+                        event,
+                        pending: flags.pending,
+                        conflict: flags.conflict,
+                        last_seen: row
+                            .get_ref(4)?
+                            .as_blob_or_null()?
+                            .and_then(|raw| EventResource::parse(raw).ok()),
+                    });
+                    if let Some(span) = span {
+                        spans.push((calendar, href, span));
                     }
                 }
-                found.push(LocalEvent {
-                    calendar,
-                    href: href.clone(),
-                    event,
-                    pending: flags.pending,
-                    conflict: flags.conflict,
-                    last_seen: row
-                        .get_ref(4)?
-                        .as_blob_or_null()?
-                        .and_then(|raw| EventResource::parse(raw).ok()),
-                });
-                if let Some(span) = span {
-                    spans.push((calendar, href, span));
-                }
-            }
-            Ok(())
-        };
-        match window {
-            // Two reads, not one `OR`: each uses its own partial index
+                Ok(())
+            };
+        const SELECT: &str =
+            "SELECT calendar_id, href, raw, span_known, last_seen_raw FROM resources WHERE";
+        if let Rows::Matching(filter, params) = which {
+            let sql = format!("{SELECT} {filter}");
+            read(&mut self.conn.prepare(&sql)?.query(params)?, false)?;
+        }
+        if let Rows::Near(window) = which {
+            // Separate reads, not one `OR`: each uses its own partial index
             // instead of scanning every raw blob. The window's seconds are
             // this process's own integers, never text from outside.
-            Some(window) if changes.is_empty() => {
-                let unindexed = "SELECT calendar_id, href, raw, span_known, last_seen_raw FROM resources \
-                                  WHERE deleted_at IS NULL AND span_known = 0";
-                read(&mut self.conn.prepare(unindexed)?.query([])?)?;
-                let open = format!(
-                    "SELECT calendar_id, href, raw, span_known, last_seen_raw FROM resources \
-                      WHERE deleted_at IS NULL AND span_known = 1 AND span_last IS NULL \
-                        AND span_first <= {}",
-                    window.end.as_second()
-                );
-                read(&mut self.conn.prepare(&open)?.query([])?)?;
-                let closed = format!(
-                    "SELECT calendar_id, href, raw, span_known, last_seen_raw FROM resources \
-                      WHERE deleted_at IS NULL AND span_known = 1 AND span_last IS NOT NULL \
-                        AND span_last >= {} AND span_first <= {}",
-                    window.start.as_second(),
-                    window.end.as_second()
-                );
-                read(&mut self.conn.prepare(&closed)?.query([])?)?;
-            }
-            _ => {
-                let sql = format!(
-                    "SELECT calendar_id, href, raw, span_known, last_seen_raw FROM resources WHERE {filter}"
-                );
-                read(&mut self.conn.prepare(&sql)?.query(params)?)?;
+            let (start, end) = (window.start.as_second(), window.end.as_second());
+            for near in [
+                "span_known = 0".to_owned(),
+                format!("span_known = 1 AND span_last IS NULL AND span_first <= {end}"),
+                format!(
+                    "span_known = 1 AND span_last IS NOT NULL \
+                       AND span_last >= {start} AND span_first <= {end}"
+                ),
+            ] {
+                let sql = format!("{SELECT} deleted_at IS NULL AND {near}");
+                read(&mut self.conn.prepare(&sql)?.query([])?, true)?;
             }
         }
-        // The two indexed branches come back unordered.
+        if matches!(which, Rows::Near(_) | Rows::Changed) {
+            let sql = format!("{SELECT} deleted_at IS NULL AND calendar_id = ?1 AND href = ?2");
+            let mut named = self.conn.prepare(&sql)?;
+            for (calendar, href) in replayed.keys() {
+                read(&mut named.query(params![calendar.0, href])?, false)?;
+            }
+        }
+        // Only the reads by filter come back ordered.
         found.sort_by(|a, b| {
             a.calendar
                 .0
@@ -3967,6 +3972,17 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+/// Which live Events to read.
+#[derive(Clone, Copy)]
+enum Rows<'a> {
+    /// The ones an SQL condition selects.
+    Matching(&'a str, &'a [&'a dyn rusqlite::ToSql]),
+    /// The ones that may have an Occurrence in the window.
+    Near(&'a Range<Timestamp>),
+    /// The ones a Pending change or a Conflict names.
+    Changed,
 }
 
 /// The Pending changes that shape each resource's local view, by row: its
@@ -5398,6 +5414,34 @@ DTSTART:20270214T090000Z\r\nDTEND:20270214T091500Z\r\nEND:VEVENT\r\nEND:VCALENDA
             hrefs(store.local_events_in(window.clone()).unwrap()),
             ["/cal/near.ics"]
         );
+        // A queued change brings in its own Event only, once, whatever its span.
+        let far_target = Target {
+            calendar: cal,
+            href: "/cal/far.ics".into(),
+            recurrence_id: String::new(),
+        };
+        store
+            .record_server_copy(cal, "/cal/later.ics", None, far)
+            .unwrap();
+        store.local_events_in(window.clone()).unwrap();
+        for target in [
+            far_target.clone(),
+            Target {
+                href: "/cal/near.ics".into(),
+                ..far_target
+            },
+        ] {
+            store
+                .queue_change(&target, "retitle", &serde_json::json!({"v": 1}))
+                .unwrap();
+        }
+        let both = ["/cal/far.ics", "/cal/near.ics"];
+        assert_eq!(hrefs(store.local_events_in(window.clone()).unwrap()), both);
+        assert_eq!(hrefs(store.changed_events().unwrap()), both);
+        store
+            .conn
+            .execute("DELETE FROM pending_changes", [])
+            .unwrap();
         // New bytes make the span stale, so the next read reindexes it.
         store
             .record_server_copy(cal, "/cal/near.ics", None, far)
