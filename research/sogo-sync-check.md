@@ -4,7 +4,7 @@ Question: before each Calendar's sync, tca sends a check request that takes 5.5 
 
 Terms follow [GLOSSARY.md](../GLOSSARY.md): Account, Calendar, Subscription, Read-only Calendar, Pending change.
 
-**Short answer.** The cost is `getctag`. SOGo computes it by reading and sorting the modification time of every row the Calendar ever had, deleted ones included, and using one. tca doesn't need it on a server with `sync-collection`, and the privileges in the same request were already read by discovery moments earlier, so the check can go. That removes about 6 of the 13 s a run took. The `sync-collection` REPORT repeats the same query inside SOGo, so about 7 s stay for as long as tca sends a token. The same REPORT without a token skips that query and took about 2 s. The query itself took seconds because the database's cache was smaller than the Calendar; with a larger cache a whole sync takes 1.8 s and no further change in tca is needed ([section 6](#6-cause-found-the-database-cache)).
+**Short answer.** The cost is `getctag`. SOGo computes it by reading and sorting the modification time of every row the Calendar ever had, deleted ones included, and using one. tca doesn't need it on a server with `sync-collection`, and the privileges in the same request were already read by discovery moments earlier, so the check can go. That removes about 6 of the 13 s a run took. The `sync-collection` REPORT repeats the same query inside SOGo, so about 7 s stay for as long as tca sends a token. The same REPORT without a token skips that query and took about 2 s. The query itself took seconds because the database's cache was smaller than the Calendar; with a larger cache an idle sync run takes under 2 s and no further change in tca is needed ([section 6](#6-cause-found-the-database-cache)).
 
 ## Sources and versions read
 
@@ -164,7 +164,7 @@ The third is a Calendar the user may no longer *read*. Today the check's 403 sto
 
 Expect about 8 s instead of 14 s for an idle Calendar on this server.
 
-B is done (#783). **D is not needed** (#784, closed): it was estimated at about 3 s, and the larger database cache brought the same run to 1.8 s. It stays an option for a slow server whose database can't be changed, but it needs a rule for when to use it and an answer to the time-limit problem above.
+B is done (#783). **D is not needed** (#784, closed): it was estimated at about 3 s, and the larger database cache brought it below 2 s. It stays an option for a slow server whose database can't be changed, but it needs a rule for when to use it and an answer to the time-limit problem above.
 
 **What would change this:** a server whose REPORT misses changes that its ctag shows within a day.
 
@@ -204,7 +204,7 @@ Measured on 2026-12-28 by the server's admin. The server runs [mailcow](https://
 | | 24 MB cache | 256 MB cache |
 |---|---|---|
 | ctag query, twice, including about 0.16 s to start the client | 5.47 s, 5.53 s | 0.19 s, 0.19 s |
-| Idle sync run in tca, with #783, without discovery | mostly 7.4–9.5 s | 1.8 s (one run) |
+| Idle sync run in tca, with #783, without discovery | mostly 7.4–9.5 s | 1.8 s, then 0.8 s |
 
 To check a server, compare the cache with the size of the table, and time the query from section 2:
 
