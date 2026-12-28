@@ -8210,7 +8210,6 @@ fn a_delete_drops_the_conflict_nobody_can_settle_any_more() {
             vec![
                 answer("GET", "/cal/a.ics", "200 OK", &hosted(), Some("\"1\"")),
                 answer("DELETE", "/cal/a.ics", "204 No Content", "", None),
-                answer("GET", "/cal/a.ics", "404 Not Found", "", None),
             ],
         );
         queue(&lock(&meeting.store), &meeting.target());
@@ -8230,7 +8229,6 @@ fn a_conflict_stays_while_no_delete_of_its_own_event_waits() {
     let (base, _requests, _extra, _guard) = scripted(vec![
         answer("GET", "/cal/b.ics", "200 OK", other, Some("\"1\"")),
         answer("DELETE", "/cal/b.ics", "204 No Content", "", None),
-        answer("GET", "/cal/b.ics", "404 Not Found", "", None),
     ]);
     let (_dir, store, creds, cal) = fake_store(&base);
     lock(&store)
@@ -8248,20 +8246,97 @@ fn a_conflict_stays_while_no_delete_of_its_own_event_waits() {
 }
 
 #[test]
-fn taking_back_the_delete_before_it_is_sent_leaves_the_conflict() {
-    let meeting = Meeting::new(&hosted(), vec![]);
+fn a_delete_that_was_not_sent_leaves_the_conflict() {
+    let failing = |status: &'static str| vec![answer("GET", "/cal/a.ics", status, "", None)];
+    // Not pushed yet; held back by an older change; no answer; login refused.
+    let cases = [
+        ("unpushed", vec![]),
+        ("held back", failing("500 Internal Server Error")),
+        ("failed", failing("500 Internal Server Error")),
+        ("refused", failing("401 Unauthorized")),
+    ];
+    for (case, script) in cases {
+        let meeting = Meeting::new(&hosted(), script);
+        if case == "held back" {
+            let place = Changes {
+                location: Some("Here".into()),
+                ..Changes::default()
+            };
+            pending::queue_edit(&lock(&meeting.store), &meeting.target(), place).unwrap();
+        }
+        pending::queue_retitle(&lock(&meeting.store), &meeting.target(), "Mine").unwrap();
+        conflicted(&meeting.store, pending::SCHEDULING_REFUSED);
+        let delete = pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), false)
+            .unwrap()
+            .unwrap();
+        if case != "unpushed" {
+            let pushed = Sync::new().push_pending(&meeting.store, &meeting.creds, now());
+            assert_eq!(pushed.is_err(), case == "refused", "{case}");
+            meeting.requests();
+        }
+        pending::discard_change(&mut lock(&meeting.store), delete).unwrap();
+
+        let changes = lock(&meeting.store).pending_changes().unwrap();
+        assert_eq!(
+            changes.last().unwrap().state,
+            ChangeState::Conflict(pending::SCHEDULING_REFUSED.into()),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_delete_that_conflicts_itself_keeps_the_earlier_conflict() {
+    let meeting = Meeting::new(
+        &hosted(),
+        vec![answer(
+            "GET",
+            "/cal/a.ics",
+            "200 OK",
+            &hosted(),
+            Some("\"2\""),
+        )],
+    );
     pending::queue_retitle(&lock(&meeting.store), &meeting.target(), "Mine").unwrap();
     conflicted(&meeting.store, pending::SCHEDULING_REFUSED);
-    let delete = pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), false)
-        .unwrap()
-        .unwrap();
-    pending::discard_change(&mut lock(&meeting.store), delete).unwrap();
+    pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), false).unwrap();
 
-    assert_eq!(meeting.push().pushed, 0);
+    assert_eq!(meeting.push().conflicts, 1);
+    let states: Vec<ChangeState> = lock(&meeting.store)
+        .pending_changes()
+        .unwrap()
+        .into_iter()
+        .map(|change| change.state)
+        .collect();
     assert_eq!(
-        meeting.only_state(),
-        ChangeState::Conflict(pending::SCHEDULING_REFUSED.into())
+        states,
+        [pending::SCHEDULING_REFUSED, pending::DELETE_RACES_EDIT]
+            .map(|reason| ChangeState::Conflict(reason.into()))
     );
+}
+
+#[test]
+fn an_edit_between_a_conflict_and_the_delete_is_never_sent() {
+    let meeting = Meeting::new(
+        &hosted(),
+        vec![
+            answer("GET", "/cal/a.ics", "200 OK", &hosted(), Some("\"1\"")),
+            answer("DELETE", "/cal/a.ics", "204 No Content", "", None),
+        ],
+    );
+    pending::queue_retitle(&lock(&meeting.store), &meeting.target(), "Mine").unwrap();
+    conflicted(&meeting.store, pending::SCHEDULING_REFUSED);
+    let place = Changes {
+        location: Some("Here".into()),
+        ..Changes::default()
+    };
+    pending::queue_edit(&lock(&meeting.store), &meeting.target(), place).unwrap();
+    pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), false).unwrap();
+    assert_eq!(lock(&meeting.store).pending_changes().unwrap().len(), 3);
+
+    assert_eq!(meeting.push().pushed, 1);
+    meeting.requests();
+    meeting.assert_deleted();
 }
 
 #[test]
@@ -8314,7 +8389,6 @@ fn a_delete_drops_a_conflict_over_one_occurrence_but_not_one_an_undo_shares() {
         vec![
             answer("GET", "/cal/series.ics", "200 OK", SERIES, Some("\"1\"")),
             answer("DELETE", "/cal/series.ics", "204 No Content", "", None),
-            answer("GET", "/cal/series.ics", "404 Not Found", "", None),
         ]
     };
     for undone in [false, true] {

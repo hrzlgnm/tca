@@ -8,7 +8,7 @@
 //! the server's freshest copy. Resolutions are the user's answers to a
 //! Conflict, recorded here for the next push to carry out.
 
-use std::fmt;
+use std::{collections::HashSet, fmt};
 
 use crate::{
     ical::{EventResource, ParseError, Patch, SplitError},
@@ -573,37 +573,59 @@ pub(crate) fn never_sent(store: &Store, change: &PendingChange, all: &[PendingCh
             .any(|other| other.reverses == Some(change.id) || other.builds_on(change))
 }
 
-/// Drops the Conflicts that hold back a queued delete of the same Event. The
-/// user can't settle them any more, because the deleted Event is not shown,
-/// and has nothing left to settle. Only changes of a single write: a Split or
-/// a Move may be half done on the server. An Undo and the change it takes
-/// back settle together, so both stay. The delete keeps its own checks against
-/// the server copy.
-pub(crate) fn drop_conflicts_behind_deletes(
-    store: &mut Store,
-    calendar: CalendarId,
-) -> Result<(), StoreError> {
-    let all = store.pending_changes()?;
+/// The changes a queued delete of their whole Event makes moot: a Conflict,
+/// which the user can't settle any more because the deleted Event is not
+/// shown, and what waits behind that Conflict without ever being sent. Only
+/// changes of a single write: a Split or a Move may be half done on the
+/// server. An Undo and the change it takes back settle together, so neither
+/// is moot. They stay queued until the delete lands, for the user may still
+/// take the delete back.
+pub(crate) fn moot_behind_deletes(all: &[PendingChange]) -> HashSet<ChangeId> {
+    let mut moot = HashSet::new();
+    let mut conflicted = HashSet::new();
     for (at, change) in all.iter().enumerate() {
-        let moot = change.target.calendar == calendar
-            && matches!(change.state, ChangeState::Conflict(_))
-            && matches!(
-                Intent::from_stored(&change.kind, &change.intent),
-                Some(Intent::Edit(_) | Intent::Exclude { .. } | Intent::Truncate { .. })
-            )
-            && change.reverses.is_none()
-            && crate::undo::reversal_of(change.id, &all).is_none()
+        let row = (change.target.calendar, change.target.href.as_str());
+        let stuck = match change.state {
+            ChangeState::Conflict(_) => true,
+            ChangeState::Pending => {
+                conflicted.contains(&row) && change.attempts == 0 && !change.may_have_landed()
+            }
+            ChangeState::Reverted => false,
+        };
+        let superseded = matches!(
+            Intent::from_stored(&change.kind, &change.intent),
+            Some(Intent::Edit(_) | Intent::Exclude { .. } | Intent::Truncate { .. })
+        ) && change.reverses.is_none()
+            && crate::undo::reversal_of(change.id, all).is_none()
             && all[at + 1..].iter().any(|later| {
-                later.target.calendar == calendar
-                    && later.target.href == change.target.href
+                (later.target.calendar, later.target.href.as_str()) == row
                     && later.state == ChangeState::Pending
                     && matches!(
                         Intent::from_stored(&later.kind, &later.intent),
                         Some(Intent::Delete { .. })
                     )
             });
-        if moot && !store.is_in_flight(change.id) {
+        if stuck && superseded {
+            conflicted.insert(row);
+            moot.insert(change.id);
+        }
+    }
+    moot
+}
+
+/// Drops what the delete of `target`, which has just landed, made moot. Call
+/// it before the delete itself is dropped: interrupted in between, the delete
+/// is still there to finish.
+pub(crate) fn drop_moot(store: &mut Store, target: &Target) -> Result<(), StoreError> {
+    let all = store.pending_changes()?;
+    let moot = moot_behind_deletes(&all);
+    for change in all {
+        if change.target.calendar == target.calendar
+            && change.target.href == target.href
+            && moot.contains(&change.id)
+        {
             store.remove_change(change.id)?;
+            crate::undo::forget(store, change.id);
             Record::new(Level::Info, Category::Pending, Operation::PENDING)
                 .field(Field::Kind("discarded"))
                 .field(Field::Id("change", change.id.raw()))
