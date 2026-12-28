@@ -1566,6 +1566,18 @@
               {t().common.retry}
             </button>
           {/if}
+          {#if detail.failedReply}
+            {const changeId = $derived(detail.failedReply)}
+            <!-- Sends nothing, so it works where answering doesn't. -->
+            <button
+              type="button"
+              class="pill"
+              aria-disabled={settling}
+              onclick={() => onsettle?.(changeId, 'discard')}
+            >
+              {m.discardChange}
+            </button>
+          {/if}
           {#if replyBlocked}
             <p class="muted">{replyBlocked}</p>
           {/if}
@@ -2334,6 +2346,7 @@
     padding-left: 8px;
     font-size: 12.5px;
   }
+  .reply button[aria-disabled='true'],
   .actions button[aria-disabled='true'] {
     /* 0.75 keeps it AA (ADR 0014). */
     opacity: 0.75;
