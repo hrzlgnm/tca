@@ -445,6 +445,9 @@ pub enum ReplyState {
     Pending,
     Sent,
     Failed,
+    /// The answer is stored, but the organizer was not told and the Event is
+    /// over: nothing is left to repair.
+    Undelivered,
 }
 
 /// [`get_occurrence`]'s answer: everything the popover shows.
@@ -1681,6 +1684,19 @@ pub fn get_occurrence(
             )
         })
         .flatten();
+    // A Reply that was refused or not stored is still worth retrying: only
+    // telling the organizer has become pointless.
+    let answer_stored = waiting_reply
+        .as_ref()
+        .is_none_or(|reply| reply.state == ChangeState::Conflict(pending::REPLY_NOT_RESENT.into()));
+    let reply_state = match reply_state {
+        Some(ReplyState::Failed)
+            if answer_stored && views::is_over(&local, &one, &written, &display) =>
+        {
+            Some(ReplyState::Undelivered)
+        }
+        state => state,
+    };
     let failed_reply = waiting_reply
         .filter(|reply| matches!(reply.state, ChangeState::Conflict(_)))
         .map(|reply| reply.id.raw());
