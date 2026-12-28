@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.11.0](https://github.com/hrzlgnm/tca/compare/v0.10.1...v0.11.0) (2026-12-28)
+
+
+### Features
+
+* **invitations:** discard a Reply that failed ([#798](https://github.com/hrzlgnm/tca/issues/798)) ([398485c](https://github.com/hrzlgnm/tca/commit/398485c55c6f1237c49b7d977cccb943645e33d9))
+* **sync:** reload the Calendar after discarding a change ([#802](https://github.com/hrzlgnm/tca/issues/802)) ([cdc3c16](https://github.com/hrzlgnm/tca/commit/cdc3c1657f2052a674af7aa633d9c1838b19e8ef))
+
+
+### Bug Fixes
+
+* **invitations:** an undelivered Reply is no problem once the Event is over ([#804](https://github.com/hrzlgnm/tca/issues/804)) ([3057474](https://github.com/hrzlgnm/tca/commit/30574743071b85637a3af92b9fe302eff8ecf5c7))
+* **reminders:** keep Reminders on time during a large sync ([#787](https://github.com/hrzlgnm/tca/issues/787)) ([c9786c5](https://github.com/hrzlgnm/tca/commit/c9786c5a28731cf45d44a6c0c7c48698b7aa901f))
+* **sync:** send a delete that waits behind a Conflict ([#792](https://github.com/hrzlgnm/tca/issues/792)) ([d4fc5e9](https://github.com/hrzlgnm/tca/commit/d4fc5e999cc2517efc2ecedd8802ae49a36828f9))
+* **week:** keep the front Event visible when the one behind it is selected ([#807](https://github.com/hrzlgnm/tca/issues/807)) ([72117ff](https://github.com/hrzlgnm/tca/commit/72117ff8f856ed5b9c822a6f29fcefa9cc30e83f))
+
+
+### Performance Improvements
+
+* **store:** read only the needed Events while changes are pending ([#796](https://github.com/hrzlgnm/tca/issues/796)) ([1bb6dea](https://github.com/hrzlgnm/tca/commit/1bb6dea69eec8e5fabb8b261a18aae21b5f4dcdc))
+* **sync:** drop the getctag check before each Calendar's sync ([#789](https://github.com/hrzlgnm/tca/issues/789)) ([60826b6](https://github.com/hrzlgnm/tca/commit/60826b6bb8adc3135aff4b18f9a841e1e948bdc3))
+* **sync:** fetch changed Events in batches with calendar-multiget ([#786](https://github.com/hrzlgnm/tca/issues/786)) ([12a6588](https://github.com/hrzlgnm/tca/commit/12a6588310b6fdf24844906dc9ad87a44a79a25d))
+
+
+### Dependencies
+
+* lock file maintenance ([#808](https://github.com/hrzlgnm/tca/issues/808)) ([b6cf12b](https://github.com/hrzlgnm/tca/commit/b6cf12ba090fc7043cdbcb488de6fd3e07529bca))
+* update dependency @fontsource-variable/geist to v6 ([#795](https://github.com/hrzlgnm/tca/issues/795)) ([1bd744f](https://github.com/hrzlgnm/tca/commit/1bd744fd5e81eb41d7e7eb7fbf267ca8db93e0d9))
+* update taiki-e/install-action action to v2.91.12 ([#794](https://github.com/hrzlgnm/tca/issues/794)) ([c4da5c8](https://github.com/hrzlgnm/tca/commit/c4da5c80c781509a8d5948e390f0ba492ca64d0b))
+
+
+### Documentation
+
+* **sync:** research the slow check before each SOGo sync ([#785](https://github.com/hrzlgnm/tca/issues/785)) ([24515a4](https://github.com/hrzlgnm/tca/commit/24515a4b36d389df82c36b655c1a7cae6e1f2f1b))
+
 ## [0.10.1](https://github.com/hrzlgnm/tca/compare/v0.10.0...v0.10.1) (2026-12-28)
 
 
