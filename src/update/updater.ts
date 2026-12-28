@@ -9,17 +9,28 @@ import { commands, forwardLog } from '../contract'
 
 export type { Update }
 
-/** The newer tca on GitHub Releases, or null: up to date, an install that
- * leaves updates to pacman (which is never even looked up), or a failed look
- * the user can't act on, which is only logged. */
-export async function findUpdate(): Promise<Update | null> {
+/** Without the error: its text may quote the server's answer. */
+const logFailure = () => forwardLog({ level: 'warn', category: 'frontend', operation: 'update' })
+
+/** Whether this install may update itself. One that leaves updates to pacman
+ * may not, and neither may one that can't tell. */
+export async function mayAutoUpdate(): Promise<boolean> {
   try {
-    if (!(await commands.canAutoUpdate())) return null
-    return await check()
+    return await commands.canAutoUpdate()
   } catch {
-    // Without the error: its text may quote the server's answer.
-    forwardLog({ level: 'warn', category: 'frontend', operation: 'update' })
-    return null
+    logFailure()
+    return false
+  }
+}
+
+/** Looks for a newer tca on GitHub Releases. Only for an install that
+ * `mayAutoUpdate`: the others have no updater to ask. */
+export async function lookForUpdate(): Promise<Update | 'upToDate' | 'failed'> {
+  try {
+    return (await check()) ?? 'upToDate'
+  } catch {
+    logFailure()
+    return 'failed'
   }
 }
 

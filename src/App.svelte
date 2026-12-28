@@ -10,10 +10,13 @@
   import { wrapTab } from './shared/focus'
   import Popover from './shared/Popover.svelte'
   import UpdatePrompt from './update/UpdatePrompt.svelte'
+  import { createUpdates } from './update/updates.svelte'
   import WeekView from './week/WeekView.svelte'
   import { settingsChord } from './keys'
 
   const m = $derived(t().app)
+
+  const updates = createUpdates()
 
   // Setup is the first screen until there is something to show: an Account
   // or a connected Time tracker. Then the week view owns the window, and
@@ -193,7 +196,7 @@
 
 <main>
   <div inert={covered}>
-    <UpdatePrompt />
+    <UpdatePrompt {updates} />
   </div>
   <div class="screen">
     {#if screen === 'loading'}
@@ -215,7 +218,14 @@
       </div>
     {:else if screen === 'week'}
       <div class="calendar" inert={covered} bind:this={calendar}>
-        <WeekView {zone} paused={covered} onsettings={openSettings} onabout={openAbout} />
+        <WeekView
+          {zone}
+          paused={covered}
+          onsettings={openSettings}
+          onabout={openAbout}
+          oncheckforupdates={updates.supported ? updates.check : undefined}
+          updateBusy={updates.busy}
+        />
       </div>
       {#if aboutOpen}
         {#key aboutOpenings}
