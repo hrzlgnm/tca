@@ -40,16 +40,29 @@ function start(overrides: Record<string, unknown> = {}) {
   render(App)
 }
 
-/** An update as the plugin hands it out, open until it is closed. */
-const anUpdate = (
+/** An update as the plugin hands it out: closed, it can't be installed. */
+function anUpdate(
   version: string,
   downloadAndInstall: Update['downloadAndInstall'] = async () => {},
-) => ({ version, downloadAndInstall, close: vi.fn(async () => {}) }) as unknown as Update
+) {
+  let closed = false
+  return {
+    version,
+    downloadAndInstall: async (...args: Parameters<Update['downloadAndInstall']>) => {
+      if (closed) throw new Error('The update is closed')
+      return downloadAndInstall(...args)
+    },
+    close: vi.fn(async () => {
+      closed = true
+    }),
+  } as unknown as Update
+}
 
 /** Offers tca 0.3.0, installed by `downloadAndInstall`. */
 function offer(downloadAndInstall: Update['downloadAndInstall'] = async () => {}) {
   const install = vi.fn(downloadAndInstall)
-  vi.mocked(check).mockResolvedValue(anUpdate('0.3.0', install))
+  // A handle of its own for each check, as from the plugin.
+  vi.mocked(check).mockImplementation(async () => anUpdate('0.3.0', install))
   return install
 }
 
