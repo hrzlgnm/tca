@@ -19,7 +19,8 @@ use tca_core::logging::{Field, Level};
 use tca_core::mutex::lock;
 use tca_core::store::{CalendarId, NewAccount, Store, SyncState, Target};
 use tca_core::sync::{
-    CalendarChange, CalendarChangeView, Credentials, Sync, SyncActivityObserver, SyncError,
+    CalendarChange, CalendarChangeView, Credentials, Privileges, Sync, SyncActivityObserver,
+    SyncError,
 };
 
 #[test]
@@ -45,7 +46,7 @@ fn a_first_sync_pulls_every_event_with_its_etag_and_remembers_where_it_got_to() 
 
     let state = lock(&store).sync_state(report.calendar).unwrap();
     assert!(state.sync_token.is_some());
-    assert!(state.ctag.is_some());
+    assert_eq!(state.ctag, None, "the sync token is enough");
     assert!(state.last_reconcile.is_some());
 }
 
@@ -111,7 +112,14 @@ fn a_run_reports_its_plan_and_brackets_each_calendars_work() {
     let scratch = scratch(&store, id, "sync", "observed");
     let observed = Observed::default();
 
-    let (reports, error) = Sync::new().sync_account_at(&store, &creds(id), now(), false, &observed);
+    let (reports, error) = Sync::new().sync_account_at(
+        &store,
+        &creds(id),
+        now(),
+        false,
+        Privileges::Unread,
+        &observed,
+    );
     assert!(error.is_none());
 
     let events = observed.0.lock().unwrap();
@@ -441,7 +449,7 @@ fn a_deletion_the_report_misses_but_the_listing_confirms_is_forgotten() {
     state_with_a(&store, cal);
 
     let report = &Sync::new()
-        .sync_account(&store, &creds, now(), false)
+        .sync_account(&store, &creds, now(), true)
         .unwrap()[0];
     assert_eq!(report.removed, 1);
     assert!(report.reconciled);
@@ -505,7 +513,7 @@ fn a_calendar_disabled_while_it_is_pulled_stores_nothing_more() {
     state_with_a(&store, cal);
 
     let reports = Sync::new()
-        .sync_account(&store, &creds, now(), false)
+        .sync_account(&store, &creds, now(), true)
         .unwrap();
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].failed, None, "a dormant Calendar is no failure");
@@ -798,7 +806,7 @@ fn a_resource_hidden_but_not_deleted_is_kept_with_its_fresh_copy() {
     state_with_a(&store, cal);
 
     let report = &Sync::new()
-        .sync_account(&store, &creds, now(), false)
+        .sync_account(&store, &creds, now(), true)
         .unwrap()[0];
     assert_eq!(report.removed, 0);
     let stored = lock(&store)
@@ -825,6 +833,13 @@ fn a_server_without_sync_collection_reconciles_when_the_ctag_moves() {
             path: "/cal/",
             status: "405 Method Not Allowed",
             body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C2,
             headers: vec![],
         },
         Exchange {
@@ -1089,7 +1104,7 @@ fn a_listing_without_an_etag_is_fetched_not_skipped() {
     state_with_a(&store, cal);
 
     let report = &Sync::new()
-        .sync_account(&store, &creds, now(), false)
+        .sync_account(&store, &creds, now(), true)
         .unwrap()[0];
     assert_eq!(report.fetched, 1, "a missing ETag is no reason to skip");
     assert!(report.reconciled);
@@ -1176,8 +1191,10 @@ fn a_reconcile_settles_every_resource_by_what_the_server_answers() {
         }
         let raw = exchange.request().raw();
         Some(match (method, path) {
-            // The probe asks for the ctag, the listing only for ETags.
-            ("PROPFIND", _) if raw.contains("getctag") => Reply::new(207, CTAG_C2),
+            // The first asks for the privileges, the listing only for ETags.
+            ("PROPFIND", _) if raw.contains("current-user-privilege-set") => {
+                Reply::new(207, CTAG_C2)
+            }
             ("PROPFIND", _) => {
                 let listed: String = [
                     ("/cal/same.ics", "1"),
@@ -1246,7 +1263,7 @@ fn a_reconcile_settles_every_resource_by_what_the_server_answers() {
     state_token(&store, cal);
 
     let report = &Sync::new()
-        .sync_account(&store, &creds, now(), false)
+        .sync_account(&store, &creds, now(), true)
         .unwrap()[0];
 
     assert!(report.failed.is_none(), "{:?}", report.failed);
@@ -1332,7 +1349,7 @@ fn a_reconcile_leaves_a_tombstoned_resource_dead() {
     state_token(&store, cal);
 
     let report = &Sync::new()
-        .sync_account(&store, &creds, now(), false)
+        .sync_account(&store, &creds, now(), true)
         .unwrap()[0];
     // A GET would meet a server with no answers left, and fail the pull.
     assert!(report.failed.is_none(), "{:?}", report.failed);
@@ -1346,7 +1363,7 @@ fn a_reconcile_leaves_a_tombstoned_resource_dead() {
     let seen = requests
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
-    assert_eq!(seen.len(), 3, "ctag, REPORT, listing — and no GET");
+    assert_eq!(seen.len(), 3, "privileges, REPORT, listing — and no GET");
     assert!(seen.iter().all(|request| !request.starts_with("GET ")));
 }
 
@@ -1475,7 +1492,7 @@ fn a_redirected_calendar_skips_the_collection_that_answered() {
     state_with_a(&store, cal);
 
     let report = &Sync::new()
-        .sync_account(&store, &creds, now(), false)
+        .sync_account(&store, &creds, now(), true)
         .unwrap()[0];
     assert_eq!(report.fetched, 1);
     // Without the skip the run would GET /cal/ itself, whose multistatus
@@ -1549,7 +1566,7 @@ fn a_truncated_answer_lists_no_collection_as_a_member() {
     state_with_a(&store, cal);
 
     let report = &Sync::new()
-        .sync_account(&store, &creds, now(), false)
+        .sync_account(&store, &creds, now(), true)
         .unwrap()[0];
     assert_eq!(report.fetched, 1);
     let seen = requests
@@ -2046,7 +2063,8 @@ fn a_missing_calendar_does_not_stop_the_others_when_the_list_cannot_be_read() {
         .unwrap();
     let observed = Observed::default();
 
-    let (reports, error) = Sync::new().sync_account_at(&store, &creds, now(), false, &observed);
+    let (reports, error) =
+        Sync::new().sync_account_at(&store, &creds, now(), false, Privileges::Unread, &observed);
     assert!(error.is_none(), "{error:?}");
     let failed = |id| {
         let report = reports.iter().find(|report| report.calendar == id);
@@ -2315,7 +2333,7 @@ fn a_redirected_truncation_marker_is_not_fetched_as_a_member() {
     state_with_a(&store, cal);
 
     let report = &Sync::new()
-        .sync_account(&store, &creds, now(), false)
+        .sync_account(&store, &creds, now(), true)
         .unwrap()[0];
     assert_eq!(report.fetched, 1);
     let seen = requests
@@ -2809,7 +2827,7 @@ fn a_server_that_refuses_a_fresh_start_after_a_rejected_token_says_so() {
     };
     assert_eq!(
         retried("403 Forbidden"),
-        "the server failed: the server refused to list the Calendar's changes"
+        "the server does not let tca read the Calendar"
     );
     assert_eq!(
         retried("405 Method Not Allowed"),
@@ -2900,7 +2918,7 @@ fn batch_server(
                 Reply::new(207, dav::sync_report("tok2", &[], &[]))
             }
             "REPORT" => Reply::new(207, dav::sync_report("tok2", &listed, &[])),
-            "PROPFIND" if body.contains("getctag") => Reply::new(207, CTAG_C1),
+            "PROPFIND" if body.contains("current-user-privilege-set") => Reply::new(207, CTAG_C1),
             "PROPFIND" => Reply::new(
                 207,
                 dav::multistatus(
@@ -3287,4 +3305,166 @@ fn a_real_server_answers_a_first_sync_in_batches() {
 
     let second = &sync.sync_account(&store, &creds(id), now(), true).unwrap()[0];
     assert_eq!((second.fetched, second.removed), (0, 0));
+}
+
+/// One run as the app starts it, right after listing the Calendars.
+fn listed_run(
+    store: &Mutex<Store>,
+    creds: &Credentials,
+    now: jiff::Timestamp,
+) -> Vec<tca_core::sync::SyncReport> {
+    let (reports, error) = Sync::new().sync_account_at(
+        store,
+        creds,
+        now,
+        false,
+        Privileges::Listed,
+        &Observed::default(),
+    );
+    assert!(error.is_none(), "{error:?}");
+    reports
+}
+
+#[test]
+fn an_idle_run_sends_one_request_for_each_calendar() {
+    let server = batch_server(members(3), Batch::SilentReport, || {});
+    let (_dir, store, creds, cal) = batch_store(&server);
+
+    let reports = listed_run(&store, &creds, now());
+    assert_eq!(reports[0].failed, None);
+    assert!(!reports[0].reconciled);
+    assert_eq!(*server.seen.lock().unwrap(), ["REPORT /cal/"]);
+    let state = lock(&store).sync_state(cal).unwrap();
+    assert_eq!(state.sync_token.as_deref(), Some("tok2"));
+}
+
+#[test]
+fn a_remote_change_is_fetched_without_a_full_listing() {
+    let all = members(1);
+    let server = batch_server(all.clone(), Batch::Sogo, || {});
+    let (_dir, store, creds, cal) = batch_store(&server);
+
+    let reports = listed_run(&store, &creds, now());
+    assert!(!reports[0].reconciled);
+    assert_eq!(
+        *server.seen.lock().unwrap(),
+        ["REPORT /cal/", "GET /cal/e0.ics"]
+    );
+    assert_stored(&store, cal, &all);
+}
+
+#[test]
+fn a_day_after_the_last_reconcile_the_calendar_is_listed_in_full() {
+    let all = members(3);
+    let server = batch_server(all.clone(), Batch::SilentReport, || {});
+    let (_dir, store, creds, cal) = batch_store(&server);
+
+    let tomorrow = now() + jiff::SignedDuration::from_hours(24);
+    let reports = listed_run(&store, &creds, tomorrow);
+    assert!(reports[0].reconciled);
+    assert_stored(&store, cal, &all);
+}
+
+#[test]
+fn a_calendar_listed_as_read_only_reverts_its_changes_without_asking_again() {
+    let server = batch_server(members(1), Batch::SilentReport, || {});
+    let (_dir, store, creds, cal) = batch_store(&server);
+    {
+        let mut store = lock(&store);
+        tca_core::pending::queue_create(&mut store, cal, "/cal/new.ics", &event("new@tca"))
+            .unwrap();
+        store.set_calendar_read_only(cal, true).unwrap();
+    }
+
+    listed_run(&store, &creds, now());
+    let seen = server.seen.lock().unwrap().clone();
+    assert!(
+        seen.iter()
+            .all(|line| !line.starts_with("PUT") && !line.starts_with("PROPFIND")),
+        "{seen:?}"
+    );
+    let changes = lock(&store).pending_changes().unwrap();
+    let states: Vec<_> = changes.iter().map(|change| &change.state).collect();
+    assert_eq!(states, [&tca_core::store::ChangeState::Reverted]);
+}
+
+#[test]
+fn losing_all_access_after_the_listing_keeps_the_pending_changes() {
+    for (status, failure) in [
+        (403, "the server does not let tca read the Calendar"),
+        (
+            503,
+            "the server failed: the server answered 503 Service Unavailable",
+        ),
+    ] {
+        let refusing = Http::serve_with(move |exchange| {
+            Some(Reply::new(
+                if exchange.request().method() == "PUT" {
+                    403
+                } else {
+                    status
+                },
+                "",
+            ))
+        });
+        let (_dir, store, creds, cal) = fake_store(&refusing.url(), "/cal/");
+        let change = tca_core::pending::queue_create(
+            &mut lock(&store),
+            cal,
+            "/cal/new.ics",
+            &event("new@tca"),
+        )
+        .unwrap();
+
+        let reports = listed_run(&store, &creds, now());
+        assert_eq!(reports[0].failed.as_deref(), Some(failure));
+        let changes = lock(&store).pending_changes().unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].state, tca_core::store::ChangeState::Pending);
+        assert!(
+            lock(&store).local_event(cal, "new@tca").unwrap().is_some(),
+            "an Event that exists only here is not hidden"
+        );
+
+        // Nothing landed, so the user can still take it back.
+        tca_core::pending::discard_change(&mut lock(&store), change).unwrap();
+        assert!(lock(&store).pending_changes().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_change_kept_through_lost_access_is_sent_once_it_returns() {
+    let refused = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let gate = Arc::clone(&refused);
+    let stored = Arc::new(Mutex::new(false));
+    let server = Http::serve_with(move |exchange| {
+        let request = exchange.request();
+        if gate.load(std::sync::atomic::Ordering::SeqCst) {
+            return Some(Reply::new(403, ""));
+        }
+        Some(match request.method() {
+            "PUT" => {
+                *stored.lock().unwrap() = true;
+                Reply::new(201, "").header("ETag", "\"1\"")
+            }
+            "GET" if *stored.lock().unwrap() => {
+                Reply::new(200, String::from_utf8(event("new@tca")).unwrap())
+                    .header("ETag", "\"1\"")
+            }
+            "REPORT" => Reply::new(207, dav::sync_report("tok1", &[("/cal/new.ics", "1")], &[])),
+            "PROPFIND" => Reply::new(207, dav::multistatus(&dav::resource("/cal/new.ics", "1"))),
+            _ => Reply::new(404, ""),
+        })
+    });
+    let (_dir, store, creds, cal) = fake_store(&server.url(), "/cal/");
+    tca_core::pending::queue_create(&mut lock(&store), cal, "/cal/new.ics", &event("new@tca"))
+        .unwrap();
+    assert!(listed_run(&store, &creds, now())[0].failed.is_some());
+
+    refused.store(false, std::sync::atomic::Ordering::SeqCst);
+    let reports = listed_run(&store, &creds, now());
+    assert_eq!(reports[0].failed, None);
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    let copy = lock(&store).server_copy(cal, "/cal/new.ics").unwrap();
+    assert_eq!(copy.unwrap().etag.as_deref(), Some("\"1\""));
 }

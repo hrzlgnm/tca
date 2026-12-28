@@ -8,10 +8,7 @@ mod support;
 
 use std::{
     collections::HashMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 use support::http::{Handle, Http, Reply as HttpReply};
@@ -895,6 +892,7 @@ fn a_gone_caldav_collection_keeps_its_events_and_records_the_error() {
         .calendar;
     subscriptions.refresh(&store, id, now()).unwrap();
     source.on("PROPFIND", base, reply(404, "text/plain", "gone"));
+    source.on("REPORT", base, reply(404, "text/plain", "gone"));
     assert!(subscriptions.refresh(&store, id, now()).is_err());
     assert_eq!(titles(&store, id), ["Alpha"]);
     let view = listed(&store, id);
@@ -1005,6 +1003,7 @@ fn a_public_caldav_collection_that_starts_refusing_asks_for_a_login() {
         .unwrap()
         .calendar;
     source.on("PROPFIND", base, reply(403, "text/plain", "forbidden"));
+    source.on("REPORT", base, reply(403, "text/plain", "forbidden"));
     let err = subscriptions.refresh(&store, id, now()).unwrap_err();
     assert!(matches!(err, SubscriptionError::NeedsLogin { .. }), "{err}");
 }
@@ -1135,14 +1134,7 @@ fn a_caldav_collection_disabled_while_its_name_is_asked_keeps_its_name() {
         base,
         reply(207, "application/xml", &collection("Renamed", "c2")),
     );
-    // The first PROPFIND is the probe; the second asks for the name.
-    let disable = disable_when_asked(&store, id);
-    let asked = AtomicUsize::new(0);
-    source.during("PROPFIND", base, move || {
-        if asked.fetch_add(1, Ordering::SeqCst) == 1 {
-            disable();
-        }
-    });
+    source.during("PROPFIND", base, disable_when_asked(&store, id));
     Subscriptions::new().refresh(&store, id, now()).unwrap();
     contract::set_calendar_disabled(&store.lock().unwrap(), id.raw(), false).unwrap();
     assert_eq!(listed(&store, id).name, "Team");
@@ -1209,7 +1201,7 @@ fn broken_xml_from_a_caldav_collection_is_not_quoted_in_its_error() {
         .unwrap()
         .calendar;
     source.on(
-        "PROPFIND",
+        "REPORT",
         base,
         reply(207, "application/xml", "<secret-capability-1234:prop/>"),
     );
