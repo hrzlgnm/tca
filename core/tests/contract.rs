@@ -2914,14 +2914,79 @@ fn a_newer_scoped_reply_outranks_an_older_failed_one() {
     .unwrap();
 
     let uid = "1885F7-6B1EBD00-5-27665E80";
-    let state = |identity: &str| {
+    let detail = |identity: &str| {
         json_of(contract::get_occurrence(&f.store, &id(f.cal, uid, Some(identity)), "UTC").unwrap())
-            ["replyState"]
-            .clone()
     };
-    assert_eq!(state("20261221T090000"), "pending");
+    let newer = detail("20261221T090000");
+    assert_eq!(newer["replyState"], "pending");
+    assert_eq!(newer["failedReply"], json!(null), "nothing to discard here");
     // The whole-Series Reply still speaks for the others.
-    assert_eq!(state("20261214T090000"), "failed");
+    let others = detail("20261214T090000");
+    assert_eq!(others["replyState"], "failed");
+    assert_eq!(others["failedReply"], older.raw());
+}
+
+#[test]
+fn a_discarded_failed_reply_leaves_the_servers_answer() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let invite = id(f.cal, "invite@tca", None);
+    let detail = |store: &Store| {
+        let detail = json_of(contract::get_occurrence(store, &invite, "UTC").unwrap());
+        let me = detail["attendees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|one| one["isMe"] == true)
+            .unwrap()["partstat"]
+            .clone();
+        (detail["failedReply"].clone(), me)
+    };
+    let (none, stored) = detail(&f.store);
+    assert_eq!(none, json!(null));
+    assert_ne!(stored, "declined");
+
+    contract::reply_event(
+        &mut f.store,
+        &invite,
+        contract::Partstat::Declined,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let change = f.store.pending_changes().unwrap()[0].id;
+    assert_eq!(detail(&f.store), (json!(null), json!("declined")));
+    f.store
+        .mark_conflict(change, pending::REPLY_REFUSED)
+        .unwrap();
+    assert_eq!(detail(&f.store), (json!(change.raw()), json!("declined")));
+
+    contract::discard_pending_change(&mut f.store, change.raw()).unwrap();
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+    assert_eq!(detail(&f.store), (json!(null), stored));
+}
+
+#[test]
+fn discarding_a_failed_reply_never_drops_the_answer_that_replaced_it() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let invite = id(f.cal, "invite@tca", None);
+    let answer = |store: &mut Store, partstat| {
+        contract::reply_event(store, &invite, partstat, Scope::All, "UTC").unwrap();
+        store.pending_changes().unwrap()[0].id
+    };
+    let failed = answer(&mut f.store, contract::Partstat::Declined);
+    f.store
+        .mark_conflict(failed, pending::REPLY_REFUSED)
+        .unwrap();
+    let newer = answer(&mut f.store, contract::Partstat::Accepted);
+    assert_eq!(newer, failed, "it takes over the same change");
+
+    let err = contract::discard_pending_change(&mut f.store, failed.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    let left = f.store.pending_changes().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].intent["partstat"], "ACCEPTED");
 }
 
 #[test]

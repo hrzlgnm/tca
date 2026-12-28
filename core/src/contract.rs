@@ -461,6 +461,9 @@ pub struct OccurrenceDetail {
     pub attendees: Vec<AttendeeView>,
     /// `null` until the user has replied.
     pub reply_state: Option<ReplyState>,
+    /// The queued change of the Reply that failed, which the user can
+    /// discard; `null` when only the server's copy reports the failure.
+    pub failed_reply: Option<i64>,
     /// Whether a Reply can be delivered for this Invitation: the Account's
     /// server schedules, and the user's line doesn't ask the client to send.
     pub reply_supported: bool,
@@ -1663,20 +1666,24 @@ pub fn get_occurrence(
     let me = context.me(local.calendar);
     let written = local.event.written_or_whole(one.recurrence_id.as_deref());
     let people = local.event.people(&written);
+    let waiting_reply = match facts.invitation {
+        true => waiting_reply(store, &local, &written)?,
+        false => None,
+    };
     let reply_state = facts
         .invitation
         .then(|| {
             reply_state(
-                store,
-                &local,
-                &written,
+                waiting_reply.as_ref(),
                 &people,
                 me,
                 context.status_written(local.calendar),
             )
         })
-        .transpose()?
         .flatten();
+    let failed_reply = waiting_reply
+        .filter(|reply| matches!(reply.state, ChangeState::Conflict(_)))
+        .map(|reply| reply.id.raw());
     let reply_supported = facts.invitation
         && context.scheduling(local.calendar)
         && !local.event.occurrence_cancelled(&written)
@@ -1749,6 +1756,7 @@ pub fn get_occurrence(
             })
             .collect(),
         reply_state,
+        failed_reply,
         reply_supported,
         reminders: local.event.reminder_offsets(&written),
         reminder_plan,
@@ -2675,6 +2683,12 @@ pub fn discard_pending_change(store: &mut Store, change_id: i64) -> Result<i64, 
         // it must not reverse what happened to the Event since (a reverted
         // Delete no longer owns the Event's tombstone).
         store.remove_change(change.id)?;
+    } else if change.kind == "reply" && change.state == ChangeState::Pending {
+        // Answering again takes over the failed Reply's change: whoever
+        // discards that failure has not seen the new answer.
+        return Err(ApiError::validation(
+            "a newer answer has replaced the Reply that failed",
+        ));
     } else {
         pending::refuse_half_rejoined(store, &change).map_err(pending_error)?;
         pending::discard_change(store, change.id).map_err(pending_error)?;
@@ -3204,54 +3218,54 @@ fn organizer_blocks_scheduling(people: &crate::ical::People) -> Option<&'static 
     }
 }
 
-/// The Reply state (decision #22): a queued Reply is pending unless one is a
+/// The queued Reply that speaks for the Occurrence written as `written`. The
+/// newest applicable one wins: a later answer for this Occurrence speaks for
+/// it even while an older whole-Series one waits (the pending-change list
+/// still shows that one).
+fn waiting_reply(
+    store: &Store,
+    local: &LocalEvent,
+    written: &str,
+) -> Result<Option<PendingChange>, ApiError> {
+    // A Reply to the whole Event answers every Occurrence; one scoped to
+    // an Occurrence (its RECURRENCE-ID as written) answers that one.
+    Ok(store.pending_changes()?.into_iter().rfind(|change| {
+        change.kind == "reply"
+            && change.target.calendar == local.calendar
+            && change.target.href == local.href
+            && (change.target.recurrence_id.is_empty()
+                || change
+                    .target
+                    .recurrence_id
+                    .trim()
+                    .eq_ignore_ascii_case(written.trim()))
+            && change.state != ChangeState::Reverted
+    }))
+}
+
+/// The Reply state (decision #22): a queued Reply is pending unless it is a
 /// Conflict (failed, and the one that blocks the rest). Without one, a
 /// present `SCHEDULE-STATUS` decides; otherwise a stored answer reads as sent
 /// by its read-back, except on a server known to write the status, where a
 /// missing one means this Reply is not confirmed yet.
 fn reply_state(
-    store: &Store,
-    local: &LocalEvent,
-    written: &str,
+    waiting: Option<&PendingChange>,
     people: &crate::ical::People,
     me: &[String],
     status_written: Option<bool>,
-) -> Result<Option<ReplyState>, ApiError> {
-    // A Reply to the whole Event answers every Occurrence; one scoped to
-    // an Occurrence (its RECURRENCE-ID as written) answers that one.
-    let replies: Vec<_> = store
-        .pending_changes()?
-        .into_iter()
-        .filter(|change| {
-            change.kind == "reply"
-                && change.target.calendar == local.calendar
-                && change.target.href == local.href
-                && (change.target.recurrence_id.is_empty()
-                    || change
-                        .target
-                        .recurrence_id
-                        .trim()
-                        .eq_ignore_ascii_case(written.trim()))
-                && change.state != ChangeState::Reverted
-        })
-        .collect();
-    // The newest applicable Reply wins: a later answer for this Occurrence
-    // speaks for it even while an older whole-Series one waits (the
-    // pending-change list still shows that one).
-    if let Some(reply) = replies.last() {
-        return Ok(Some(match reply.state {
+) -> Option<ReplyState> {
+    if let Some(reply) = waiting {
+        return Some(match reply.state {
             ChangeState::Conflict(_) => ReplyState::Failed,
             _ => ReplyState::Pending,
-        }));
+        });
     }
-    let Some(mine) = people.me(me) else {
-        return Ok(None);
-    };
+    let mine = people.me(me)?;
     if matches!(
         views::partstat(mine.partstat.as_deref()),
         Partstat::NeedsAction
     ) {
-        return Ok(None);
+        return None;
     }
     let status = people
         .organizer
@@ -3259,23 +3273,21 @@ fn reply_state(
         .and_then(|organizer| organizer.schedule_status.as_deref());
     // RFC 6638 §3.2.9: 1.0 is a delivery attempt still in progress.
     if status.is_some_and(|status| status == "1.0") {
-        return Ok(Some(ReplyState::Pending));
+        return Some(ReplyState::Pending);
     }
     if status_written == Some(true) {
         // This server reports delivery: only its status is trusted.
-        return Ok(match status {
+        return match status {
             Some(status) if status.starts_with(['3', '5']) => Some(ReplyState::Failed),
             Some(status) if status.starts_with('1') => Some(ReplyState::Sent),
             _ => None,
-        });
+        };
     }
-    Ok(
-        if status.is_some_and(|status| status.starts_with(['3', '5'])) {
-            Some(ReplyState::Failed)
-        } else {
-            Some(ReplyState::Sent)
-        },
-    )
+    if status.is_some_and(|status| status.starts_with(['3', '5'])) {
+        Some(ReplyState::Failed)
+    } else {
+        Some(ReplyState::Sent)
+    }
 }
 
 #[cfg(test)]
