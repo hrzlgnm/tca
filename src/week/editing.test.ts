@@ -2565,6 +2565,34 @@ test.each([
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Board' })).toBeNull())
 })
 
+test('a Reply left undelivered when the Event is over offers no Retry', async () => {
+  const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    isInvitation: true,
+    readOnly: true,
+  })
+  serve([invite], {
+    get_occurrence: () =>
+      aDetail(invite, {
+        attendees: [
+          {
+            email: 'me@example.com',
+            name: null,
+            role: 'required',
+            partstat: 'accepted',
+            delivery: null,
+            isMe: true,
+          },
+        ],
+        replySupported: true,
+        replyState: 'undelivered',
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Board')
+  expect(await within(popover).findByText('Reply not delivered, the Event is over')).toBeTruthy()
+  expect(within(popover).queryByRole('button', { name: 'Retry' })).toBeNull()
+})
+
 test('Delete on a selected Invitation deletes the whole resource, gone at once', async () => {
   let releaseDelete!: () => void
   const deleteGate = new Promise<void>((resolve) => (releaseDelete = resolve))

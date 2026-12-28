@@ -343,11 +343,40 @@ pub(crate) fn view(
         declined: facts.invitation && declined(local, one, &facts.me),
         unscheduled: facts.unscheduled,
         cancelled: local.event.occurrence_cancelled(&written),
-        delivery_failed: attendees::delivery_failed(&local.event.people(&written), &facts.me),
+        delivery_failed: attendees::delivery_failed(&local.event.people(&written), &facts.me)
+            && !(facts.invitation && is_over(local, one, &written, display)),
         changed: facts.changed(one.recurrence_id.as_deref()),
         pending: local.pending,
         conflict: local.conflict,
     }
+}
+
+/// Whether everything that the answer on `one` speaks for is over: the
+/// Occurrence itself, and the whole Series unless it has an answer of its own
+/// (`written` names its Override). A server may no longer tell the organizer
+/// then: Nextcloud sends no email for an Event that already took place.
+pub(crate) fn is_over(local: &LocalEvent, one: &Placed, written: &str, display: &TimeZone) -> bool {
+    let now = Timestamp::now();
+    let ended = match one.occurrence.when {
+        When::Timed { end, .. } => end <= now,
+        When::AllDay { end, .. } => end <= now.to_zoned_datetime(display.clone()).date(),
+    };
+    if !ended || !local.event.is_series() || local.event.has_override(written) {
+        return ended;
+    }
+    // Far enough for a Series that repeats every leap day.
+    let horizon = now
+        .checked_add(jiff::SignedDuration::from_hours(24 * 366 * 4))
+        .unwrap_or(Timestamp::MAX);
+    let own_answer = |later: &Placed| {
+        let written = local.event.written_or_whole(later.recurrence_id.as_deref());
+        local.event.has_override(&written)
+    };
+    local
+        .event
+        .placed(now..horizon, display)
+        .iter()
+        .all(own_answer)
 }
 
 /// Whether an Occurrence was written on a clock other than the Display

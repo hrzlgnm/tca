@@ -1135,7 +1135,8 @@ fn a_stored_partstat_reads_as_sent_and_a_delivery_failure_as_failed() {
     assert_eq!(detail["replyState"], "sent");
     assert_eq!(detail["occurrence"]["deliveryFailed"], false);
 
-    let failed = answered.replace(
+    // Still to come: once it is over, there is nothing left to repair.
+    let failed = answered.replace(":20261216T", ":20991216T").replace(
         "ORGANIZER;CN=Chair:",
         "ORGANIZER;CN=Chair;SCHEDULE-STATUS=5.1:",
     );
@@ -1146,6 +1147,102 @@ fn a_stored_partstat_reads_as_sent_and_a_delivery_failure_as_failed() {
         json_of(contract::get_occurrence(&f.store, &id(f.cal, "invite@tca", None), "UTC").unwrap());
     assert_eq!(detail["replyState"], "failed");
     assert_eq!(detail["occurrence"]["deliveryFailed"], true);
+}
+
+#[test]
+fn an_undelivered_reply_is_no_problem_once_everything_it_answers_is_over() {
+    let f = fixture();
+    let event = |lines: &str| {
+        format!(
+            "BEGIN:VEVENT\r\nUID:visit@tca\r\nDTSTAMP:20200101T000000Z\r\n{lines}\r\n\
+             SUMMARY:Visit\r\nORGANIZER;SCHEDULE-STATUS=3.7:mailto:chair@example.org\r\n\
+             ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.org\r\nEND:VEVENT\r\n"
+        )
+    };
+    let once = |day: &str| event(&format!("DTSTART:{day}T100000Z\r\nDTEND:{day}T110000Z"));
+    let all_day = |day: &str| event(&format!("DTSTART;VALUE=DATE:{day}"));
+    let weekly = |rule: &str| {
+        event(&format!(
+            "DTSTART:20200106T100000Z\r\nDTEND:20200106T110000Z\r\nRRULE:FREQ=WEEKLY{rule}"
+        ))
+    };
+    let answered_alone = event(
+        "RECURRENCE-ID:20200113T100000Z\r\nDTSTART:20200113T100000Z\r\nDTEND:20200113T110000Z",
+    );
+    let read = |components: &str, identity: Option<&str>| {
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n{components}END:VCALENDAR\r\n"
+        );
+        f.store
+            .record_server_copy(
+                f.cal,
+                "/dav/calendars/me/work/visit.ics",
+                None,
+                raw.as_bytes(),
+            )
+            .unwrap();
+        let detail = json_of(
+            contract::get_occurrence(&f.store, &id(f.cal, "visit@tca", identity), "UTC").unwrap(),
+        );
+        (
+            detail["replyState"].as_str().unwrap().to_owned(),
+            detail["occurrence"]["deliveryFailed"] == true,
+        )
+    };
+    let settled = ("undelivered".to_owned(), false);
+    let failed = ("failed".to_owned(), true);
+    let second = Some("20200113T100000Z");
+
+    assert_eq!(read(&once("20200106"), None), settled);
+    assert_eq!(read(&once("20990106"), None), failed);
+    assert_eq!(read(&all_day("20200106"), None), settled);
+    assert_eq!(read(&all_day("20990106"), None), failed);
+    // The answer to a Series speaks for the Occurrences still to come.
+    assert_eq!(read(&weekly(""), second), failed);
+    assert_eq!(read(&weekly(";COUNT=3"), second), settled);
+    // Unless the Occurrence has an answer of its own.
+    let running = weekly("") + &answered_alone;
+    assert_eq!(read(&running, second), settled);
+    assert_eq!(read(&running, Some("20200120T100000Z")), failed);
+    // Nor does the Series' answer speak for a later one that has its own.
+    let next_month =
+        (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24 * 30)).strftime("%Y%m%d");
+    let moved_ahead = event(&format!(
+        "RECURRENCE-ID:20200120T100000Z\r\nDTSTART:{next_month}T100000Z\r\n\
+         DTEND:{next_month}T110000Z"
+    ));
+    let finished = weekly(";COUNT=3") + &moved_ahead;
+    assert_eq!(read(&finished, second), settled);
+}
+
+#[test]
+fn a_failed_reply_to_a_past_event_is_retried_only_if_the_answer_is_missing() {
+    for (reason, state) in [
+        (pending::REPLY_NOT_RESENT, "undelivered"),
+        (pending::REPLY_REFUSED, "failed"),
+        (pending::REPLY_NOT_STORED, "failed"),
+    ] {
+        let mut f = fixture();
+        f.store.set_account_scheduling(f.account, true).unwrap();
+        let past = INVITE.replace(":20261216T", ":20201216T");
+        f.store
+            .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), past.as_bytes())
+            .unwrap();
+        let invite = id(f.cal, "invite@tca", None);
+        contract::reply_event(
+            &mut f.store,
+            &invite,
+            contract::Partstat::Accepted,
+            Scope::All,
+            "UTC",
+        )
+        .unwrap();
+        let change = f.store.pending_changes().unwrap()[0].id;
+        f.store.mark_conflict(change, reason).unwrap();
+        let detail = json_of(contract::get_occurrence(&f.store, &invite, "UTC").unwrap());
+        assert_eq!(detail["replyState"], state, "{reason}");
+        assert_eq!(detail["failedReply"], change.raw(), "{reason}");
+    }
 }
 
 #[test]
@@ -1355,7 +1452,13 @@ fn a_server_that_writes_schedule_status_is_judged_by_it() {
         .unwrap();
     assert_eq!(read(&f.store), "sent");
     f.store
-        .record_server_copy(f.cal, INVITE_HREF, Some("\"4\""), with("5.1").as_bytes())
+        .record_server_copy(
+            f.cal,
+            INVITE_HREF,
+            Some("\"4\""),
+            // Still to come, so the failure is worth repairing.
+            with("5.1").replace(":20261216T", ":20991216T").as_bytes(),
+        )
         .unwrap();
     assert_eq!(read(&f.store), "failed");
 }

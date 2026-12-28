@@ -98,7 +98,12 @@ export const en = {
     you: 'you',
     reply: 'Reply',
     answers: { accepted: 'Accept', tentative: 'Maybe', declined: 'Decline' },
-    replyStates: { pending: 'Reply pending…', sent: 'Reply sent', failed: 'Reply failed' },
+    replyStates: {
+      pending: 'Reply pending…',
+      sent: 'Reply sent',
+      failed: 'Reply failed',
+      undelivered: 'Reply not delivered, the Event is over',
+    },
     replyBlocked: {
       cancelled: 'Its organizer cancelled it, so there is nothing to answer.',
       unsupported:
@@ -348,6 +353,7 @@ export const de: typeof en = {
       pending: 'Antwort ausstehend…',
       sent: 'Antwort gesendet',
       failed: 'Antwort fehlgeschlagen',
+      undelivered: 'Antwort nicht zugestellt, der Termin ist vorbei',
     },
     replyBlocked: {
       cancelled: 'Der Termin wurde vom Organisator abgesagt, es gibt nichts zu beantworten.',

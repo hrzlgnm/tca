@@ -1296,7 +1296,12 @@ export type RepeatChange = {
 };
 
 /**  Where the user's most recent Reply stands. */
-export type ReplyState = "pending" | "sent" | "failed";
+export type ReplyState = "pending" | "sent" | "failed" | 
+/**
+ *  The answer is stored, but the organizer was not told and the Event is
+ *  over: nothing is left to repair.
+ */
+"undelivered";
 
 /**  Which Occurrences of a Series an edit reaches. */
 export type Scope = "thisOne" | "thisAndFollowing" | "all";
