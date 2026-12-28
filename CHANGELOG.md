@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.10.0](https://github.com/hrzlgnm/tca/compare/v0.9.0...v0.10.0) (2026-12-28)
+
+
+### Features
+
+* **week:** repeat an Event every workday ([#778](https://github.com/hrzlgnm/tca/issues/778)) ([1bf9e27](https://github.com/hrzlgnm/tca/commit/1bf9e27b0253929c43afe6f421bfbeb6c98cb58d))
+
+
+### Dependencies
+
+* lock file maintenance ([#779](https://github.com/hrzlgnm/tca/issues/779)) ([2340a10](https://github.com/hrzlgnm/tca/commit/2340a1014054bd32e9d7ee3564afc8cc5e01d58a))
+* update pnpm to v12.31.0 ([#776](https://github.com/hrzlgnm/tca/issues/776)) ([77feff3](https://github.com/hrzlgnm/tca/commit/77feff32fc84c68a0cff7753b771a10776c3357f))
+* update taiki-e/install-action action to v2.91.11 ([#774](https://github.com/hrzlgnm/tca/issues/774)) ([67ea44e](https://github.com/hrzlgnm/tca/commit/67ea44e05501badaa32d30ad17035603277494a6))
+
 ## [0.9.0](https://github.com/hrzlgnm/tca/compare/v0.8.0...v0.9.0) (2026-12-27)
 
 
