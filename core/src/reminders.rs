@@ -34,8 +34,15 @@ fn warm_projection(store: &Mutex<Store>, from: Timestamp, to: Timestamp, zone: &
     };
     for _ in 0..WARM_READS {
         let read = lock(store).reminder_projection(from, to, &display);
-        if !matches!(read, Ok(None)) {
-            return;
+        match read {
+            Ok(None) => {}
+            Ok(Some(_)) => return,
+            Err(err) => {
+                Record::new(Level::Warn, Category::Reminder, Operation::REMINDER)
+                    .with_error(&err)
+                    .emit();
+                return;
+            }
         }
     }
 }

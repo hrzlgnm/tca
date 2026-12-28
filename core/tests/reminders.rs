@@ -9,6 +9,7 @@ use std::{sync::Mutex, time::Duration};
 use jiff::Timestamp;
 use tca_core::{
     contract,
+    logging::Level,
     reminders::Planner,
     store::{CalendarId, NewAccount, Store},
 };
@@ -66,6 +67,10 @@ fn event(uid: &str, start: &str, end: &str, minutes: i64) -> String {
 impl Fixture {
     fn store(&self) -> std::sync::MutexGuard<'_, Store> {
         self.store.lock().unwrap()
+    }
+
+    fn connection(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self._dir.path().join("tca.db")).unwrap()
     }
 
     fn record(&self, uid: &str, start: &str, end: &str, minutes: i64) {
@@ -272,11 +277,32 @@ fn a_plan_after_a_large_pull_leaves_no_backlog_to_expand() {
     let mut planner = Planner::new(now, REFRESH);
     planner.plan(Some(&f.store), now, "UTC");
 
-    // One read builds a slice at most, so it answers only when the plan
-    // built the rest.
-    let answer = f
-        .store()
-        .reminder_projection(now, now + REFRESH, &jiff::tz::TimeZone::UTC)
+    // Counted beside the store: a projection read would build another slice.
+    let unbuilt: i64 = f
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM resources WHERE reminder_known = 0",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
-    assert!(answer.is_some(), "the plan left Events unbuilt");
+    assert_eq!(unbuilt, 0, "the plan left Events unbuilt");
+}
+
+#[test]
+fn a_projection_error_while_a_plan_works_off_the_backlog_is_logged() {
+    let f = fixture();
+    f.record("a@tca", "20261214T100000Z", "20261214T110000Z", 10);
+    f.connection()
+        .execute_batch("DROP TABLE reminder_firings")
+        .unwrap();
+
+    let now = Timestamp::now();
+    let (_plan, records) =
+        tca_core::logging::capture(|| Planner::new(now, REFRESH).plan(Some(&f.store), now, "UTC"));
+    let warnings = records
+        .iter()
+        .filter(|record| record.level == Level::Warn)
+        .count();
+    assert_eq!(warnings, 2, "the backlog's read and the plan's own");
 }
