@@ -535,6 +535,28 @@ test('a failed install stays on screen until a check brings a fresh offer', asyn
   await vi.waitFor(() => expect(install).toHaveBeenCalledOnce())
 })
 
+test('a check overtaken by a failed install does not undo Later', async () => {
+  offer().mockRejectedValue('no space left')
+  start()
+  await prompt()
+  await weekView()
+  let answer = (_: Update | null) => {}
+  vi.mocked(check).mockReturnValue(new Promise((resolve) => (answer = resolve)))
+  await checkAgain()
+  await fireEvent.click(button('Install update'))
+  await screen.findByRole('alert')
+  await fireEvent.click(button('Later'))
+  noPrompt()
+  answer({ version: '0.3.0' } as Update)
+  await flush()
+  noPrompt()
+
+  // Asked again, it is offered again.
+  offer()
+  await checkAgain()
+  expect(await prompt()).toBeTruthy()
+})
+
 test('the command and its statuses read in German, also when the language changes', async () => {
   showLanguage({ preference: 'de', locale: 'de-DE' })
   start()

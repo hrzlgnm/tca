@@ -26,6 +26,8 @@ export function createUpdates() {
   let error = $state<string | null>(null)
   let status = $state<CheckStatus | null>(null)
   let statusTimer: ReturnType<typeof setTimeout> | undefined
+  /** An install started while a check was out: its answer no longer counts. */
+  let superseded = false
 
   /** Shows a manual check's status. How it ended goes away on its own. */
   function show(next: CheckStatus | null) {
@@ -41,7 +43,7 @@ export function createUpdates() {
     const found = await lookForUpdate()
     checking = false
     // An install started meanwhile: its update, and how it ended, stand.
-    if (update && status !== 'checking') return
+    if (superseded) return
     if (typeof found === 'object') {
       update = found
       error = null
@@ -86,6 +88,7 @@ export function createUpdates() {
      * it went. */
     async check() {
       if (!supported || installing) return
+      superseded = false
       show('checking')
       await runCheck()
     },
@@ -96,6 +99,7 @@ export function createUpdates() {
     /** Installs the update on offer; `error` says why when that fails. */
     async install() {
       if (!update || installing) return
+      superseded = true
       installing = true
       error = null
       show(null)
