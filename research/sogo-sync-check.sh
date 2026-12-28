@@ -35,10 +35,11 @@ trap 'rm -f "$answer"' EXIT
 # Whether the answer holds the property in a propstat that succeeded.
 answered() { # property
   tr -d '\r\n' <"$answer" | awk -v name="$1" '
+    BEGIN { status = "<([A-Za-z0-9_.-]+:)?status[^>]*>[ \t]*HTTP/[0-9.]+ 200" }
     {
       count = split($0, propstats, /<\/([A-Za-z0-9_.-]+:)?propstat>/)
       for (i = 1; i <= count; i++)
-        if (propstats[i] ~ ("[<:]" name "[ />]") && propstats[i] ~ /HTTP\/[0-9.]+ 200/) found = 1
+        if (propstats[i] ~ ("[<:]" name "[ />]") && propstats[i] ~ status) found = 1
     }
     END { exit !found }'
 }
