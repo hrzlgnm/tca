@@ -823,6 +823,7 @@ impl Sync {
         now: Timestamp,
     ) -> Result<PushReport, SyncError> {
         let mut report = PushReport::default();
+        pending::drop_conflicts_behind_deletes(&mut lock(store), calendar.id)?;
         let changes: Vec<PendingChange> = lock(store)
             .pending_changes()?
             .into_iter()
