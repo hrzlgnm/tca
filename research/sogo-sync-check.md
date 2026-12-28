@@ -139,7 +139,9 @@ On **Nextcloud**, A changes nothing noticeable and B saves one request of about 
 
 The daily and app-start reconciles of ADR 0004 stay as they are. Servers without `sync-collection` still need the ctag: tca would ask for it only after the REPORT was refused.
 
-**B: is it safe to use discovery's privileges?** They are seconds older, or a few minutes for the last Calendar of a slow run. If a Calendar turns read-only in between, the write is refused with 403 and reverted, as can happen today between check and push. Two details need care: when discovery failed in this run, ask for the privileges alone; and a 403 on the REPORT would no longer be caught by the check, so tca would take it for a stale token and send a second REPORT before failing.
+**B: is it safe to use discovery's privileges?** They are seconds older, or a few minutes for the last Calendar of a slow run. If a Calendar turns read-only in between, the write is refused with 403 and reverted, as can happen today between check and push. Three details need care: when discovery failed in this run, ask for the privileges alone; and a 403 on the REPORT would no longer be caught by the check, so tca would take it for a stale token and send a second REPORT before failing.
+
+The third is a Calendar the user may no longer *read*. Today the check's 403 stops it before anything is pushed, so its Pending changes stay queued. Without the check the push goes first, and a 403 on a write counts as "this Calendar is read-only": every Pending change of the Calendar is reverted, and an Event created here and not sent yet is hidden. So before reverting on a refused write, tca should ask for the privileges: revert when they say read-only, and keep the changes when that request is refused too.
 
 **C is not safe on SOGo.** A second change within the same second leaves the ctag as it was, and tca would skip the REPORT until another change or the daily reconcile. It also relies on what the ctag draft tells clients not to rely on. It saves little over B on an idle Calendar and is slower than B when something changed.
 
@@ -157,7 +159,7 @@ The daily and app-start reconciles of ADR 0004 stay as they are. Servers without
 
 ## 5. Recommendation
 
-**Do B.** Send the REPORT without a check, take the read-only flag from the discovery that just ran, and fetch the ctag only when a server refuses `sync-collection`. Drop `getctag` from the Subscription requests too; there it saves two full reads out of three. This follows the ctag draft and RFC 6578, saves a request on every server and gives up nothing ADR 0004 relies on. ADR 0004 should then say that a changed ctag no longer starts a reconcile where `sync-collection` works. Many tests in `core/tests/sync.rs` answer the check with a ctag and will need changing.
+**Do B.** Send the REPORT without a check, take the read-only flag from the discovery that just ran, and fetch the ctag only when a server refuses `sync-collection`. Before a refused write reverts anything, ask for the privileges (section 4). Drop `getctag` from the Subscription requests too; there it saves two full reads out of three. This follows the ctag draft and RFC 6578, saves a request on every server and gives up nothing ADR 0004 relies on. ADR 0004 should then say that a changed ctag no longer starts a reconcile where `sync-collection` works. Many tests in `core/tests/sync.rs` answer the check with a ctag and will need changing.
 
 Expect about 8 s instead of 14 s for an idle Calendar on this server.
 

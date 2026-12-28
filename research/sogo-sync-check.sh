@@ -14,10 +14,14 @@ fi
 
 server=${1%/}
 [[ $server == *://* ]] || server=https://$server
+if [[ $server != https://* ]]; then
+  echo "Only https:// servers: anything else would send the password in the clear." >&2
+  exit 2
+fi
 user=$2
 url="$server/SOGo/dav/$user/Calendar/${3:-personal}/"
 
-read -rsp "Password for $user: " password
+IFS= read -rsp "Password for $user: " password
 echo
 
 # curl reads the login from a pipe, so the password never shows in `ps`.
@@ -28,7 +32,18 @@ login=${login//\"/\\\"}
 answer=$(mktemp)
 trap 'rm -f "$answer"' EXIT
 
-ask() { # label, method, body
+# Whether the answer holds the property in a propstat that succeeded.
+answered() { # property
+  tr -d '\r\n' <"$answer" | awk -v name="$1" '
+    {
+      count = split($0, propstats, /<\/([A-Za-z0-9_.-]+:)?propstat>/)
+      for (i = 1; i <= count; i++)
+        if (propstats[i] ~ ("[<:]" name "[ />]") && propstats[i] ~ /HTTP\/[0-9.]+ 200/) found = 1
+    }
+    END { exit !found }'
+}
+
+ask() { # label, method, body, property a PROPFIND must have answered
   local result
   result=$(curl -sS -K <(printf 'user = "%s"\n' "$login") -o "$answer" \
     -X "$2" -H 'Depth: 0' -H 'Content-Type: application/xml; charset=utf-8' \
@@ -38,6 +53,9 @@ ask() { # label, method, body
     echo "Expected HTTP 207; stopping. Check the server, user, calendar and password." >&2
     exit 1
   fi
+  if [[ -n ${4:-} ]] && ! answered "$4"; then
+    echo "  not usable: the server did not answer $4"
+  fi
 }
 
 report() { # label, sync-token element
@@ -46,8 +64,8 @@ report() { # label, sync-token element
 
 for round in 1 2; do
   echo "Round $round"
-  ask 'privileges only' PROPFIND '<d:propfind xmlns:d="DAV:"><d:prop><d:current-user-privilege-set/></d:prop></d:propfind>'
-  ask 'getctag only' PROPFIND '<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><cs:getctag/></d:prop></d:propfind>'
+  ask 'privileges only' PROPFIND '<d:propfind xmlns:d="DAV:"><d:prop><d:current-user-privilege-set/></d:prop></d:propfind>' current-user-privilege-set
+  ask 'getctag only' PROPFIND '<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><cs:getctag/></d:prop></d:propfind>' getctag
   # On SOGo the ctag and the sync token are the same number.
   token=$(sed -nE 's/.*getctag[^>]*>"?([0-9]+)"?<.*/\1/p' "$answer" | head -n 1)
   if [[ -n $token ]]; then
