@@ -368,7 +368,15 @@ pub(crate) fn is_over(local: &LocalEvent, one: &Placed, written: &str, display: 
     let horizon = now
         .checked_add(jiff::SignedDuration::from_hours(24 * 366 * 4))
         .unwrap_or(Timestamp::MAX);
-    local.event.placed(now..horizon, display).is_empty()
+    let own_answer = |later: &Placed| {
+        let written = local.event.written_or_whole(later.recurrence_id.as_deref());
+        local.event.has_override(&written)
+    };
+    local
+        .event
+        .placed(now..horizon, display)
+        .iter()
+        .all(own_answer)
 }
 
 /// Whether an Occurrence was written on a clock other than the Display

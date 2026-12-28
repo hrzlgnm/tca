@@ -1204,6 +1204,15 @@ fn an_undelivered_reply_is_no_problem_once_everything_it_answers_is_over() {
     let running = weekly("") + &answered_alone;
     assert_eq!(read(&running, second), settled);
     assert_eq!(read(&running, Some("20200120T100000Z")), failed);
+    // Nor does the Series' answer speak for a later one that has its own.
+    let next_month =
+        (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24 * 30)).strftime("%Y%m%d");
+    let moved_ahead = event(&format!(
+        "RECURRENCE-ID:20200120T100000Z\r\nDTSTART:{next_month}T100000Z\r\n\
+         DTEND:{next_month}T110000Z"
+    ));
+    let finished = weekly(";COUNT=3") + &moved_ahead;
+    assert_eq!(read(&finished, second), settled);
 }
 
 #[test]
