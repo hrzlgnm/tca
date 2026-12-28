@@ -6198,6 +6198,75 @@ fn a_day_change_sent_with_the_workday_rule_keeps_monday_to_friday() {
 }
 
 #[test]
+fn a_day_change_from_one_occurrence_on_keeps_the_count_of_workdays() {
+    // The rule sent again unchanged goes on counting; a new count starts anew.
+    for (count, total) in [(10, 10), (4, 6)] {
+        let mut f = fixture();
+        store_event(
+            &f,
+            "workdays@tca",
+            &WORKDAY_SERIES.replace("WEEKLY;", "WEEKLY;COUNT=10;"),
+        );
+        let occurrence = id(f.cal, "workdays@tca", Some("20261216T090000Z"));
+        let edit = EventFields {
+            recurrence: Some(RecurrenceChange::Set {
+                rule: workdays(RecurrenceEnd::Count { count }),
+            }),
+            ..fields(None, None, Some(("2026-12-17T09:00", "2026-12-17T09:15")))
+        };
+        contract::update_event(
+            &mut f.store,
+            &occurrence,
+            &edit,
+            Scope::ThisAndFollowing,
+            "UTC",
+        )
+        .unwrap();
+        let days = days_of(&f, "Workdays", "2026-12-14", "2027-01-17", "UTC");
+        assert_eq!(days.len(), total, "{days:?}");
+    }
+}
+
+#[test]
+fn every_workday_is_judged_on_the_start_the_edit_results_in() {
+    for scope in [Scope::All, Scope::ThisAndFollowing] {
+        // Monday's Occurrence moved to a weekend day, or to Friday 23:30 in
+        // New York, which is Saturday in the Display zone.
+        for (start, end, refused) in [
+            ("2026-12-19T12:00", "2026-12-19T12:15", true),
+            ("2026-12-20T12:00", "2026-12-20T12:15", true),
+            ("2026-12-19T05:30", "2026-12-19T05:45", false),
+        ] {
+            let mut f = fixture();
+            store_event(
+                &f,
+                "daily@tca",
+                "DTSTART;TZID=America/New_York:20261214T090000\r\n\
+DTEND;TZID=America/New_York:20261214T091500\r\nRRULE:FREQ=DAILY\r\n",
+            );
+            // The second Occurrence for a Split, the first for the Series.
+            let at = match scope {
+                Scope::All => "20261214T090000",
+                _ => "20261215T090000",
+            };
+            let occurrence = id(f.cal, "daily@tca", Some(at));
+            let edit = EventFields {
+                recurrence: Some(RecurrenceChange::Set {
+                    rule: workdays(RecurrenceEnd::Never),
+                }),
+                ..fields(None, None, Some((start, end)))
+            };
+            let result =
+                contract::update_event(&mut f.store, &occurrence, &edit, scope, "Europe/Berlin");
+            match result {
+                Err(err) if refused => assert_weekend_refusal(&err),
+                result => assert_eq!(result.is_err(), refused, "{scope:?} {start}: {result:?}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn an_until_date_includes_that_days_occurrence_across_a_dst_change() {
     let mut f = fixture();
     let new: NewEvent = serde_json::from_value(json!({

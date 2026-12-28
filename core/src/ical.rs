@@ -2488,6 +2488,7 @@ impl EventResource {
         at: &str,
         changes: &Changes,
     ) -> Result<(), EditError> {
+        let changes = &self.counting_on(tail, changes);
         // A repeat replacement starts at the tail's DTSTART. When the cut is
         // an extra RDATE before the next rule Occurrence, the tail carried it
         // only as an RDATE, which the replacement drops: start the new Series
@@ -2561,6 +2562,23 @@ impl EventResource {
             }
         }
         Ok(())
+    }
+
+    /// `changes` for a Split's `tail`, where every workday sent again as this
+    /// Series already has it is no new repeat: a day change sends it only to
+    /// stay Monday to Friday, so its count goes on with what the tail has left.
+    fn counting_on(&self, tail: &EventResource, changes: &Changes) -> Changes {
+        let mut changes = changes.clone();
+        if let Some(RecurrenceChange::Set { rule }) = &mut changes.recurrence
+            && rule.is_every_workday()
+            && let Some(was) = self.recurrence_view(None).rule
+            && was.is_every_workday()
+            && was.end == rule.end
+            && let Some(left) = tail.recurrence_view(None).rule
+        {
+            rule.end = left.end;
+        }
+        changes
     }
 
     /// The Primary's SUMMARY text, if it has one.

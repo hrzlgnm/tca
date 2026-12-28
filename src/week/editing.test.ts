@@ -4683,6 +4683,23 @@ test('a new Event on a Saturday cannot repeat every workday, and keeps its input
   await waitFor(() => expect(sent).toHaveLength(1))
 })
 
+test('five workdays picked by hand cannot start on a Saturday either', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openNewEvent()
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Standup' },
+  })
+  await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: '2026-12-19' } })
+  await choose(popover, 'Repeat', 'Weekly')
+  for (const name of ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'])
+    await fireEvent.click(within(popover).getByRole('button', { name }))
+  expect(repeatShown(popover)).toContain('Weekly')
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Create/ }))
+  expect((await within(popover).findByRole('alert')).textContent).toContain(WEEKEND_START)
+  expect(sent).toEqual([])
+})
+
 test('a weekend start the core refuses reads the same, and keeps the popover open', async () => {
   const { popover } = await openRepeating({ ...WORKDAY_RULE, weekdays: [3] }, 'Weekly', {
     update_event: () => {
