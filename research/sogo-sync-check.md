@@ -4,7 +4,7 @@ Question: before each Calendar's sync, tca sends a check request that takes 5.5 
 
 Terms follow [GLOSSARY.md](../GLOSSARY.md): Account, Calendar, Subscription, Read-only Calendar, Pending change.
 
-**Short answer.** The cost is `getctag`. SOGo computes it by reading and sorting the modification time of every row the Calendar ever had, deleted ones included, and using one. tca doesn't need it on a server with `sync-collection`, and the privileges in the same request were already read by discovery moments earlier, so the check can go. That removes about 6 of the 13 s a run took. The `sync-collection` REPORT repeats the same query inside SOGo, so about 7 s stay for as long as tca sends a token. The same REPORT without a token skips that query and took about 2 s. Why the query takes seconds on that server is still open: a few thousand rows alone don't explain it.
+**Short answer.** The cost is `getctag`. SOGo computes it by reading and sorting the modification time of every row the Calendar ever had, deleted ones included, and using one. tca doesn't need it on a server with `sync-collection`, and the privileges in the same request were already read by discovery moments earlier, so the check can go. That removes about 6 of the 13 s a run took. The `sync-collection` REPORT repeats the same query inside SOGo, so about 7 s stay for as long as tca sends a token. The same REPORT without a token skips that query and took about 2 s. The query itself took seconds because the database's cache was smaller than the Calendar; with a larger cache a whole sync takes 1.8 s and no further change in tca is needed ([section 6](#6-cause-found-the-database-cache)).
 
 ## Sources and versions read
 
@@ -97,7 +97,7 @@ Login, ACL lookups, folder loading, work per Event and the Depth header are ther
 
 ### Why seconds?
 
-Not settled. Measured in a local MariaDB 11.8 container with SOGo's table, 2 KB of content per row, everything in memory, connection time subtracted:
+Settled later: a database cache too small for the Calendar, see [section 6](#6-cause-found-the-database-cache). Measured before that in a local MariaDB 11.8 container with SOGo's table, 2 KB of content per row, everything in memory, connection time subtracted:
 
 | Rows in the Calendar | ctag query | With an index on `(c_folder_id, c_lastmodified)` |
 |---|---|---|
@@ -105,7 +105,7 @@ Not settled. Measured in a local MariaDB 11.8 container with SOGo's table, 2 KB 
 | 30,000 | about 70 ms | about 5 ms |
 | 200,000 | about 650 ms | about 25 ms |
 
-A missing index and a few thousand rows do **not** explain 5 s on a healthy database. This was a warm cache on one machine; the container leaves out SOGo's own cost per row, network time to the database and slow disks. Slow disks alone fit poorly: the REPORT re-reads the same rows two more times and costs only 1–2 s more. That points at the part only the ctag query has, sorting and handing over every row, and so at a very large number of deleted rows or an unusually slow path between database and SOGo. **Needs probing** on the server.
+A missing index and a few thousand rows do **not** explain 5 s on a healthy database. This was a warm cache on one machine; the container leaves out SOGo's own cost per row, network time to the database and slow disks. The slow disk turned out to be the answer, although it seemed a poor fit at first: the REPORT re-reads the same rows two more times and costs only 1–2 s more.
 
 ## 3. What the specs say
 
@@ -153,6 +153,7 @@ The third is a Calendar the user may no longer *read*. Today the check's 403 sto
 
 **What a server admin can do:**
 
+- Give the database enough cache for the Calendars. This was the fix on the measured server ([section 6](#6-cause-found-the-database-cache)).
 - Run `sogo-tool cleanup <days> ALL` regularly. This is the supported way and helps if deleted rows are the cause. Clients offline for longer than `<days>` can miss deletions; tca's daily reconcile covers that.
 - Add an index on `(c_folder_id, c_lastmodified)`. It cut the ctag query at every size in the container, but SOGo doesn't ship it, so it is the admin's own change to maintain.
 - Ask upstream to replace the query with `SELECT MAX(c_lastmodified)`. It would fix the check and the REPORT for every client.
@@ -163,7 +164,7 @@ The third is a Calendar the user may no longer *read*. Today the check's 403 sto
 
 Expect about 8 s instead of 14 s for an idle Calendar on this server.
 
-**Then consider D for SOGo only**, as a separate change. It would bring the same run to about 3 s, but it needs a rule for when to use it and an answer to the time-limit problem above.
+B is done (#783). **D is not needed** (#784, closed): it was estimated at about 3 s, and the larger database cache brought the same run to 1.8 s. It stays an option for a slow server whose database can't be changed, but it needs a rule for when to use it and an answer to the time-limit problem above.
 
 **What would change this:** a server whose REPORT misses changes that its ctag shows within a day.
 
@@ -193,7 +194,34 @@ SELECT c_folder_id, COUNT(*) AS all_rows, SUM(c_deleted = 1) AS deleted_rows
 FROM sogo_store GROUP BY c_folder_id ORDER BY all_rows DESC LIMIT 10; -- MySQL/MariaDB
 ```
 
+## 6. Cause found: the database cache
+
+Measured on 2026-12-28 by the server's admin. The server runs [mailcow](https://github.com/mailcow/mailcow-dockerized), which sets `innodb_buffer_pool_size = 24M` for its MariaDB ([my.cnf](https://github.com/mailcow/mailcow-dockerized/blob/4ac541f67143888b16f70154af9b2b9b5ead9977/data/conf/mysql/my.cnf)).
+
+- The Calendar has 6,331 rows, 1,057 of them deleted, with 28 MB of Event content. Deleted rows are not the cause.
+- The content is stored in the same rows the ctag query reads, and no index covers the query. The Calendar doesn't fit in 24 MB, so the database read it from disk again on every run (inferred from the sizes and from the effect of the change).
+
+| | 24 MB cache | 256 MB cache |
+|---|---|---|
+| ctag query, twice, including about 0.16 s to start the client | 5.47 s, 5.53 s | 0.19 s, 0.19 s |
+| Idle sync run in tca, with #783, without discovery | mostly 7.4–9.5 s | 1.8 s (one run) |
+
+To check a server, compare the cache with the size of the table, and time the query from section 2:
+
+```sql
+SELECT @@innodb_buffer_pool_size / 1024 / 1024 AS cache_mb;
+SELECT ROUND((data_length + index_length) / 1024 / 1024) AS table_mb
+FROM information_schema.tables WHERE table_name = 'sogo_store';
+```
+
+On mailcow, a file of its own keeps the change apart from the shipped configuration. It needs a restart of `mysql-mailcow`:
+
+```ini
+# data/conf/mysql/zz-buffer-pool.cnf
+[mysqld]
+innodb_buffer_pool_size = 256M
+```
+
 ## Needs probing
 
-- The number of rows, deleted ones included, and the time the ctag query takes in the server's own database.
 - Whether waiting for the Store explains the 2 s and longer gaps on Nextcloud during the SOGo pull of 2026-12-28.
