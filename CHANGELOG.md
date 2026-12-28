@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/hrzlgnm/tca/compare/v0.11.0...v0.12.0) (2026-12-28)
+
+
+### Features
+
+* **update:** add Check for updates to the command palette ([#812](https://github.com/hrzlgnm/tca/issues/812)) ([5aab54b](https://github.com/hrzlgnm/tca/commit/5aab54becefb9900392c0a932eacb4b1253e4043))
+
 ## [0.11.0](https://github.com/hrzlgnm/tca/compare/v0.10.1...v0.11.0) (2026-12-28)
 
 
