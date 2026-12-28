@@ -179,41 +179,50 @@ impl Sync {
         // A read-only Calendar reverts every Pending change of it; the
         // claim is released only once that revert is recorded, so its
         // failure leaves the claim in place for the retry.
-        let outcome = match outcome.kind {
+        let kind = match outcome.kind {
             OutcomeKind::ReadOnlyCalendar => {
-                // Disabled while the server refused: the changes are held.
-                let dormant = lock_unless_dormant(store, calendar.id).map(drop);
-                if matches!(dormant, Err(SyncError::Dormant)) {
-                    claim.settled = true;
-                    return Ok(Outcome::at(OutcomeKind::Held, outcome.revision));
-                }
-                dormant?;
-                if let Err(err) = self.still_answers(creds, calendar) {
-                    // The refused write landed nothing: the change waits
-                    // as it was, with the rest of the Calendar's. A new
-                    // Event no earlier push may have landed can be
-                    // discarded again.
-                    if let Some(Intent::Create { uid, .. }) =
-                        Intent::from_stored(&change.kind, &change.intent)
-                        && !sent_before
-                    {
-                        release_create(store, change, &uid)?;
-                    }
-                    claim.settled = true;
-                    if matches!(err, SyncError::Unauthorized) {
-                        let _ = lock(store).set_needs_login(creds.account, true);
-                    }
-                    return Err(err);
-                }
-                Outcome::at(
-                    OutcomeKind::Reverted(revert_calendar(store, calendar.id)?),
-                    outcome.revision,
-                )
+                self.write_refused(creds, calendar, change, sent_before, &mut claim)?
             }
-            kind => Outcome::at(kind, outcome.revision),
+            kind => kind,
         };
+        let outcome = Outcome::at(kind, outcome.revision);
         claim.settled = true;
         Ok(outcome)
+    }
+
+    /// What a refused write means for the Calendar's Pending changes: they
+    /// are held if it was Disabled meanwhile, wait if the login has lost all
+    /// access, and are reverted if it turned Read-only.
+    fn write_refused(
+        &self,
+        creds: &Credentials,
+        calendar: &StoredCalendar,
+        change: &PendingChange,
+        sent_before: bool,
+        claim: &mut InFlight<'_>,
+    ) -> Result<OutcomeKind, SyncError> {
+        let store = claim.store;
+        match lock_unless_dormant(store, calendar.id).map(drop) {
+            Err(SyncError::Dormant) => return Ok(OutcomeKind::Held),
+            dormant => dormant?,
+        }
+        if let Err(err) = self.still_answers(creds, calendar) {
+            // The refused write landed nothing: the change waits as it was,
+            // with the rest of the Calendar's. A new Event no earlier push
+            // may have landed can be discarded again.
+            if let Some(Intent::Create { uid, .. }) =
+                Intent::from_stored(&change.kind, &change.intent)
+                && !sent_before
+            {
+                release_create(store, change, &uid)?;
+            }
+            claim.settled = true;
+            if matches!(err, SyncError::Unauthorized) {
+                let _ = lock(store).set_needs_login(creds.account, true);
+            }
+            return Err(err);
+        }
+        Ok(OutcomeKind::Reverted(revert_calendar(store, calendar.id)?))
     }
 
     /// Whether the Calendar still answers a login whose write it refused. A
