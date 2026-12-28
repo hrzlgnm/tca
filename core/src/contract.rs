@@ -2701,9 +2701,9 @@ pub fn list_pending_changes(store: &Store) -> Result<Vec<PendingChangeView>, Api
     if changes.is_empty() {
         return Ok(vec![]);
     }
-    // One replay for the whole list; a tombstoned target has no local
-    // view and falls back to its server copy.
-    let locals = store.local_events()?;
+    // One replay for the whole list; a tombstoned or reverted target is not
+    // in it and falls back to its server copy.
+    let locals = store.changed_events()?;
     let local_of: HashMap<(i64, &str), &LocalEvent> = locals
         .iter()
         .map(|local| ((local.calendar.raw(), local.href.as_str()), local))
