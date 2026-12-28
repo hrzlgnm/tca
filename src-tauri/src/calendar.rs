@@ -538,9 +538,11 @@ pub async fn discard_pending_change(
     let mut calendars = vec![calendar];
     if let Some(destination) = destination {
         calendars.push(destination);
-        background.queue_calendar(CalendarId::from_raw(calendar));
     }
     announce(&app, calendars);
+    // The copy that shows now is the last sync's: fetch what has changed on
+    // the server since.
+    background.queue_calendar(CalendarId::from_raw(calendar));
     Ok(())
 }
 

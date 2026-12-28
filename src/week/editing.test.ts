@@ -5986,36 +5986,44 @@ test('a Meeting on a server without scheduling is read-only but can be deleted',
 })
 
 test.each([
-  { button: 'Try again', command: 'retry_pending_change' },
-  { button: 'Discard my change', command: 'discard_pending_change' },
-])('a refused meeting explains itself, and “$button” settles it', async ({ button, command }) => {
-  const hosted = standup({ conflict: true })
-  const sent = serve([hosted], {
-    get_occurrence: () => ({
-      ...hostedDetail(hosted),
-      conflict: { changeId: 7, reason: 'scheduling-refused' },
-    }),
-  })
-  render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('article', { name: /Standup/ })
-  await fireEvent.keyDown(window, { key: 'Tab' })
-  await fireEvent.keyDown(window, { key: 'Enter' })
-  const popover = await screen.findByRole('dialog', { name: 'Standup' })
-  const conflict = await within(popover).findByRole('group', { name: 'Conflict' })
-  const why = document.getElementById(conflict.getAttribute('aria-describedby') ?? '')
-  expect(why?.textContent).toContain('refused to schedule this Meeting')
-  expect(why?.closest('[role=status]')).toBeTruthy()
-  const choice = within(conflict).getByRole('button', { name: button })
-  const other = within(conflict)
-    .getAllByRole('button')
-    .find((one) => one !== choice)!
-  // Both at once: only the first counts, and both say they wait.
-  const clicks = Promise.all([fireEvent.click(choice), fireEvent.click(other)])
-  await waitFor(() => expect(other.getAttribute('aria-disabled')).toBe('true'))
-  await clicks
-  await waitFor(() => expect(sent).toEqual([[command, { changeId: 7 }]]))
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull())
-})
+  { button: 'Try again', command: 'retry_pending_change', says: 'Sending the change again' },
+  {
+    button: 'Discard my change',
+    command: 'discard_pending_change',
+    says: 'Discarded the change, reloading the Calendar',
+  },
+])(
+  'a refused meeting explains itself, and “$button” settles it',
+  async ({ button, command, says }) => {
+    const hosted = standup({ conflict: true })
+    const sent = serve([hosted], {
+      get_occurrence: () => ({
+        ...hostedDetail(hosted),
+        conflict: { changeId: 7, reason: 'scheduling-refused' },
+      }),
+    })
+    render(WeekView, { zone: 'UTC' })
+    await screen.findByRole('article', { name: /Standup/ })
+    await fireEvent.keyDown(window, { key: 'Tab' })
+    await fireEvent.keyDown(window, { key: 'Enter' })
+    const popover = await screen.findByRole('dialog', { name: 'Standup' })
+    const conflict = await within(popover).findByRole('group', { name: 'Conflict' })
+    const why = document.getElementById(conflict.getAttribute('aria-describedby') ?? '')
+    expect(why?.textContent).toContain('refused to schedule this Meeting')
+    expect(why?.closest('[role=status]')).toBeTruthy()
+    const choice = within(conflict).getByRole('button', { name: button })
+    const other = within(conflict)
+      .getAllByRole('button')
+      .find((one) => one !== choice)!
+    // Both at once: only the first counts, and both say they wait.
+    const clicks = Promise.all([fireEvent.click(choice), fireEvent.click(other)])
+    await waitFor(() => expect(other.getAttribute('aria-disabled')).toBe('true'))
+    await clicks
+    await waitFor(() => expect(sent).toEqual([[command, { changeId: 7 }]]))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull())
+    expect(await screen.findByText(says)).toBeTruthy()
+  },
+)
 
 test('a moved Invitation is marked, tells old and new, and is settled by “Got it”', async () => {
   const invite = standup({ isInvitation: true, readOnly: true, changed: true })
