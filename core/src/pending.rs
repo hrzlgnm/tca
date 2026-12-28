@@ -573,6 +573,46 @@ pub(crate) fn never_sent(store: &Store, change: &PendingChange, all: &[PendingCh
             .any(|other| other.reverses == Some(change.id) || other.builds_on(change))
 }
 
+/// Drops the Conflicts that hold back a queued delete of the same Event. The
+/// user can't settle them any more, because the deleted Event is not shown,
+/// and has nothing left to settle. Only changes of a single write: a Split or
+/// a Move may be half done on the server. An Undo and the change it takes
+/// back settle together, so both stay. The delete keeps its own checks against
+/// the server copy.
+pub(crate) fn drop_conflicts_behind_deletes(
+    store: &mut Store,
+    calendar: CalendarId,
+) -> Result<(), StoreError> {
+    let all = store.pending_changes()?;
+    for (at, change) in all.iter().enumerate() {
+        let moot = change.target.calendar == calendar
+            && matches!(change.state, ChangeState::Conflict(_))
+            && matches!(
+                Intent::from_stored(&change.kind, &change.intent),
+                Some(Intent::Edit(_) | Intent::Exclude { .. } | Intent::Truncate { .. })
+            )
+            && change.reverses.is_none()
+            && crate::undo::reversal_of(change.id, &all).is_none()
+            && all[at + 1..].iter().any(|later| {
+                later.target.calendar == calendar
+                    && later.target.href == change.target.href
+                    && later.state == ChangeState::Pending
+                    && matches!(
+                        Intent::from_stored(&later.kind, &later.intent),
+                        Some(Intent::Delete { .. })
+                    )
+            });
+        if moot && !store.is_in_flight(change.id) {
+            store.remove_change(change.id)?;
+            Record::new(Level::Info, Category::Pending, Operation::PENDING)
+                .field(Field::Kind("discarded"))
+                .field(Field::Id("change", change.id.raw()))
+                .emit();
+        }
+    }
+    Ok(())
+}
+
 /// Drops `change`, which ended in Conflict with nothing of it on the
 /// server, together with the queued Undo that takes it back: the user
 /// already asked for it to be gone. Whether there was one to drop: a change
