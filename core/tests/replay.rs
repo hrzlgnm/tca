@@ -8537,6 +8537,17 @@ fn a_range_read_with_changes_queued_shows_what_a_full_read_does() {
     assert!(!now_here.contains(&"/cal/moved.ics".to_owned()));
     assert!(now_later.contains(&"/cal/moved.ics".to_owned()));
     assert!(now_here.contains(&"/cal/failed.ics".to_owned()));
+    // The rows a Split and a Move write beside their own, which both reads
+    // above would miss alike.
+    let pending = |window: &std::ops::Range<Timestamp>, calendar, href: &str| {
+        let found = store.occurrences(window.clone(), &TimeZone::UTC).unwrap();
+        found
+            .iter()
+            .find(|one| one.calendar == calendar && one.href == href)
+            .map(|one| one.pending)
+    };
+    assert_eq!(pending(&later, cal, "/cal/tail.ics"), Some(true));
+    assert_eq!(pending(&here, other, "/cal2/carried.ics"), Some(true));
 
     // The list still names every change, by the title the user sees.
     let listed = contract::list_pending_changes(&store).unwrap();
