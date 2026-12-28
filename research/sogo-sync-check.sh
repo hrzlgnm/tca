@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright 2026 hrzlgnm
+# SPDX-License-Identifier: MIT
+#
 # Times the requests behind the slow check in research/sogo-sync-check.md.
 # Only reads from the server, and prints no Calendar content.
 set -euo pipefail

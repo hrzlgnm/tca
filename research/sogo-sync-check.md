@@ -4,7 +4,7 @@ Question: before each Calendar's sync, tca sends a check request that takes 5.5 
 
 Terms follow [GLOSSARY.md](../GLOSSARY.md): Account, Calendar, Subscription, Read-only Calendar, Pending change.
 
-**Short answer.** The cost is `getctag`. SOGo computes it by reading and sorting the modification time of every row the Calendar ever had, deleted ones included, and using one. tca doesn't need it on a server with `sync-collection`, and the privileges in the same request were already read by discovery moments earlier, so the check can go. That removes about 6 of the 13 s a run took. The `sync-collection` REPORT repeats the same query inside SOGo, so about 7 s stay for as long as tca sends a token. The same REPORT without a token skips that query and took about 2 s. Why the query takes seconds on that server is still open: 3,000 rows alone don't explain it.
+**Short answer.** The cost is `getctag`. SOGo computes it by reading and sorting the modification time of every row the Calendar ever had, deleted ones included, and using one. tca doesn't need it on a server with `sync-collection`, and the privileges in the same request were already read by discovery moments earlier, so the check can go. That removes about 6 of the 13 s a run took. The `sync-collection` REPORT repeats the same query inside SOGo, so about 7 s stay for as long as tca sends a token. The same REPORT without a token skips that query and took about 2 s. Why the query takes seconds on that server is still open: a few thousand rows alone don't explain it.
 
 ## Sources and versions read
 
@@ -34,8 +34,8 @@ Measured, from the development log. tca doesn't log single requests, so the chec
 - Between discovery and the `sync_push` record tca sends one request, the check, then replays Pending changes ([sync.rs#L426-L454](https://github.com/hrzlgnm/tca/blob/fbee6aa2da6e254945070718f09116cb09ff23c4/core/src/sync.rs#L426-L454)). The replay logged 0 ms with nothing pushed. The gap is therefore the check plus local store work.
 - Local work is usually small: the same gap on Nextcloud had a median of about 40 ms. It isn't always: a quarter of those gaps were 0.3 s or longer, and in the last runs of 2026-12-28 it was about 2 s or more on Nextcloud too. Those runs fell inside the long first SOGo pull, so waiting for the shared Store is the likely reason (inferred). The gap is an upper bound, not a request time.
 - The idle SOGo runs of 2026-12-23 don't have that problem: no other pull was running, a Nextcloud run just before one of them took 166 ms in total, and the SOGo gap was still 6.0–6.4 s.
-- The three runs with a complete `sync_run` record, and so both pull times, are from 2026-12-23. On 2026-12-28 no SOGo run finished its first sync. The Account was removed and added again in between; that both are the same server and Calendar is inferred from matching discovery results and timings.
-- The Calendar is larger than a thousand Events: about 2,500 were stored on 2026-12-28 with the first sync still unfinished.
+- The three runs with a complete `sync_run` record, and so both pull times, are from 2026-12-23. On 2026-12-28 no SOGo run had finished its first sync when these were compared. The first idle run after it did, at 17:47 UTC and with batched fetching (#782), fits: discovery 0.9 s, 7.0 s up to `sync_push`, and a 9.6 s pull that included a full reconcile. The Account was removed and added again in between; that both are the same server and Calendar is inferred from matching discovery results and timings.
+- The Calendar is larger than a thousand Events: 5,274 were stored once its first sync finished, on 2026-12-28 at 17:47 UTC. Deleted rows come on top of that and can't be counted from here.
 
 ## 1. What tca sends, and what it uses
 
@@ -145,7 +145,7 @@ The daily and app-start reconciles of ADR 0004 stay as they are. Servers without
 
 **D** avoids the ctag query, because SOGo skips the token check when the token is empty, and it returns a complete ETag listing. It is the fastest option for tca on this server, about 2 s against 6.7 s for the REPORT with a token. What it costs:
 
-- One entry per Event on every run, about 3,500 here, so it is wrong for servers whose token works well. tca would need a way to tell when to use it.
+- One entry per Event on every run, 5,274 here, so it is wrong for servers whose token works well. tca would need a way to tell when to use it.
 - The answer names no deletions. tca has to compare it with the Store and confirm each missing Event with a GET, as the reconcile does. In return, no deletion can be missed because of an old token.
 - With `SOGoDAVCalendarStartTimeLimit` set, every stored Event older than the limit is missing from the answer. Confirming each with a GET on every run would be far slower than today, so those GETs would have to stay with the daily reconcile.
 
