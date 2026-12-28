@@ -6,7 +6,7 @@
 
 import { onMount } from 'svelte'
 import { TOAST_MS } from '../shared/toast'
-import { installUpdate, lookForUpdate, mayAutoUpdate, type Update } from './updater'
+import { installUpdate, lookForUpdate, mayAutoUpdate, releaseUpdate, type Update } from './updater'
 
 export type Updates = ReturnType<typeof createUpdates>
 
@@ -43,8 +43,12 @@ export function createUpdates() {
     const found = await lookForUpdate()
     checking = false
     // An install started meanwhile: its update, and how it ended, stand.
-    if (superseded) return
+    if (superseded) {
+      if (typeof found === 'object') releaseUpdate(found)
+      return
+    }
     if (typeof found === 'object') {
+      if (update) releaseUpdate(update)
       update = found
       error = null
       show(null)
@@ -94,6 +98,7 @@ export function createUpdates() {
     },
     /** Hides the offer, until a check finds it again. */
     later() {
+      if (update) releaseUpdate(update)
       update = null
     },
     /** Installs the update on offer; `error` says why when that fails. */

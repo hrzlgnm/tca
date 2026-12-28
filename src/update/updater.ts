@@ -34,6 +34,12 @@ export async function lookForUpdate(): Promise<Update | 'upToDate' | 'failed'> {
   }
 }
 
+/** Lets go of an update that won't be installed, which the plugin keeps open
+ * until then. Best effort: there is nothing to do about a failure. */
+export function releaseUpdate(update: Update) {
+  update.close().catch(() => {})
+}
+
 /** How long the download may take, in ms: long enough for a slow line, but a
  * stalled one fails in the end and can be tried again. */
 const DOWNLOAD_TIMEOUT = 10 * 60_000

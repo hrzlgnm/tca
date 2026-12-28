@@ -40,13 +40,16 @@ function start(overrides: Record<string, unknown> = {}) {
   render(App)
 }
 
+/** An update as the plugin hands it out, open until it is closed. */
+const anUpdate = (
+  version: string,
+  downloadAndInstall: Update['downloadAndInstall'] = async () => {},
+) => ({ version, downloadAndInstall, close: vi.fn(async () => {}) }) as unknown as Update
+
 /** Offers tca 0.3.0, installed by `downloadAndInstall`. */
 function offer(downloadAndInstall: Update['downloadAndInstall'] = async () => {}) {
   const install = vi.fn(downloadAndInstall)
-  vi.mocked(check).mockResolvedValue({
-    version: '0.3.0',
-    downloadAndInstall: install,
-  } as unknown as Update)
+  vi.mocked(check).mockResolvedValue(anUpdate('0.3.0', install))
   return install
 }
 
@@ -137,7 +140,7 @@ test('the offer is announced by a live region that was there before it', async (
   await weekView()
   await vi.waitFor(() => expect(check).toHaveBeenCalledOnce())
   const regions = [...document.querySelectorAll('[aria-live="polite"]')]
-  found({ version: '0.3.0' } as Update)
+  found(anUpdate('0.3.0'))
   const text = await screen.findByText('tca 0.3.0 is available.')
   expect(regions).toContain(text)
 })
@@ -447,7 +450,7 @@ test('only one check runs at a time', async () => {
   expect(checkRow()?.getAttribute('aria-disabled')).toBe('true')
   await pressEnter()
   expect(check).toHaveBeenCalledTimes(2)
-  answer({ version: '0.3.0' } as Update)
+  answer(anUpdate('0.3.0'))
   expect(await screen.findAllByText('tca 0.3.0 is available.')).toHaveLength(1)
   expect(check).toHaveBeenCalledTimes(2)
 })
@@ -479,7 +482,7 @@ test('a check still out when the install starts leaves the update being installe
   // The offer stays usable meanwhile.
   await fireEvent.click(button('Install update'))
   expect(screen.queryByText('Checking for updates…')).toBeNull()
-  answer({ version: '0.4.0' } as Update)
+  answer(anUpdate('0.4.0'))
   await flush()
   expect(screen.getByText('tca 0.3.0 is available.')).toBeTruthy()
   installed()
@@ -518,7 +521,7 @@ test('a failed install stays on screen until a check brings a fresh offer', asyn
   await checkAgain()
   await fireEvent.click(button('Install update'))
   await screen.findByRole('alert')
-  answer({ version: '0.4.0' } as Update)
+  answer(anUpdate('0.4.0'))
   await flush()
   expect(screen.getByText('tca 0.3.0 is available.')).toBeTruthy()
   expect(screen.getByRole('alert').textContent).toBe('The update failed: no space left')
@@ -547,7 +550,7 @@ test('a check overtaken by a failed install does not undo Later', async () => {
   await screen.findByRole('alert')
   await fireEvent.click(button('Later'))
   noPrompt()
-  answer({ version: '0.3.0' } as Update)
+  answer(anUpdate('0.3.0'))
   await flush()
   noPrompt()
 
@@ -555,6 +558,43 @@ test('a check overtaken by a failed install does not undo Later', async () => {
   offer()
   await checkAgain()
   expect(await prompt()).toBeTruthy()
+})
+
+test('an update tca lets go of is closed, one that can be retried is not', async () => {
+  const failing = () => Promise.reject('no space left')
+  const first = anUpdate('0.3.0', failing)
+  const late = anUpdate('0.4.0')
+  const second = anUpdate('0.4.0')
+  // Closing is best effort: a failure is nobody's concern.
+  vi.mocked(second.close).mockRejectedValue('gone')
+  vi.mocked(check).mockResolvedValue(first)
+  start()
+  await prompt()
+  await weekView()
+
+  // The install fails, and overtakes a check still out.
+  let answer = (_: Update | null) => {}
+  vi.mocked(check).mockReturnValue(new Promise((resolve) => (answer = resolve)))
+  await checkAgain()
+  await fireEvent.click(button('Install update'))
+  await screen.findByRole('alert')
+  answer(late)
+  await vi.waitFor(() => expect(late.close).toHaveBeenCalledOnce())
+  expect(first.close).not.toHaveBeenCalled()
+
+  // A newer offer takes its place.
+  vi.mocked(check).mockResolvedValue(second)
+  await checkAgain()
+  await screen.findByText('tca 0.4.0 is available.')
+  expect(first.close).toHaveBeenCalledOnce()
+  expect(second.close).not.toHaveBeenCalled()
+
+  await fireEvent.click(button('Later'))
+  noPrompt()
+  expect(second.close).toHaveBeenCalledOnce()
+  await flush()
+  expect(first.close).toHaveBeenCalledOnce()
+  expect(late.close).toHaveBeenCalledOnce()
 })
 
 test('the command and its statuses read in German, also when the language changes', async () => {
