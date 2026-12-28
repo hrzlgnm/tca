@@ -1304,6 +1304,14 @@ fn a_forbidden_write_reverts_the_calendars_pending_changes_with_a_notice() {
             body: "",
             headers: vec![],
         },
+        // Still readable, so the refusal means the Calendar is Read-only.
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: "<d:multistatus xmlns:d=\"DAV:\"/>",
+            headers: vec![],
+        },
     ]);
     let (_dir, store, creds, cal) = fake_store(&base);
     let change = pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();

@@ -19,6 +19,7 @@ use url::Url;
 
 use crate::{
     account::checked_url,
+    dav,
     ical::{Changes, EditError, EventResource, Patch, SplitError, is_task_only},
     intent::{Back, Intent, ReplayError, SplitPhase},
     logging::{Category, Field, Level, Operation, Record},
@@ -30,7 +31,7 @@ use crate::{
 
 use super::{
     Credentials, DeleteConfirmation, PutConfirmation, Resource, Sync, SyncError, backoff,
-    calendar_exists, calendar_url, lock_unless_dormant, resource_url, revert_calendar,
+    calendar_exists, calendar_url, lock_unless_dormant, login, resource_url, revert_calendar,
 };
 
 /// A push's claim on one Pending change. Dropped once `settled` (its
@@ -179,14 +180,55 @@ impl Sync {
         // claim is released only once that revert is recorded, so its
         // failure leaves the claim in place for the retry.
         let outcome = match outcome.kind {
-            OutcomeKind::ReadOnlyCalendar => Outcome::at(
-                OutcomeKind::Reverted(revert_calendar(store, calendar.id)?),
-                outcome.revision,
-            ),
+            OutcomeKind::ReadOnlyCalendar => {
+                // Disabled while the server refused: the changes are held.
+                let dormant = lock_unless_dormant(store, calendar.id).map(drop);
+                if matches!(dormant, Err(SyncError::Dormant)) {
+                    claim.settled = true;
+                    return Ok(Outcome::at(OutcomeKind::Held, outcome.revision));
+                }
+                dormant?;
+                if let Err(err) = self.still_answers(creds, calendar) {
+                    // The refused write landed nothing: the change waits
+                    // as it was, with the rest of the Calendar's. A new
+                    // Event no earlier push may have landed can be
+                    // discarded again.
+                    if let Some(Intent::Create { uid, .. }) =
+                        Intent::from_stored(&change.kind, &change.intent)
+                        && !sent_before
+                    {
+                        release_create(store, change, &uid)?;
+                    }
+                    claim.settled = true;
+                    if matches!(err, SyncError::Unauthorized) {
+                        let _ = lock(store).set_needs_login(creds.account, true);
+                    }
+                    return Err(err);
+                }
+                Outcome::at(
+                    OutcomeKind::Reverted(revert_calendar(store, calendar.id)?),
+                    outcome.revision,
+                )
+            }
             kind => Outcome::at(kind, outcome.revision),
         };
         claim.settled = true;
         Ok(outcome)
+    }
+
+    /// Whether the Calendar still answers a login whose write it refused. A
+    /// 403 there too means all access is gone, maybe for a while, not that
+    /// the Calendar turned Read-only: reverting would hide Events that exist
+    /// only here.
+    fn still_answers(
+        &self,
+        creds: &Credentials,
+        calendar: &StoredCalendar,
+    ) -> Result<(), SyncError> {
+        let base = checked_url(&creds.base_url).map_err(|err| SyncError::Setup(err.to_string()))?;
+        let url = calendar_url(&base, &calendar.href)?;
+        dav::calendar_read_only(&self.client, &url, Some(&login(creds)))?;
+        Ok(())
     }
 
     /// Drops a change that ended in Conflict without landing, with the Undo

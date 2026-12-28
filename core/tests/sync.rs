@@ -3387,3 +3387,84 @@ fn a_calendar_listed_as_read_only_reverts_its_changes_without_asking_again() {
     let states: Vec<_> = changes.iter().map(|change| &change.state).collect();
     assert_eq!(states, [&tca_core::store::ChangeState::Reverted]);
 }
+
+#[test]
+fn losing_all_access_after_the_listing_keeps_the_pending_changes() {
+    for (status, failure) in [
+        (403, "the server does not let tca read the Calendar"),
+        (
+            503,
+            "the server failed: the server answered 503 Service Unavailable",
+        ),
+    ] {
+        let refusing = Http::serve_with(move |exchange| {
+            Some(Reply::new(
+                if exchange.request().method() == "PUT" {
+                    403
+                } else {
+                    status
+                },
+                "",
+            ))
+        });
+        let (_dir, store, creds, cal) = fake_store(&refusing.url(), "/cal/");
+        let change = tca_core::pending::queue_create(
+            &mut lock(&store),
+            cal,
+            "/cal/new.ics",
+            &event("new@tca"),
+        )
+        .unwrap();
+
+        let reports = listed_run(&store, &creds, now());
+        assert_eq!(reports[0].failed.as_deref(), Some(failure));
+        let changes = lock(&store).pending_changes().unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].state, tca_core::store::ChangeState::Pending);
+        assert!(
+            lock(&store).local_event(cal, "new@tca").unwrap().is_some(),
+            "an Event that exists only here is not hidden"
+        );
+
+        // Nothing landed, so the user can still take it back.
+        tca_core::pending::discard_change(&mut lock(&store), change).unwrap();
+        assert!(lock(&store).pending_changes().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_change_kept_through_lost_access_is_sent_once_it_returns() {
+    let refused = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let gate = Arc::clone(&refused);
+    let stored = Arc::new(Mutex::new(false));
+    let server = Http::serve_with(move |exchange| {
+        let request = exchange.request();
+        if gate.load(std::sync::atomic::Ordering::SeqCst) {
+            return Some(Reply::new(403, ""));
+        }
+        Some(match request.method() {
+            "PUT" => {
+                *stored.lock().unwrap() = true;
+                Reply::new(201, "").header("ETag", "\"1\"")
+            }
+            "GET" if *stored.lock().unwrap() => {
+                Reply::new(200, String::from_utf8(event("new@tca")).unwrap())
+                    .header("ETag", "\"1\"")
+            }
+            "REPORT" => Reply::new(207, dav::sync_report("tok1", &[("/cal/new.ics", "1")], &[])),
+            "PROPFIND" => Reply::new(207, dav::multistatus(&dav::resource("/cal/new.ics", "1"))),
+            _ => Reply::new(404, ""),
+        })
+    });
+    let (_dir, store, creds, cal) = fake_store(&server.url(), "/cal/");
+    tca_core::pending::queue_create(&mut lock(&store), cal, "/cal/new.ics", &event("new@tca"))
+        .unwrap();
+    assert!(listed_run(&store, &creds, now())[0].failed.is_some());
+
+    refused.store(false, std::sync::atomic::Ordering::SeqCst);
+    let reports = listed_run(&store, &creds, now());
+    assert_eq!(reports[0].failed, None);
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    let copy = lock(&store).server_copy(cal, "/cal/new.ics").unwrap();
+    assert_eq!(copy.unwrap().etag.as_deref(), Some("\"1\""));
+}
