@@ -530,7 +530,7 @@ fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
                     .and_then(|child| child.text())
             };
             // <recipient><href>mailto:…</href></recipient>: the address is
-            // the href's text, not the element's own.
+            // the href's text. SOGo writes it as the recipient's own text.
             let recipient = node
                 .children()
                 .find(|child| {
@@ -542,8 +542,11 @@ fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
                     recipient
                         .children()
                         .find(|child| child.is_element() && child.tag_name().name() == "href")
-                        .and_then(|href| href.text())
+                        .unwrap_or(recipient)
+                        .text()
                 })
+                .map(str::trim)
+                .filter(|address| !address.is_empty())
                 .map(str::to_owned);
             let status = child("request-status")
                 .map(str::trim)
@@ -575,22 +578,12 @@ fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
                     }
                     for mut component in components {
                         match &recipient {
-                            Some(recipient) => {
-                                // The status was checked for this recipient: the
-                                // embedded iCalendar may never claim another:
-                                // only the recipient's status was checked, so
-                                // only the recipient gets this answer.
-                                if component.who.is_empty()
-                                    || component.who.iter().any(|who| same_address(who, recipient))
-                                {
-                                    component.who = vec![recipient.clone()];
-                                } else {
-                                    component.who = vec![recipient.clone()];
-                                    component.answer = Answer::unknown(
-                                        "the server's answer names another attendee",
-                                    );
-                                }
-                            }
+                            // The status was given for this recipient, so the
+                            // answer is theirs and nobody else's. The iCalendar
+                            // may name another address of the same person: SOGo
+                            // always names the primary one, even when an alias
+                            // was asked.
+                            Some(recipient) => component.who = vec![recipient.clone()],
                             // No recipient binds the status to anyone: the
                             // attendee the embedded iCalendar names is not
                             // vouched for. Read it as unknown, never as that
@@ -1507,6 +1500,50 @@ mod tests {
     }
 
     #[test]
+    fn a_sogo_answer_is_read_by_its_plain_text_recipient() {
+        // SOGo writes the recipient as text, with no href in it, and names
+        // the user's primary address inside, whichever address was asked.
+        let body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                    <n1:schedule-response xmlns:D=\"DAV:\" \
+                    xmlns:n1=\"urn:ietf:params:xml:ns:caldav\">\
+                    <n1:response><n1:recipient>mailto:one@example.org</n1:recipient>\
+                    <n1:request-status>2.0;Success</n1:request-status>\
+                    <n1:calendar-data>BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VFREEBUSY\r\n\
+                    ATTENDEE:mailto:one@example.org\r\n\
+                    FREEBUSY;FBTYPE=BUSY:20261214T100000Z/20261214T110000Z\r\n\
+                    END:VFREEBUSY\r\nEND:VCALENDAR</n1:calendar-data></n1:response>\
+                    <n1:response><n1:recipient>mailto:alias@example.org</n1:recipient>\
+                    <n1:request-status>2.0;Success</n1:request-status>\
+                    <n1:calendar-data>BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VFREEBUSY\r\n\
+                    ATTENDEE:mailto:primary@example.org\r\n\
+                    FREEBUSY;FBTYPE=BUSY:20261214T120000Z/20261214T130000Z\r\n\
+                    END:VFREEBUSY\r\nEND:VCALENDAR</n1:calendar-data></n1:response>\
+                    <n1:response><n1:recipient>mailto:stranger@example.net</n1:recipient>\
+                    <n1:request-status>3.7;Invalid Calendar User</n1:request-status>\
+                    </n1:response></n1:schedule-response>";
+        let answers = read_answer(
+            body,
+            &asked(&[
+                "one@example.org",
+                "alias@example.org",
+                "stranger@example.net",
+            ]),
+        );
+        let busy = |start: &str, end: &str| Answer {
+            busy: vec![(ical_utc(start).unwrap(), ical_utc(end).unwrap())],
+            unknown: None,
+        };
+        assert_eq!(
+            answers,
+            [
+                busy("20261214T100000Z", "20261214T110000Z"),
+                busy("20261214T120000Z", "20261214T130000Z"),
+                Answer::unknown("the server answered 3.7;Invalid Calendar User"),
+            ]
+        );
+    }
+
+    #[test]
     fn an_embedded_attendee_never_overrides_the_recipient() {
         let body = "<?xml version=\"1.0\"?><D:multistatus xmlns:D=\"DAV:\" \
                     xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:schedule-response>\
@@ -1518,13 +1555,12 @@ mod tests {
                     END:VFREEBUSY\r\nEND:VCALENDAR\r\n</C:calendar-data></C:response>\
                     </C:schedule-response></D:multistatus>";
         let answers = read_answer(body, &asked(&["one@example.org", "two@example.org"]));
-        // The status was checked for one, so two gets nothing from it.
-        assert!(answers[0].busy.is_empty());
-        assert_eq!(
-            answers[0].unknown.as_deref(),
-            Some("the server's answer names another attendee")
-        );
+        // The server answered for one, whatever address of theirs it names
+        // inside: two gets nothing from it.
+        assert_eq!(answers[0].busy.len(), 1);
+        assert_eq!(answers[0].unknown, None);
         assert!(answers[1].busy.is_empty());
+        assert!(answers[1].unknown.is_some());
 
         // Naming the recipient among others doesn't confirm the others.
         let body = body.replace(
