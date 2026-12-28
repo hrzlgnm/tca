@@ -77,6 +77,16 @@ pub trait SyncActivityObserver {
     fn calendar_finished(&self, calendar: CalendarId);
 }
 
+/// Whether a run already knows what the login may do with each Calendar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Privileges {
+    /// [`Sync::refresh_account`] has just listed the Calendars, so the stored
+    /// Read-only flags are current.
+    Listed,
+    /// The Calendars could not be listed: each one is asked.
+    Unread,
+}
+
 /// Observes nothing, for callers that only want the reports.
 struct NoActivity;
 
@@ -306,8 +316,14 @@ impl Sync {
         now: Timestamp,
         force_reconcile: bool,
     ) -> Result<Vec<SyncReport>, SyncError> {
-        let (reports, error) =
-            self.sync_account_at(store, creds, now, force_reconcile, &NoActivity);
+        let (reports, error) = self.sync_account_at(
+            store,
+            creds,
+            now,
+            force_reconcile,
+            Privileges::Unread,
+            &NoActivity,
+        );
         match error {
             Some(err) => Err(err),
             None => Ok(reports),
@@ -315,7 +331,8 @@ impl Sync {
     }
 
     /// Syncs every Calendar of the Account: the `sync-collection` delta,
-    /// then the full ETag reconcile when it is due or the ctag moved,
+    /// then the full ETag reconcile when it is due, or, on a server without
+    /// `sync-collection`, when the ctag moved,
     /// reporting per-Calendar work to `observer`.
     /// `force_reconcile` runs the reconcile regardless: the tray passes it
     /// on app start, when ADR 0004 wants a full listing even with a fresh
@@ -327,12 +344,13 @@ impl Sync {
         creds: &Credentials,
         now: Timestamp,
         force_reconcile: bool,
+        privileges: Privileges,
         observer: &dyn SyncActivityObserver,
     ) -> (Vec<SyncReport>, Option<SyncError>) {
         logging::ensure_operation(|| {
             let started = std::time::Instant::now();
             let (reports, error) =
-                self.sync_account_inner(store, creds, now, force_reconcile, observer);
+                self.sync_account_inner(store, creds, now, force_reconcile, privileges, observer);
             let failed = reports
                 .iter()
                 .filter(|report| report.failed.is_some())
@@ -359,6 +377,7 @@ impl Sync {
         creds: &Credentials,
         now: Timestamp,
         force_reconcile: bool,
+        privileges: Privileges,
         observer: &dyn SyncActivityObserver,
     ) -> (Vec<SyncReport>, Option<SyncError>) {
         let base = match checked_url(&creds.base_url) {
@@ -375,6 +394,7 @@ impl Sync {
         observer.plan(&eligible_calendars(&calendars));
         let mut reports = Vec::with_capacity(calendars.len());
         let started = std::time::Instant::now();
+        let mut privileges = privileges;
         let mut refresh_checked = false;
         let mut done: HashSet<CalendarId> = HashSet::new();
         let mut index = 0;
@@ -413,10 +433,10 @@ impl Sync {
                             reconciled: false,
                         });
                     }
-                    if lock(store)
+                    let Some(current) = lock(store)
                         .calendar(calendar.id)?
-                        .is_none_or(|current| current.gone || current.disabled)
-                    {
+                        .filter(|current| !current.gone && !current.disabled)
+                    else {
                         return Ok(SyncReport {
                             calendar: calendar.id,
                             failed: None,
@@ -425,21 +445,27 @@ impl Sync {
                             removed: 0,
                             reconciled: false,
                         });
-                    }
+                    };
                     let url = calendar_url(&base, &calendar.href)?;
-                    let probed = std::time::Instant::now();
-                    let probe = dav::calendar_probe(&self.client, &url, Some(&login(creds)))?;
-                    // Account for probe time when calculating retry eligibility.
-                    let now = elapsed_since(now, probed);
+                    let asked = std::time::Instant::now();
                     // Only the privilege set decides the flag (a 403 can also
                     // be a trashed href). A Read-only Calendar's changes revert
                     // here rather than after a write the server would refuse.
-                    // Disabled during the probe: this run must not push or pull
-                    // for a Calendar that is now dormant.
-                    lock_unless_dormant(store, calendar.id)?
-                        .set_calendar_read_only(calendar.id, probe.read_only)?;
-                    let mut ctag = probe.ctag;
-                    if probe.read_only {
+                    let read_only = match privileges {
+                        Privileges::Listed => current.read_only,
+                        Privileges::Unread => {
+                            let read_only =
+                                dav::calendar_read_only(&self.client, &url, Some(&login(creds)))?;
+                            // Disabled meanwhile: this run must not push or pull
+                            // for a Calendar that is now dormant.
+                            lock_unless_dormant(store, calendar.id)?
+                                .set_calendar_read_only(calendar.id, read_only)?;
+                            read_only
+                        }
+                    };
+                    // Account for that request when calculating retry eligibility.
+                    let now = elapsed_since(now, asked);
+                    if read_only {
                         revert_calendar(store, calendar.id)?;
                         // Disabled while it reverted: the rest is held.
                         lock_unless_dormant(store, calendar.id).map(drop)?;
@@ -458,14 +484,6 @@ impl Sync {
                         // Disabled while it pushed: the rest is held, and
                         // nothing more is asked of the server.
                         lock_unless_dormant(store, calendar.id).map(drop)?;
-                        // A write that landed (or may have: deferred includes an
-                        // uncertain attempt) moved the ctag. The stored one must
-                        // include this run's own writes, or the next sync
-                        // reconciles for nothing.
-                        if pushed.pushed > 0 || pushed.deferred > 0 {
-                            ctag =
-                                dav::calendar_probe(&self.client, &url, Some(&login(creds)))?.ctag;
-                        }
                     }
                     let pull_started = std::time::Instant::now();
                     let pulled = self.sync_calendar(
@@ -473,7 +491,6 @@ impl Sync {
                         Some(&login(creds)),
                         &url,
                         &calendar,
-                        ctag,
                         now,
                         force_reconcile,
                     );
@@ -489,7 +506,7 @@ impl Sync {
                             .field(Field::Count("fetched", report.fetched.into()))
                             .field(Field::Count("removed", report.removed.into()))
                             .field(Field::Flag("reconciled", report.reconciled));
-                    // The pull's own time, not the probe and push before it.
+                    // The pull's own time, not the privileges and push before it.
                     if let Some(duration) = pull_millis {
                         record = record.field(Field::Millis("duration", duration));
                     }
@@ -505,6 +522,7 @@ impl Sync {
                     observer.plan_unknown();
                     match self.refresh_account(store, creds) {
                         Ok(report) => {
+                            privileges = Privileges::Listed;
                             let fresh = match lock(store).calendars(creds.account) {
                                 Ok(fresh) => fresh,
                                 Err(err) => return (reports, Some(err.into())),
@@ -899,7 +917,6 @@ impl Sync {
         login: Option<&Login<'_>>,
         url: &Url,
         calendar: &StoredCalendar,
-        ctag: Option<String>,
         now: Timestamp,
         force_reconcile: bool,
     ) -> Result<SyncReport, SyncError> {
@@ -942,7 +959,7 @@ impl Sync {
                     )?;
                     fetched += f;
                     removed += r;
-                    if force_reconcile || full_due || ctag != state.ctag {
+                    if force_reconcile || full_due {
                         let (f, r) = self.reconcile(
                             store,
                             &url,
@@ -956,7 +973,7 @@ impl Sync {
                         removed += r;
                         reconciled = true;
                     }
-                    (Some(report.token), ctag)
+                    (Some(report.token), None)
                 }
                 Err(DavError::StaleSyncToken) => {
                     // Only Radicale says so; the others silently return a partial
@@ -980,12 +997,14 @@ impl Sync {
                     fetched += f;
                     removed += r;
                     reconciled = true;
-                    let ctag = dav::calendar_probe(&self.client, &url, login)?.ctag;
-                    (Some(report.token), ctag)
+                    (Some(report.token), None)
                 }
                 Err(DavError::SyncUnsupported) => {
                     // No `sync-collection` on this server: the ctag gates a full
                     // reconcile, which is all the change detection there is.
+                    // Read after the push, so it includes this run's writes, and
+                    // before the listing, so a later change moves it again.
+                    let ctag = dav::calendar_ctag(&self.client, url, login)?;
                     if force_reconcile || full_due || ctag != state.ctag {
                         let (f, r) = self.reconcile(
                             store,

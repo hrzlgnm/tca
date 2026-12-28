@@ -37,7 +37,7 @@ use tca_core::{
     store::{AccountId, CalendarId, NewAccount, Store},
     subscription::Subscriptions,
     sync::{
-        AccountSyncReport, CalendarChange, CalendarChangeView, Credentials, Sync,
+        AccountSyncReport, CalendarChange, CalendarChangeView, Credentials, Privileges, Sync,
         SyncActivityObserver, SyncError, SyncReport,
     },
 };
@@ -587,7 +587,7 @@ impl BackgroundSync {
     ) {
         let account = credentials.account;
         let setup = &self.accounts.setup;
-        let Some(mut calendars) =
+        let Some((mut calendars, privileges)) =
             refresh_calendar_list(&self.engine, setup, store, stored, credentials)
         else {
             self.announce(account_calendar_ids(store, account));
@@ -602,6 +602,7 @@ impl BackgroundSync {
             credentials,
             jiff::Timestamp::now(),
             trigger.force_reconcile,
+            privileges,
             &observer,
         );
         calendars.extend(changes_in(store, account, &reports));
@@ -790,9 +791,9 @@ fn refresh_calendar_list(
     store: &Mutex<Store>,
     stored: &NewAccount,
     credentials: &Credentials,
-) -> Option<Vec<CalendarChangeView>> {
+) -> Option<(Vec<CalendarChangeView>, Privileges)> {
     let err = match engine.refresh_account(store, credentials) {
-        Ok(report) => return Some(report.calendars),
+        Ok(report) => return Some((report.calendars, Privileges::Listed)),
         Err(err) => err,
     };
     if let SyncError::Store(err) = err {
@@ -801,7 +802,7 @@ fn refresh_calendar_list(
         return None;
     }
     handle_failure(setup, store, stored, credentials, &err);
-    (!matches!(err, SyncError::Unauthorized)).then(Vec::new)
+    (!matches!(err, SyncError::Unauthorized)).then(|| (Vec::new(), Privileges::Unread))
 }
 
 /// Logs what went wrong in a run. A refused login needs no record: the core marked
@@ -1442,7 +1443,10 @@ mod tests {
                 &credentials,
             )
         };
-        assert_eq!(refreshed("503 Service Unavailable"), Some(Vec::new()));
+        assert_eq!(
+            refreshed("503 Service Unavailable"),
+            Some((Vec::new(), tca_core::sync::Privileges::Unread))
+        );
         assert!(!world.needs_login());
         assert_eq!(refreshed("401 Unauthorized"), None);
         assert!(world.needs_login());

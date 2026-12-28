@@ -306,7 +306,7 @@ impl Subscriptions {
     }
 
     /// [`refresh`](Self::refresh), and with `force_reconcile` a CalDAV
-    /// collection is listed in full whatever its ctag says, as on app
+    /// collection is listed in full even when no reconcile is due, as on app
     /// start (ADR 0004). A feed's request is conditional either way.
     pub fn refresh_with(
         &self,
@@ -387,28 +387,19 @@ impl Subscriptions {
                 Ok(Refreshed { changed, removed })
             }
             SubscriptionKind::CalDav => {
-                let probe = dav::calendar_probe(&self.client, &url, None)
-                    .map_err(|err| dav_failure(&host, err))?;
+                let name = probe_name(&self.client, &url);
                 // Disabled or removed while the server answered: this run
                 // asks and stores nothing more, like an Account's pull.
                 if !still_eligible(&lock(store), calendar.id)? {
                     return Ok(Refreshed::default());
                 }
-                if let Some(name) = probe_name(&self.client, &url) {
+                if let Some(name) = name {
                     lock(store).set_subscription_name(calendar.id, &name)?;
                 }
-                if !still_eligible(&lock(store), calendar.id)? {
-                    return Ok(Refreshed::default());
-                }
-                match self.engine.sync_calendar(
-                    store,
-                    None,
-                    &url,
-                    calendar,
-                    probe.ctag,
-                    now,
-                    force_reconcile,
-                ) {
+                match self
+                    .engine
+                    .sync_calendar(store, None, &url, calendar, now, force_reconcile)
+                {
                     Ok(report) => Ok(Refreshed {
                         changed: report.fetched,
                         removed: report.removed,

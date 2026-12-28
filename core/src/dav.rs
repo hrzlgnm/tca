@@ -395,31 +395,48 @@ fn multistatus(
 
 const CS: &str = "http://calendarserver.org/ns/";
 
-const PROBE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
-<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><cs:getctag/><d:current-user-privilege-set/></d:prop></d:propfind>"#;
+const PRIVILEGES: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:"><d:prop><d:current-user-privilege-set/></d:prop></d:propfind>"#;
+
+const CTAG: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><cs:getctag/></d:prop></d:propfind>"#;
 
 const ETAGS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>"#;
 
-/// What one Depth-0 PROPFIND tells about a Calendar before it syncs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Probe {
-    /// The Calendar's `getctag`, when the server keeps one (RFC 6578
-    /// servers may not); `None` also when it comes back without a value.
-    pub ctag: Option<String>,
-    /// The user's `current-user-privilege-set` (RFC 3744) grants no write.
-    /// A server that doesn't report it leaves the Calendar writable.
-    pub read_only: bool,
-}
-
-pub(crate) fn calendar_probe(
+/// Whether the user's `current-user-privilege-set` (RFC 3744) on the Calendar
+/// grants no write. A server that doesn't report it leaves the Calendar
+/// writable.
+pub(crate) fn calendar_read_only(
     client: &Client,
     url: &Url,
     login: Option<&Login<'_>>,
-) -> Result<Probe, DavError> {
-    let (_, response) = propfind(client, url, 0, PROBE, login)?;
+) -> Result<bool, DavError> {
+    read_only_answer(&calendar_props(client, url, PRIVILEGES, login)?)
+}
+
+/// The Calendar's `getctag`, when the server keeps one. Only for servers
+/// without `sync-collection`: on SOGo it can take seconds.
+pub(crate) fn calendar_ctag(
+    client: &Client,
+    url: &Url,
+    login: Option<&Login<'_>>,
+) -> Result<Option<String>, DavError> {
+    let body = calendar_props(client, url, CTAG, login)?;
+    let doc = parse(&body)?;
+    Ok(responses(&doc).find_map(|response| prop_text(response, CS, "getctag")))
+}
+
+/// The body of a Depth-0 PROPFIND on a Calendar.
+fn calendar_props(
+    client: &Client,
+    url: &Url,
+    props: &'static str,
+    login: Option<&Login<'_>>,
+) -> Result<String, DavError> {
+    let (_, response) = propfind(client, url, 0, props, login)?;
     match response.status() {
-        StatusCode::MULTI_STATUS => probe_in(&response.text()?),
+        StatusCode::MULTI_STATUS => Ok(response.text()?),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         StatusCode::FORBIDDEN => Err(DavError::ReadForbidden),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
@@ -431,20 +448,16 @@ pub(crate) fn calendar_probe(
 
 /// Broken XML is an error, not "no privileges reported": nothing may be
 /// pushed to a Calendar whose privileges couldn't be read.
-fn probe_in(body: &str) -> Result<Probe, DavError> {
+fn read_only_answer(body: &str) -> Result<bool, DavError> {
     let doc = parse(body)?;
-    let responses: Vec<_> = doc
-        .descendants()
+    Ok(responses(&doc).any(|response| read_only_in(&ok_props(response))))
+}
+
+fn responses<'a, 'input>(
+    doc: &'a roxmltree::Document<'input>,
+) -> impl Iterator<Item = roxmltree::Node<'a, 'input>> {
+    doc.descendants()
         .filter(|node| node.has_tag_name((DAV, "response")))
-        .collect();
-    Ok(Probe {
-        ctag: responses
-            .iter()
-            .find_map(|response| prop_text(*response, CS, "getctag")),
-        read_only: responses
-            .iter()
-            .any(|response| read_only_in(&ok_props(*response))),
-    })
 }
 
 /// Whether a reported `current-user-privilege-set` grants less than every
@@ -535,7 +548,7 @@ pub(crate) fn fetch_feed(
 }
 
 const SUBSCRIPTION_PROBE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
-<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><d:resourcetype/><d:displayname/><d:current-user-privilege-set/><cs:getctag/></d:prop></d:propfind>"#;
+<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:displayname/><d:current-user-privilege-set/></d:prop></d:propfind>"#;
 
 /// What a Depth-0 PROPFIND says a public URL is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -614,6 +627,7 @@ pub(crate) fn sync_collection(
     // RFC 6578 wants the element even for the first sync, when it is
     // empty; some servers answer a missing one with 400, which would look
     // like no sync-collection support and lose the resume token.
+    let resumes = token.is_some();
     let token = token.map_or_else(
         || "<d:sync-token/>".to_owned(),
         |token| {
@@ -660,6 +674,8 @@ pub(crate) fn sync_collection(
         }
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
+        // Without a token there is none to be stale: the user may not read.
+        StatusCode::FORBIDDEN if !resumes => Err(DavError::ReadForbidden),
         StatusCode::FORBIDDEN => Err(DavError::StaleSyncToken),
         StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED | StatusCode::BAD_REQUEST => {
             Err(DavError::SyncUnsupported)
@@ -1594,7 +1610,7 @@ mod tests {
     }
 
     #[test]
-    fn the_probe_reads_the_ctag_and_the_read_only_state() {
+    fn the_privileges_alone_tell_a_read_only_calendar() {
         let body = r#"<?xml version="1.0"?>
 <d:multistatus xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/">
   <d:response><d:href>/cal/</d:href><d:propstat><d:prop>
@@ -1606,23 +1622,18 @@ mod tests {
             username: "me",
             password: "secret",
         };
-        assert_eq!(
-            calendar_probe(&client(), &url, Some(&login)).unwrap(),
-            Probe {
-                ctag: None,
-                read_only: true
-            }
-        );
+        assert!(calendar_read_only(&client(), &url, Some(&login)).unwrap());
         let sent = request
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
         assert!(sent.contains("current-user-privilege-set"), "{sent}");
+        assert!(!sent.contains("getctag"), "{sent}");
     }
 
     #[test]
-    fn a_probe_reply_with_broken_xml_is_an_error() {
+    fn a_privilege_reply_with_broken_xml_is_an_error() {
         assert!(matches!(
-            probe_in("<d:multistatus xmlns:d=\"DAV:\"><d:response>"),
+            read_only_answer("<d:multistatus xmlns:d=\"DAV:\"><d:response>"),
             Err(DavError::Unexpected(_))
         ));
     }
@@ -1641,11 +1652,8 @@ mod tests {
             password: "secret",
         };
         assert_eq!(
-            calendar_probe(&client(), &url, Some(&login)).unwrap(),
-            Probe {
-                ctag: Some("\"v1\"".to_owned()),
-                read_only: false
-            }
+            calendar_ctag(&client(), &url, Some(&login)).unwrap(),
+            Some("\"v1\"".to_owned())
         );
         let sent = request
             .recv_timeout(std::time::Duration::from_secs(5))
@@ -1654,10 +1662,7 @@ mod tests {
 
         let missing = body.replace("<cs:getctag>\"v1\"</cs:getctag>", "");
         let (url, _) = serve_once(Box::leak(missing.into_boxed_str()), "207 Multi-Status");
-        assert_eq!(
-            calendar_probe(&client(), &url, Some(&login)).unwrap().ctag,
-            None
-        );
+        assert_eq!(calendar_ctag(&client(), &url, Some(&login)).unwrap(), None);
     }
 
     #[test]
@@ -1668,7 +1673,7 @@ mod tests {
         };
         let (url, _) = serve_once("", "404 Not Found");
         assert!(matches!(
-            calendar_probe(&client(), &url, Some(&login)),
+            calendar_read_only(&client(), &url, Some(&login)),
             Err(DavError::NotFound)
         ));
         let (url, _) = serve_once("", "404 Not Found");
