@@ -8171,3 +8171,250 @@ fn a_move_whose_taken_destination_cannot_be_read_waits() {
     assert_eq!(requests.recv().unwrap().len(), 3);
     assert!(extra.try_recv().is_err(), "the source was not deleted");
 }
+
+/// Leaves the Event's only change in Conflict for `reason`.
+fn conflicted(store: &Mutex<Store>, reason: &str) {
+    let store = lock(store);
+    let changes = store.pending_changes().unwrap();
+    store
+        .mark_conflict(changes.last().unwrap().id, reason)
+        .unwrap();
+}
+
+#[test]
+fn a_delete_drops_the_conflict_nobody_can_settle_any_more() {
+    let resend = |store: &Store, target: &Target| {
+        let changes = Changes {
+            attendees: vec![tca_core::ical::AttendeeChange::Resend {
+                address: "guest@example.org".into(),
+            }],
+            ..Changes::default()
+        };
+        pending::queue_edit(store, target, changes).unwrap();
+    };
+    let retitle = |store: &Store, target: &Target| {
+        pending::queue_retitle(store, target, "Mine").unwrap();
+    };
+    let reply = |store: &Store, target: &Target| {
+        pending::queue_reply(store, target, "m@tca", "mailto:me@example.com", "ACCEPTED").unwrap();
+    };
+    type Queue<'a> = &'a dyn Fn(&Store, &Target);
+    let cases: [(Queue<'_>, &str); 3] = [
+        (&resend, pending::INVITATION_NOT_RESENT),
+        (&retitle, pending::SCHEDULING_REFUSED),
+        (&reply, pending::REPLY_NOT_RESENT),
+    ];
+    for (queue, reason) in cases {
+        let meeting = Meeting::new(
+            &hosted(),
+            vec![
+                answer("GET", "/cal/a.ics", "200 OK", &hosted(), Some("\"1\"")),
+                answer("DELETE", "/cal/a.ics", "204 No Content", "", None),
+            ],
+        );
+        queue(&lock(&meeting.store), &meeting.target());
+        conflicted(&meeting.store, reason);
+        pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), false).unwrap();
+
+        let report = meeting.push();
+        assert_eq!((report.pushed, report.deferred), (1, 0), "{reason}");
+        meeting.assert_deleted();
+    }
+}
+
+#[test]
+fn a_conflict_stays_while_no_delete_of_its_own_event_waits() {
+    let other: &'static str =
+        Box::leak(String::from_utf8(event("b@tca")).unwrap().into_boxed_str());
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        answer("GET", "/cal/b.ics", "200 OK", other, Some("\"1\"")),
+        answer("DELETE", "/cal/b.ics", "204 No Content", "", None),
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/b.ics", Some("\"1\""), &event("b@tca"))
+        .unwrap();
+    let kept = pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    conflicted(&store, pending::SCHEDULING_REFUSED);
+    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/b.ics"), false).unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.deferred), (1, 0));
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].id, kept);
+}
+
+#[test]
+fn a_delete_that_was_not_sent_leaves_the_conflict() {
+    let failing = |status: &'static str| vec![answer("GET", "/cal/a.ics", status, "", None)];
+    // Not pushed yet; held back by an older change; no answer; login refused.
+    let cases = [
+        ("unpushed", vec![]),
+        ("held back", failing("500 Internal Server Error")),
+        ("failed", failing("500 Internal Server Error")),
+        ("refused", failing("401 Unauthorized")),
+    ];
+    for (case, script) in cases {
+        let meeting = Meeting::new(&hosted(), script);
+        if case == "held back" {
+            let place = Changes {
+                location: Some("Here".into()),
+                ..Changes::default()
+            };
+            pending::queue_edit(&lock(&meeting.store), &meeting.target(), place).unwrap();
+        }
+        pending::queue_retitle(&lock(&meeting.store), &meeting.target(), "Mine").unwrap();
+        conflicted(&meeting.store, pending::SCHEDULING_REFUSED);
+        let delete = pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), false)
+            .unwrap()
+            .unwrap();
+        if case != "unpushed" {
+            let pushed = Sync::new().push_pending(&meeting.store, &meeting.creds, now());
+            assert_eq!(pushed.is_err(), case == "refused", "{case}");
+            meeting.requests();
+        }
+        pending::discard_change(&mut lock(&meeting.store), delete).unwrap();
+
+        let changes = lock(&meeting.store).pending_changes().unwrap();
+        assert_eq!(
+            changes.last().unwrap().state,
+            ChangeState::Conflict(pending::SCHEDULING_REFUSED.into()),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_delete_that_conflicts_itself_keeps_the_earlier_conflict() {
+    let meeting = Meeting::new(
+        &hosted(),
+        vec![answer(
+            "GET",
+            "/cal/a.ics",
+            "200 OK",
+            &hosted(),
+            Some("\"2\""),
+        )],
+    );
+    pending::queue_retitle(&lock(&meeting.store), &meeting.target(), "Mine").unwrap();
+    conflicted(&meeting.store, pending::SCHEDULING_REFUSED);
+    pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), false).unwrap();
+
+    assert_eq!(meeting.push().conflicts, 1);
+    let states: Vec<ChangeState> = lock(&meeting.store)
+        .pending_changes()
+        .unwrap()
+        .into_iter()
+        .map(|change| change.state)
+        .collect();
+    assert_eq!(
+        states,
+        [pending::SCHEDULING_REFUSED, pending::DELETE_RACES_EDIT]
+            .map(|reason| ChangeState::Conflict(reason.into()))
+    );
+}
+
+#[test]
+fn an_edit_between_a_conflict_and_the_delete_is_never_sent() {
+    let meeting = Meeting::new(
+        &hosted(),
+        vec![
+            answer("GET", "/cal/a.ics", "200 OK", &hosted(), Some("\"1\"")),
+            answer("DELETE", "/cal/a.ics", "204 No Content", "", None),
+        ],
+    );
+    pending::queue_retitle(&lock(&meeting.store), &meeting.target(), "Mine").unwrap();
+    conflicted(&meeting.store, pending::SCHEDULING_REFUSED);
+    let place = Changes {
+        location: Some("Here".into()),
+        ..Changes::default()
+    };
+    pending::queue_edit(&lock(&meeting.store), &meeting.target(), place).unwrap();
+    pending::queue_delete(&mut lock(&meeting.store), &meeting.target(), false).unwrap();
+    assert_eq!(lock(&meeting.store).pending_changes().unwrap().len(), 3);
+
+    assert_eq!(meeting.push().pushed, 1);
+    meeting.requests();
+    meeting.assert_deleted();
+}
+
+#[test]
+fn a_split_or_a_deleted_occurrence_leaves_the_conflict_to_the_user() {
+    let series = || {
+        let (base, _requests, extra, guard) = scripted(vec![]);
+        let (dir, store, creds, cal) = fake_store(&base);
+        lock(&store)
+            .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+            .unwrap();
+        (
+            dir,
+            store,
+            creds,
+            target(cal, "/cal/series.ics"),
+            extra,
+            guard,
+        )
+    };
+
+    // A Split may be half done on the server: the delete waits for it.
+    let (_dir, store, creds, head, _extra, _guard) = series();
+    pending::queue_split(
+        &mut lock(&store),
+        &head,
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+        None,
+    )
+    .unwrap();
+    conflicted(&store, pending::SCHEDULING_REFUSED);
+    pending::queue_delete(&mut lock(&store), &head, false).unwrap();
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.deferred), (0, 1));
+
+    // One Occurrence deleted: the Series still shows, with its Conflict.
+    let (_dir, store, creds, head, _extra, _guard) = series();
+    pending::queue_retitle(&lock(&store), &head, "Mine").unwrap();
+    conflicted(&store, pending::SCHEDULING_REFUSED);
+    pending::queue_exclude(&lock(&store), &head, "20270126T090000").unwrap();
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.deferred), (0, 1));
+    assert_eq!(lock(&store).pending_changes().unwrap().len(), 2);
+}
+
+#[test]
+fn a_delete_drops_a_conflict_over_one_occurrence_but_not_one_an_undo_shares() {
+    let delete_series = || {
+        vec![
+            answer("GET", "/cal/series.ics", "200 OK", SERIES, Some("\"1\"")),
+            answer("DELETE", "/cal/series.ics", "204 No Content", "", None),
+        ]
+    };
+    for undone in [false, true] {
+        let script = if undone { vec![] } else { delete_series() };
+        let (base, _requests, _extra, _guard) = scripted(script);
+        let (_dir, store, creds, cal) = fake_store(&base);
+        let series = target(cal, "/cal/series.ics");
+        lock(&store)
+            .record_server_copy(cal, &series.href, Some("\"1\""), SERIES.as_bytes())
+            .unwrap();
+        let first = pending::queue_exclude(&lock(&store), &series, "20270126T090000").unwrap();
+        conflicted(&store, pending::SCHEDULING_REFUSED);
+        if undone {
+            let undo = pending::queue_exclude(&lock(&store), &series, "20270202T090000").unwrap();
+            lock(&store).set_reverses(undo, Some(first)).unwrap();
+            conflicted(&store, pending::SCHEDULING_REFUSED);
+        }
+        pending::queue_delete(&mut lock(&store), &series, false).unwrap();
+
+        let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+        let left = lock(&store).pending_changes().unwrap().len();
+        if undone {
+            // The Undo and the delete both wait behind the first Conflict.
+            assert_eq!((report.pushed, report.deferred, left), (0, 2, 3));
+        } else {
+            assert_eq!((report.pushed, report.deferred, left), (1, 0, 0));
+        }
+    }
+}

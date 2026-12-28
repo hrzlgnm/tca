@@ -1251,6 +1251,7 @@ impl Sync {
                 }
                 Ok(DeleteConfirmation::Confirmed) | Err(SyncError::NotFound) => {
                     lock(store).record_server_deletion(calendar.id, &change.target.href)?;
+                    pending::drop_moot(&mut lock(store), &change.target)?;
                     lock(store).remove_change_at_revision(change.id, current_revision)?;
                     return Ok(Outcome::at(OutcomeKind::Pushed, current_revision));
                 }
@@ -2200,6 +2201,7 @@ fn delete_found_gone(
     revision: u32,
 ) -> Result<Outcome, SyncError> {
     lock(store).record_server_deletion_if_server(calendar.id, &change.target.href)?;
+    pending::drop_moot(&mut lock(store), &change.target)?;
     lock(store).remove_change_at_revision(change.id, revision)?;
     Ok(Outcome::at(OutcomeKind::Pushed, revision))
 }
