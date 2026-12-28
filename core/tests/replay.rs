@@ -8418,3 +8418,133 @@ fn a_delete_drops_a_conflict_over_one_occurrence_but_not_one_an_undo_shares() {
         }
     }
 }
+
+/// The Occurrences in `window`, read by the week view's way and by replaying
+/// every Event: calendar, resource, title, start and flags of each.
+fn assert_range_matches_a_full_read(store: &Store, window: &std::ops::Range<Timestamp>) {
+    let row = |calendar: CalendarId, href: &str, one: &tca_core::ical::Occurrence, flags| {
+        format!("{calendar:?} {href} {one:?} {flags:?}")
+    };
+    let mut narrow: Vec<String> = store
+        .occurrences(window.clone(), &TimeZone::UTC)
+        .unwrap()
+        .iter()
+        .map(|one| {
+            row(
+                one.calendar,
+                &one.href,
+                &one.occurrence,
+                (one.pending, one.conflict),
+            )
+        })
+        .collect();
+    let mut full: Vec<String> = store
+        .local_events()
+        .unwrap()
+        .iter()
+        .flat_map(|local| {
+            local
+                .event
+                .occurrences(window.clone(), &TimeZone::UTC)
+                .into_iter()
+                .map(|one| {
+                    row(
+                        local.calendar,
+                        &local.href,
+                        &one,
+                        (local.pending, local.conflict),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    narrow.sort();
+    full.sort();
+    assert_eq!(narrow, full);
+}
+
+#[test]
+fn a_range_read_with_changes_queued_shows_what_a_full_read_does() {
+    let instant = |text: &str| text.parse::<Timestamp>().unwrap();
+    let here = instant("2026-12-14T00:00:00Z")..instant("2026-12-21T00:00:00Z");
+    let later = instant("2027-01-04T00:00:00Z")..instant("2027-03-01T00:00:00Z");
+    let to_later = || Changes {
+        times: Some((
+            instant("2027-02-10T09:00:00Z").as_second(),
+            instant("2027-02-10T10:00:00Z").as_second(),
+        )),
+        ..Changes::default()
+    };
+    let hrefs = |store: &Store, window: &std::ops::Range<Timestamp>| -> Vec<String> {
+        let found = store.occurrences(window.clone(), &TimeZone::UTC).unwrap();
+        found.into_iter().map(|one| one.href).collect()
+    };
+
+    let (_dir, store, _creds, cal) = fake_store("http://127.0.0.1:9/");
+    let mut store = lock(&store);
+    let other = {
+        let account = store.accounts().unwrap()[0].id;
+        store.add_calendar(account, "/cal2/", "Other").unwrap()
+    };
+    for name in ["moved", "deleted", "carried", "failed", "still"] {
+        let raw = event(&format!("{name}@tca"));
+        store
+            .record_server_copy(cal, &format!("/cal/{name}.ics"), Some("\"1\""), &raw)
+            .unwrap();
+    }
+    store
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    // Every span is known before anything is queued.
+    let before = hrefs(&store, &here);
+    assert!(before.contains(&"/cal/moved.ics".to_owned()));
+
+    let at = |href: &str| target(cal, href);
+    pending::queue_edit(&store, &at("/cal/moved.ics"), to_later()).unwrap();
+    pending::queue_delete(&mut store, &at("/cal/deleted.ics"), false).unwrap();
+    pending::queue_create(&mut store, cal, "/cal/new.ics", &event("new@tca")).unwrap();
+    let raw = event("carried@tca");
+    pending::queue_move(
+        &mut store,
+        &at("/cal/carried.ics"),
+        other,
+        "/cal2/carried.ics",
+        &raw,
+        &raw,
+        None,
+    )
+    .unwrap();
+    pending::queue_split(
+        &mut store,
+        &at("/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+        None,
+    )
+    .unwrap();
+    let conflict = pending::queue_retitle(&store, &at("/cal/still.ics"), "Mine").unwrap();
+    store
+        .mark_conflict(conflict, pending::SCHEDULING_REFUSED)
+        .unwrap();
+    let reverted = pending::queue_edit(&store, &at("/cal/failed.ics"), to_later()).unwrap();
+    store.mark_reverted(reverted).unwrap();
+
+    assert_range_matches_a_full_read(&store, &here);
+    assert_range_matches_a_full_read(&store, &later);
+    // Moved out of one week and into the other; the reverted one stays.
+    let (now_here, now_later) = (hrefs(&store, &here), hrefs(&store, &later));
+    assert!(!now_here.contains(&"/cal/moved.ics".to_owned()));
+    assert!(now_later.contains(&"/cal/moved.ics".to_owned()));
+    assert!(now_here.contains(&"/cal/failed.ics".to_owned()));
+
+    // The list still names every change, by the title the user sees.
+    let listed = contract::list_pending_changes(&store).unwrap();
+    assert_eq!(listed.len(), store.pending_changes().unwrap().len());
+    assert!(listed.iter().all(|one| one.title.is_some()));
+    let kept = listed
+        .iter()
+        .find(|one| one.change_id == conflict.raw())
+        .unwrap();
+    assert_eq!(kept.title.as_deref(), Some("Mine"));
+}
