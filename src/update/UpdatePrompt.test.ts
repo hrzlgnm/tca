@@ -318,6 +318,9 @@ test('a manual check offers the update the startup check was too early for', asy
   expect(within(region).getByRole('button', { name: 'Later' })).toBeTruthy()
   expect(region.contains(document.activeElement)).toBe(false)
   expect(screen.queryByRole('dialog')).toBeNull()
+  // The Week view's controls still answer.
+  await fireEvent.click(await weekView())
+  expect(await screen.findByRole('dialog', { name: 'Commands' })).toBeTruthy()
   expect(check).toHaveBeenCalledTimes(2)
   expect(core?.calls('can_auto_update')).toHaveLength(1)
   expect(install).not.toHaveBeenCalled()
@@ -504,6 +507,34 @@ test.each([
   await vi.waitFor(() => expect(install).toHaveBeenCalledOnce())
 })
 
+test('a failed install stays on screen until a check brings a fresh offer', async () => {
+  offer().mockRejectedValue('no space left')
+  start()
+  await prompt()
+  await weekView()
+  // The install fails while a check is still out, whose answer comes too late.
+  let answer = (_: Update | null) => {}
+  vi.mocked(check).mockReturnValue(new Promise((resolve) => (answer = resolve)))
+  await checkAgain()
+  await fireEvent.click(button('Install update'))
+  await screen.findByRole('alert')
+  answer({ version: '0.4.0' } as Update)
+  await flush()
+  expect(screen.getByText('tca 0.3.0 is available.')).toBeTruthy()
+  expect(screen.getByRole('alert').textContent).toBe('The update failed: no space left')
+
+  vi.mocked(check).mockRejectedValue('offline')
+  await checkAgain()
+  await screen.findByText("Couldn't check for updates.")
+  expect(screen.getByRole('alert')).toBeTruthy()
+
+  const install = offer()
+  await checkAgain()
+  await vi.waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  await fireEvent.click(button('Install update'))
+  await vi.waitFor(() => expect(install).toHaveBeenCalledOnce())
+})
+
 test('the command and its statuses read in German, also when the language changes', async () => {
   showLanguage({ preference: 'de', locale: 'de-DE' })
   start()
@@ -513,6 +544,9 @@ test('the command and its statuses read in German, also when the language change
   vi.mocked(check).mockReturnValue(new Promise((resolve) => (answer = resolve)))
   await checkAgain('Nach Updates suchen…')
   expect(await screen.findByText('Suche nach Updates…')).toBeTruthy()
+  showLanguage(ENGLISH)
+  expect(await screen.findByText('Checking for updates…')).toBeTruthy()
+  showLanguage({ preference: 'de', locale: 'de-DE' })
   answer(null)
   expect(await screen.findByText('tca ist auf dem neuesten Stand.')).toBeTruthy()
   showLanguage(ENGLISH)

@@ -35,15 +35,16 @@ export function createUpdates() {
   }
 
   /** One check at a time, whose answer serves whoever asked meanwhile. */
-  async function look() {
+  async function runCheck() {
     if (checking) return
     checking = true
     const found = await lookForUpdate()
     checking = false
-    // Never swap the update being installed.
-    if (installing) return
+    // An install started meanwhile: its update, and how it ended, stand.
+    if (update && status !== 'checking') return
     if (typeof found === 'object') {
       update = found
+      error = null
       show(null)
     } else if (status === 'checking') {
       // An update already on offer stays, and contradicts "up to date".
@@ -54,7 +55,7 @@ export function createUpdates() {
   onMount(() => {
     void mayAutoUpdate().then((may) => {
       supported = may
-      if (may) return look()
+      if (may) return runCheck()
     })
     return () => clearTimeout(statusTimer)
   })
@@ -85,9 +86,8 @@ export function createUpdates() {
      * it went. */
     async check() {
       if (!supported || installing) return
-      error = null
       show('checking')
-      await look()
+      await runCheck()
     },
     /** Hides the offer, until a check finds it again. */
     later() {
