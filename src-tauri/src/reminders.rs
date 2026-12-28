@@ -357,43 +357,6 @@ fn tick(
     plan.next_wake
 }
 
-/// How many projection reads a startup spends finishing a rebuild backlog
-/// (a migration may drop the rows): each read rebuilds the store's own bounded
-/// slice, and the lock is released between them.
-const CONVERGE_READS: usize = 512;
-
-/// Reads until the projection answers, errors, or the cap runs out: one
-/// bounded rebuild per lock, so this never holds the store for the whole
-/// projection.
-fn converge<T, E>(cap: usize, mut read: impl FnMut() -> Result<Option<T>, E>) {
-    for _ in 0..cap {
-        match read() {
-            Ok(None) => {}
-            _ => return,
-        }
-    }
-}
-
-/// Warms the Reminder projection over the startup catch-up window, so the
-/// first plan reads its rows instead of expanding every Event. A projection
-/// that cannot answer still falls back to the canonical expansion.
-fn converge_projection(accounts: &Accounts, now: Timestamp) {
-    let Ok(store) = accounts.store.as_ref() else {
-        return;
-    };
-    let Ok(display) = jiff::tz::TimeZone::get(&display_zone()) else {
-        return;
-    };
-    let from = now - CATCH_UP;
-    // The same window the first plan reads, look-ahead end included:
-    // warming a narrower one could leave the horizon edge for that read.
-    let to = now + jiff::SignedDuration::from_secs(REFRESH.as_secs() as i64 + 2);
-    converge(CONVERGE_READS, || {
-        let store = lock(store);
-        store.reminder_projection(from, to, &display)
-    });
-}
-
 /// Registers the Reminder notifications' buttons in one language. Again with
 /// another, it replaces them for the notifications shown from then on.
 pub fn register_actions(
@@ -510,10 +473,6 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
     let tick_runtime = Arc::clone(&runtime);
     tauri::async_runtime::spawn_blocking(move || {
         let now = Timestamp::now();
-        // The projection is this plan's fast path: finish a backlog left by
-        // a migration up front, in short lock slices, instead of one slice
-        // per tick.
-        converge_projection(&tick_accounts, now);
         let mut planner = Planner::new(now - CATCH_UP, REFRESH);
         let mut next_trigger = tick(
             &tick_app,
@@ -695,31 +654,6 @@ mod tests {
         assert!(!runtime.is_summary(unshown));
         assert!(kept.iter().all(|id| runtime.is_summary(*id)));
         assert_eq!(lock(&runtime.summaries).len(), SUMMARIES_KEPT);
-    }
-
-    #[test]
-    fn convergence_is_bounded_and_stops_on_an_answer_or_an_error() {
-        // Unanswered reads run to the cap, never forever.
-        let mut reads = 0;
-        converge(5, || {
-            reads += 1;
-            Ok::<Option<()>, ()>(None)
-        });
-        assert_eq!(reads, 5);
-        // The first answer ends it.
-        let mut reads = 0;
-        converge(5, || {
-            reads += 1;
-            Ok::<Option<()>, ()>(if reads < 3 { None } else { Some(()) })
-        });
-        assert_eq!(reads, 3);
-        // So does an error: the canonical expansion stays the fallback.
-        let mut reads = 0;
-        converge(5, || {
-            reads += 1;
-            Err::<Option<()>, _>(())
-        });
-        assert_eq!(reads, 1);
     }
 
     #[test]

@@ -19,6 +19,27 @@ use crate::{
     store::Store,
 };
 
+/// How many projection reads one plan may spend on a backlog. Each builds one
+/// bounded slice, and the store is released between them.
+const WARM_READS: usize = 512;
+
+/// Builds what the Reminder projection is missing over `[from, to)`: after
+/// startup or a large pull, more Events than one read builds. Without this
+/// the plan would expand every stored Event while it holds the store, which
+/// takes long enough to delay the Reminders due meanwhile. A projection that
+/// can't answer still leaves the plan to that expansion.
+fn warm_projection(store: &Mutex<Store>, from: Timestamp, to: Timestamp, zone: &str) {
+    let Ok(display) = TimeZone::get(zone) else {
+        return;
+    };
+    for _ in 0..WARM_READS {
+        let read = lock(store).reminder_projection(from, to, &display);
+        if !matches!(read, Ok(None)) {
+            return;
+        }
+    }
+}
+
 /// The delivery window for a tick that woke at `now` for `next_trigger`.
 /// The start never runs past `now`, so the range never inverts (a backward
 /// clock jump leaves it empty until the clock catches up). The end reaches
@@ -148,6 +169,7 @@ impl Planner {
         let Some(store) = store else {
             return self.did_not_run(resumed_from, resumed_failed);
         };
+        warm_projection(store, from, ahead + SignedDuration::from_secs(1), zone);
         // The store takes whole seconds: reach the end of the second that
         // holds `ahead`, so a trigger or Snooze deadline there is in the
         // snapshot the look-ahead is planned from. The read takes the store,

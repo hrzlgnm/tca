@@ -255,3 +255,28 @@ fn a_plan_that_could_not_run_keeps_its_window_for_the_next_tick() {
     assert_eq!(plan.notifications.len(), 1);
     assert_eq!(plan.notifications[0].title, "a@tca");
 }
+
+#[test]
+fn a_plan_after_a_large_pull_leaves_no_backlog_to_expand() {
+    let f = fixture();
+    for n in 0..200 {
+        f.record(
+            &format!("e{n}@tca"),
+            "20261214T100000Z",
+            "20261214T110000Z",
+            10,
+        );
+    }
+    // The projection reaches a year around the real clock, not a fixed date.
+    let now = Timestamp::now();
+    let mut planner = Planner::new(now, REFRESH);
+    planner.plan(Some(&f.store), now, "UTC");
+
+    // One read builds a slice at most, so it answers only when the plan
+    // built the rest.
+    let answer = f
+        .store()
+        .reminder_projection(now, now + REFRESH, &jiff::tz::TimeZone::UTC)
+        .unwrap();
+    assert!(answer.is_some(), "the plan left Events unbuilt");
+}
