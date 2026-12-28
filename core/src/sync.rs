@@ -823,9 +823,9 @@ impl Sync {
         now: Timestamp,
     ) -> Result<PushReport, SyncError> {
         let mut report = PushReport::default();
-        pending::drop_conflicts_behind_deletes(&mut lock(store), calendar.id)?;
-        let changes: Vec<PendingChange> = lock(store)
-            .pending_changes()?
+        let changes = lock(store).pending_changes()?;
+        let moot = pending::moot_behind_deletes(&changes);
+        let changes: Vec<PendingChange> = changes
             .into_iter()
             .filter(|change| change.target.calendar == calendar.id)
             .collect();
@@ -842,6 +842,10 @@ impl Sync {
                 // The deferral propagates: everything this change acts
                 // on (a Split's tail included) is blocked behind it too.
                 blocked.extend(hrefs);
+                continue;
+            }
+            // The delete behind it may pass, and drops it once it lands.
+            if moot.contains(&change.id) {
                 continue;
             }
             if !matches!(change.state, ChangeState::Pending) {
