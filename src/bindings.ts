@@ -962,6 +962,11 @@ export type OccurrenceDetail = {
 	/**  `null` until the user has replied. */
 	replyState?: ReplyState | null,
 	/**
+	 *  The queued change of the Reply that failed, which the user can
+	 *  discard; `null` when only the server's copy reports the failure.
+	 */
+	failedReply?: number | null,
+	/**
 	 *  Whether a Reply can be delivered for this Invitation: the Account's
 	 *  server schedules, and the user's line doesn't ask the client to send.
 	 */

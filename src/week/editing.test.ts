@@ -2498,6 +2498,47 @@ test('a failed Reply offers Retry with the same answer', async () => {
   expect(sent[0]).toEqual(['retry_reply', { id: invite.id, displayZone: 'UTC' }])
 })
 
+test.each([
+  { failedReply: 7, replySupported: true },
+  // Discarding sends nothing, so it works where no answer can be delivered.
+  { failedReply: 7, replySupported: false },
+  // Only the server's copy reports the failure: nothing waits.
+  { failedReply: null, replySupported: true },
+])('a failed Reply is discarded only while it waits: %o', async (reply) => {
+  const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    isInvitation: true,
+    readOnly: true,
+  })
+  const sent = serve([invite], {
+    get_occurrence: () =>
+      aDetail(invite, {
+        attendees: [
+          {
+            email: 'me@example.com',
+            name: null,
+            role: 'required',
+            partstat: 'accepted',
+            delivery: null,
+            isMe: true,
+          },
+        ],
+        replyState: 'failed',
+        ...reply,
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Board')
+  await waitFor(() => expect(within(popover).getByRole('button', { name: 'Retry' })).toBeTruthy())
+  const discard = within(popover).queryByRole('button', { name: 'Discard my change' })
+  if (reply.failedReply === null) {
+    expect(discard).toBeNull()
+    return
+  }
+  await fireEvent.click(discard!)
+  await waitFor(() => expect(sent).toEqual([['discard_pending_change', { changeId: 7 }]]))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Board' })).toBeNull())
+})
+
 test('Delete on a selected Invitation deletes the whole resource, gone at once', async () => {
   let releaseDelete!: () => void
   const deleteGate = new Promise<void>((resolve) => (releaseDelete = resolve))
