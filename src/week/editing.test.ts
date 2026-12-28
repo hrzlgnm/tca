@@ -312,6 +312,32 @@ test('a failed Calendar sync outcome uses an error toast', async () => {
   expect(within(toast).getByText('Error')).toBeTruthy()
 })
 
+test('selecting the back one of two stacked Events leaves the front one on top', async () => {
+  serve([
+    timed('Back', '2026-12-16T09:00:00Z', '2026-12-16T10:30:00Z'),
+    timed('Front', '2026-12-16T09:30:00Z', '2026-12-16T10:30:00Z'),
+    timed('Alone', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z'),
+  ])
+  render(WeekView, { zone: 'UTC' })
+  const card = (name: string) => screen.getByRole('article', { name: new RegExp(`^${name}`) })
+  const height = (name: string) => Number(getComputedStyle(card(name)).zIndex)
+  const select = async (name: string) => {
+    for (let i = 0; i < 4 && !card(name).classList.contains('selected'); i++) {
+      await fireEvent.keyDown(window, { key: 'Tab' })
+    }
+    expect(card(name).classList.contains('selected')).toBe(true)
+  }
+  await screen.findByRole('article', { name: /^Back/ })
+
+  await select('Back')
+  expect(height('Front')).toBeGreaterThan(height('Back'))
+  await select('Front')
+  expect(height('Front')).toBeGreaterThan(height('Back'))
+  // Any other selected Event is still raised.
+  await select('Alone')
+  expect(height('Alone')).toBe(50)
+})
+
 test('Tab selects in time order, and Alt+arrows move a one-off on each nudge', async () => {
   const later = timed('Review', '2026-12-16T14:00:00Z', '2026-12-16T15:00:00Z')
   const week = [standup(), later]

@@ -4924,6 +4924,7 @@
                       selected: key(card.occurrence) === selectedKey,
                       movable: movable(card.occurrence),
                       stacked: card.lane > 0 && card.lanes === 2,
+                      behind: card.lane === 0 && card.lanes === 2,
                       short: card.end - card.start < 0.5,
                       cancelled: card.occurrence.cancelled,
                       changed: card.occurrence.changed,
@@ -6101,6 +6102,11 @@
   .ad.selected {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
+  }
+  /* The back card of a stacked pair stays there: it is as wide as the day,
+     so raised it would hide the front one (#806). */
+  .ev.selected:not(.behind),
+  .ad.selected {
     z-index: 50 !important;
   }
   .ev.ghost {
