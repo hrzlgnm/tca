@@ -464,6 +464,9 @@ pub enum RecurrenceProblem {
     Weekdays,
     Count,
     Until,
+    /// Every workday, on an Event that starts on a Saturday or Sunday: a
+    /// Series' start always occurs, whether or not its rule names the day.
+    WeekendStart,
 }
 
 impl RecurrenceProblem {
@@ -476,11 +479,32 @@ impl RecurrenceProblem {
             }
             Self::Count => "a repeat count is between 1 and 999",
             Self::Until => "the repeat's end is not a YYYY-MM-DD date",
+            Self::WeekendStart => {
+                "A repeat on every workday has to start on a workday: pick a day from Monday to Friday."
+            }
         }
     }
 }
 
 impl Recurrence {
+    /// Whether this is every workday: each week, on exactly Monday to Friday.
+    fn is_every_workday(&self) -> bool {
+        self.freq == RecurrenceFrequency::Weekly
+            && self.interval == 1
+            && self
+                .weekdays
+                .as_ref()
+                .is_some_and(|days| (1..=7).all(|day| days.contains(&day) == (day <= 5)))
+    }
+
+    /// Why this rule can't be set on an Event starting on `weekday` (ISO, 1 =
+    /// Monday) on its own clock, if it can't.
+    pub fn problem_starting(&self, weekday: u8) -> Option<RecurrenceProblem> {
+        self.problem().or_else(|| {
+            (weekday > 5 && self.is_every_workday()).then_some(RecurrenceProblem::WeekendStart)
+        })
+    }
+
     /// Why this rule can't be written, if it can't.
     pub fn problem(&self) -> Option<RecurrenceProblem> {
         if !(1..=99).contains(&self.interval) {
@@ -835,6 +859,8 @@ pub enum EditError {
     BadRecurrence,
     /// The repeat's chosen end falls before the Event starts.
     RecurrenceBeforeStart,
+    /// Every workday can't be set on a start that falls on a weekend.
+    WorkdaysFromWeekend,
     /// A repeat rule belongs to the Series' Primary, never to one
     /// Occurrence's Override.
     RecurrenceOnOccurrence,
@@ -858,6 +884,7 @@ impl fmt::Display for EditError {
             }
             Self::BadRecurrence => f.write_str("that repeat rule can't be written"),
             Self::RecurrenceBeforeStart => f.write_str("the repeat can't end before it starts"),
+            Self::WorkdaysFromWeekend => f.write_str(RecurrenceProblem::WeekendStart.message()),
             Self::RecurrenceOnOccurrence => {
                 f.write_str("a repeat rule belongs to the whole Series, not one Occurrence")
             }
@@ -2932,8 +2959,12 @@ impl EventResource {
         let parts = match change {
             RecurrenceChange::Remove => None,
             RecurrenceChange::Set { rule } => {
-                if rule.problem().is_some() {
-                    return Err(EditError::BadRecurrence);
+                match rule.problem_starting(iso_weekday(start)) {
+                    None => {}
+                    Some(RecurrenceProblem::WeekendStart) => {
+                        return Err(EditError::WorkdaysFromWeekend);
+                    }
+                    Some(_) => return Err(EditError::BadRecurrence),
                 }
                 Some(written_rule(rule, start, &clock)?)
             }

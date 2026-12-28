@@ -151,6 +151,7 @@ export const en = {
     frequencies: {
       none: 'Does not repeat',
       daily: 'Daily',
+      workdays: 'Every workday',
       weekly: 'Weekly',
       monthly: 'Monthly',
       yearly: 'Yearly',
@@ -195,6 +196,8 @@ export const en = {
     count: 'A repeat ends after 1 to 999 times',
     noUntil: 'The repeat needs an end date',
     untilBeforeStart: "The repeat can't end before it starts",
+    workdaysFromWeekend:
+      'A repeat on every workday has to start on a workday: pick a day from Monday to Friday.',
     attendeesStayPut: "An Event with attendees can't move to another Calendar",
     calendarUnavailable: 'That Calendar is not available to move to',
   },
@@ -399,6 +402,7 @@ export const de: typeof en = {
     frequencies: {
       none: 'Keine Wiederholung',
       daily: 'Täglich',
+      workdays: 'Jeden Arbeitstag',
       weekly: 'Wöchentlich',
       monthly: 'Monatlich',
       yearly: 'Jährlich',
@@ -444,6 +448,8 @@ export const de: typeof en = {
     count: 'Eine Wiederholung endet nach 1 bis 999 Malen',
     noUntil: 'Die Wiederholung braucht ein Enddatum',
     untilBeforeStart: 'Die Wiederholung kann nicht vor ihrem Beginn enden',
+    workdaysFromWeekend:
+      'Eine Wiederholung an jedem Arbeitstag muss an einem Arbeitstag beginnen: Wähle einen Tag von Montag bis Freitag.',
     attendeesStayPut:
       'Ein Termin mit Teilnehmenden kann nicht in einen anderen Kalender verschoben werden',
     calendarUnavailable: 'In diesen Kalender kann nicht verschoben werden',

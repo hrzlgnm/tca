@@ -389,9 +389,16 @@
 
   // The Repeat row: a simple rule, a custom rule shown as a summary only,
   // or none. The core writes the RRULE from this structure.
-  type RepeatFreq = RecurrenceFrequency | 'none' | 'custom'
+  // Every workday is a choice of this picker only: it is sent and read back
+  // as the weekly rule on Monday to Friday.
+  type RepeatFreq = RecurrenceFrequency | 'none' | 'workdays' | 'custom'
+  const WORKDAYS = [1, 2, 3, 4, 5]
+  const isEveryWorkday = (rule: Recurrence) =>
+    rule.freq === 'weekly' &&
+    (rule.interval ?? 1) === 1 &&
+    [...(rule.weekdays ?? [])].sort((a, b) => a - b).join() === WORKDAYS.join()
   const FREQ_CHOICES: { value: RepeatFreq; label: string }[] = $derived(
-    (['none', 'daily', 'weekly', 'monthly', 'yearly'] as const).map((value) => ({
+    (['none', 'daily', 'workdays', 'weekly', 'monthly', 'yearly'] as const).map((value) => ({
       value,
       label: t().calendar.repeat.frequencies[value],
     })),
@@ -446,7 +453,7 @@
       seededRepeat = view
       if (repeatTouched) return
       if (view.kind === 'editable' && view.rule) {
-        repeatFreq = view.rule.freq
+        repeatFreq = isEveryWorkday(view.rule) ? 'workdays' : view.rule.freq
         repeatInterval = view.rule.interval ?? 1
         repeatWeekdays = view.rule.weekdays ?? []
         repeatWeekdaysTouched = view.rule.weekdays !== undefined
@@ -535,6 +542,9 @@
         : repeatEnd === 'until'
           ? { kind: 'until', date: repeatUntil }
           : { kind: 'never' }
+    if (repeatFreq === 'workdays') {
+      return { freq: 'weekly', interval: 1, weekdays: [...WORKDAYS], end }
+    }
     return {
       freq: repeatFreq,
       interval: repeatInterval,
@@ -563,6 +573,15 @@
           : [],
       end: rule.end,
     })
+  }
+  /** Every workday fills the hidden interval and weekdays with what it
+   * means, so switching on to Weekly starts from Monday to Friday. */
+  function onRepeatPicked(picked: RepeatFreq) {
+    if (picked !== 'workdays') return
+    repeatInterval = 1
+    repeatWeekdays = [...WORKDAYS]
+    repeatWeekdaysTouched = true
+    lastWeekdayKept = false
   }
   function toggleWeekday(iso: number) {
     // The untouched default is not a choice: the first click starts a
@@ -687,6 +706,14 @@
   // marks no field) hides the earlier core refusal's, so it never marks an
   // unrelated control.
   const repeatError = $derived(error ? errorField : (saveError?.field ?? null))
+  /** What the refusal says. The popover never sends a weekday list the core
+   * can't write, so a core refusal of the weekdays is a weekend start. */
+  const errorText = $derived(
+    error?.() ??
+      (saveError?.field === 'weekdays'
+        ? t().calendar.refusals.workdaysFromWeekend
+        : saveError?.message),
+  )
   let asking = $state<Saved | null>(null)
   /** What the weekday group reads out: its error and the untouched hint.
    * The refusal note is a live region of its own. */
@@ -1179,6 +1206,11 @@
       }
     }
     const rule = repeatRule()
+    // For an existing Event the scope decides the start: the core judges it.
+    if (isNew && rule && isEveryWorkday(rule) && startWeekday > 5) {
+      refuse(() => t().calendar.refusals.workdaysFromWeekend, 'weekdays')
+      return null
+    }
     const wasRule = detail?.recurrence?.rule ?? null
     if (rule) {
       if (isNew || !wasRule || ruleKey(rule) !== ruleKey(wasRule)) {
@@ -1190,11 +1222,29 @@
     return { fields: changed, calendarId, scope: 'all', allDay }
   }
 
+  /** The save with its scope known. Moving a Series by days moves its
+   * weekdays along, so one shown as every workday sends that rule again to
+   * stay Monday to Friday; "this one" moves no rule. */
+  function keepingWorkdays(saved: Saved): Saved {
+    const rule = repeatRule()
+    if (
+      !occurrence?.isSeries ||
+      saved.scope === 'thisOne' ||
+      saved.fields.recurrence ||
+      repeatFreq !== 'workdays' ||
+      !rule ||
+      day === splitWall(draft.start).day
+    )
+      return saved
+    return { ...saved, fields: { ...saved.fields, recurrence: { action: 'set', rule } } }
+  }
+
   /** Saves at the picked scope; a repeat end the chosen scope cannot hold
    * (the tail starts at this Occurrence) keeps the popover open. */
   function pickScope(scope: Scope) {
     if (!asking) return
-    const recurrence = asking.fields.recurrence
+    const saved = keepingWorkdays({ ...asking, scope })
+    const recurrence = saved.fields.recurrence
     const until =
       recurrence?.action === 'set' && recurrence.rule.end.kind === 'until'
         ? recurrence.rule.end.date
@@ -1204,9 +1254,8 @@
       asking = null
       return
     }
-    const saved = asking
     asking = null
-    onsave({ ...saved, scope })
+    onsave(saved)
   }
 
   function save() {
@@ -1234,7 +1283,7 @@
     if (!saved) return
     if (Object.keys(saved.fields).length === 0) onclose()
     // A Calendar move is whole-Event only: it never asks the scope.
-    else if (saved.fields.calendarId !== undefined) onsave(saved)
+    else if (saved.fields.calendarId !== undefined) onsave(keepingWorkdays(saved))
     else if (occurrence?.isSeries) asking = saved
     else onsave(saved)
   }
@@ -1660,6 +1709,7 @@
               label={t().calendar.repeat.label}
               choices={FREQ_CHOICES}
               bind:value={repeatFreq}
+              onchange={onRepeatPicked}
             />
           {/if}
         </div>
@@ -1670,20 +1720,22 @@
             <button type="button" onclick={removeCustom}>{t().common.remove}</button>
           </div>
         {:else if repeatFreq !== 'none'}
-          <div class="repeat-row">
-            <span>{t().calendar.repeat.every}</span>
-            <input
-              type="number"
-              min="1"
-              max="99"
-              aria-label={t().calendar.repeat.interval}
-              aria-invalid={repeatError === 'interval'}
-              aria-describedby={repeatError === 'interval' ? errorId : undefined}
-              bind:value={repeatInterval}
-              oninput={() => (repeatTouched = true)}
-            />
-            <span>{t().calendar.repeat.unit(repeatFreq, repeatInterval)}</span>
-          </div>
+          {#if repeatFreq !== 'workdays'}
+            <div class="repeat-row">
+              <span>{t().calendar.repeat.every}</span>
+              <input
+                type="number"
+                min="1"
+                max="99"
+                aria-label={t().calendar.repeat.interval}
+                aria-invalid={repeatError === 'interval'}
+                aria-describedby={repeatError === 'interval' ? errorId : undefined}
+                bind:value={repeatInterval}
+                oninput={() => (repeatTouched = true)}
+              />
+              <span>{t().calendar.repeat.unit(repeatFreq, repeatInterval)}</span>
+            </div>
+          {/if}
           {#if repeatFreq === 'weekly'}
             <div
               class="weekdays"
@@ -2085,7 +2137,7 @@
         </p>
       {/if}
       {#if error || saveError}<p id={errorId} class="error" role="alert">
-          {error?.() ?? saveError?.message}
+          {errorText}
         </p>{/if}
       <div class="actions">
         {#if !isNew}
