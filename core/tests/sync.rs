@@ -2816,3 +2816,475 @@ fn a_server_that_refuses_a_fresh_start_after_a_rejected_token_says_so() {
         "the server failed: the server has no sync-collection"
     );
 }
+
+/// How the fake of [`batch_server`] answers a `calendar-multiget`.
+#[derive(Clone, Copy, PartialEq)]
+enum Batch {
+    /// As SOGo does: no CR, and non-ASCII text as character references.
+    Sogo,
+    /// As [`Batch::Sogo`], with a report that misses every change.
+    SilentReport,
+    /// Every href absolute and escaped more than it needs to be, beside a
+    /// resource nobody asked for and one on another server.
+    OddHrefs,
+    /// `/cal/e1.ics` reported 404, `e2` left out, `e3` without an ETag.
+    Gaps,
+    Status(u16),
+    BadXml,
+    /// The first batch as SOGo, then no connection for anything.
+    DiesAfterFirst,
+}
+
+struct BatchServer {
+    _handle: support::http::Handle,
+    base: String,
+    /// `METHOD path`, with `multiget n` for a batch of n.
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl BatchServer {
+    fn count(&self, start: &str) -> usize {
+        let seen = self.seen.lock().unwrap();
+        seen.iter().filter(|line| line.starts_with(start)).count()
+    }
+
+    fn batches(&self) -> Vec<String> {
+        let seen = self.seen.lock().unwrap();
+        seen.iter()
+            .filter(|line| line.starts_with("multiget"))
+            .cloned()
+            .collect()
+    }
+}
+
+/// A server holding `members` (path, body), each with the ETag `"n"`, all of
+/// them new since any token. `during` runs while a batch is in flight.
+fn batch_server(
+    members: Vec<(String, String)>,
+    batch: Batch,
+    during: impl Fn() + Send + std::marker::Sync + 'static,
+) -> BatchServer {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    let handle = Http::serve_with(move |exchange| {
+        let request = exchange.request();
+        let (method, path, body) = (request.method(), request.path(), request.body());
+        let multiget = body.contains("calendar-multiget");
+        let before = {
+            let mut log = log.lock().unwrap();
+            let before = log.iter().any(|line: &String| line.starts_with("multiget"));
+            log.push(if multiget {
+                format!("multiget {}", body.matches("<d:href>").count())
+            } else {
+                format!("{method} {path}")
+            });
+            before
+        };
+        if batch == Batch::DiesAfterFirst && before {
+            return None;
+        }
+        if multiget {
+            during();
+            return Some(match batch {
+                Batch::Status(status) => Reply::new(status, ""),
+                Batch::BadXml => Reply::new(207, "<d:multistatus"),
+                _ => Reply::new(207, batch_answer(&members, batch, body, exchange.url())),
+            });
+        }
+        let listed: Vec<(&str, &str)> = members
+            .iter()
+            .map(|(path, _)| (path.as_str(), "n"))
+            .collect();
+        Some(match method {
+            "REPORT" if batch == Batch::SilentReport => {
+                Reply::new(207, dav::sync_report("tok2", &[], &[]))
+            }
+            "REPORT" => Reply::new(207, dav::sync_report("tok2", &listed, &[])),
+            "PROPFIND" if body.contains("getctag") => Reply::new(207, CTAG_C1),
+            "PROPFIND" => Reply::new(
+                207,
+                dav::multistatus(
+                    &listed
+                        .iter()
+                        .map(|(path, etag)| dav::resource(path, etag))
+                        .collect::<String>(),
+                ),
+            ),
+            _ => match members.iter().find(|(known, _)| known == path) {
+                Some((_, ics)) => Reply::new(200, ics.clone()).header("ETag", "\"n\""),
+                None => Reply::new(404, ""),
+            },
+        })
+    });
+    BatchServer {
+        base: handle.url().to_string(),
+        _handle: handle,
+        seen,
+    }
+}
+
+fn batch_answer(members: &[(String, String)], batch: Batch, asked: &str, base: &str) -> String {
+    let answer = |href: &str, etag: Option<&str>, ics: &str| {
+        let text: String = ics
+            .replace('\r', "")
+            .chars()
+            .map(|c| match c {
+                '&' => "&amp;".into(),
+                '<' => "&lt;".into(),
+                c if c.is_ascii() => c.to_string(),
+                c => format!("&#{};", u32::from(c)),
+            })
+            .collect();
+        let etag = etag.map_or(String::new(), |etag| {
+            format!("<d:getetag>{etag}</d:getetag>")
+        });
+        format!(
+            "<d:response><d:href>{href}</d:href><d:propstat><d:prop>{etag}\
+             <c:calendar-data xmlns:c=\"urn:ietf:params:xml:ns:caldav\">{text}</c:calendar-data>\
+             </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        )
+    };
+    let mut responses = String::new();
+    for (path, ics) in members {
+        if !asked.contains(&format!("<d:href>{path}</d:href>")) {
+            continue;
+        }
+        responses.push_str(&match (batch, path.as_str()) {
+            (Batch::Gaps, "/cal/e1.ics") => format!(
+                "<d:response><d:href>{path}</d:href>\
+                 <d:status>HTTP/1.1 404 Not Found</d:status></d:response>"
+            ),
+            (Batch::Gaps, "/cal/e2.ics") => String::new(),
+            (Batch::Gaps, "/cal/e3.ics") => answer(path, None, ics),
+            (Batch::OddHrefs, _) => answer(
+                &format!(
+                    "{}{}",
+                    base.trim_end_matches('/'),
+                    path.replace("/e", "/%65").replace("%c3%a4", "%C3%A4")
+                ),
+                Some("\"n\""),
+                ics,
+            ),
+            _ => answer(path, Some("\"n\""), ics),
+        });
+    }
+    if batch == Batch::OddHrefs {
+        let stray = String::from_utf8(event("stray@tca")).unwrap();
+        responses.push_str(&answer("/cal/stray.ics", Some("\"n\""), &stray));
+        responses.push_str(&answer(
+            "http://elsewhere.invalid/cal/e0.ics",
+            Some("\"wrong\""),
+            &stray,
+        ));
+    }
+    dav::multistatus(&responses)
+}
+
+fn members(count: usize) -> Vec<(String, String)> {
+    (0..count)
+        .map(|n| {
+            let ics = String::from_utf8(event(&format!("e{n}@tca"))).unwrap();
+            (format!("/cal/e{n}.ics"), ics)
+        })
+        .collect()
+}
+
+/// A store that has reconciled just now, so a run only reads the report.
+fn batch_store(server: &BatchServer) -> (tempfile::TempDir, Mutex<Store>, Credentials, CalendarId) {
+    let (dir, store, creds, cal) = fake_store(&server.base, "/cal/");
+    lock(&store)
+        .set_sync_state(
+            cal,
+            &SyncState {
+                sync_token: Some("tok1".into()),
+                ctag: Some("\"c1\"".into()),
+                last_reconcile: Some(now()),
+            },
+        )
+        .unwrap();
+    (dir, store, creds, cal)
+}
+
+fn assert_stored(store: &Mutex<Store>, cal: CalendarId, members: &[(String, String)]) {
+    for (path, ics) in members {
+        let copy = lock(store).server_copy(cal, path).unwrap();
+        let copy = copy.unwrap_or_else(|| panic!("{path} is not stored"));
+        assert_eq!(String::from_utf8(copy.raw).unwrap(), *ics, "{path}");
+        assert_eq!(copy.etag.as_deref(), Some("\"n\""), "{path}");
+    }
+    let stored = lock(store).resource_etags(cal).unwrap();
+    assert_eq!(stored.len(), members.len(), "{stored:?}");
+}
+
+#[test]
+fn changed_events_are_fetched_fifty_at_a_time() {
+    let all = members(120);
+    let server = batch_server(all.clone(), Batch::Sogo, || {});
+    let (_dir, store, creds, cal) = batch_store(&server);
+
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
+    assert_eq!(report.failed, None);
+    assert_eq!((report.fetched, report.removed), (120, 0));
+    assert_eq!(
+        server.batches(),
+        ["multiget 50", "multiget 50", "multiget 20"]
+    );
+    assert_eq!(server.count("GET"), 0);
+    assert_stored(&store, cal, &all);
+}
+
+#[test]
+fn a_single_changed_event_is_fetched_with_a_plain_get() {
+    let all = members(1);
+    let server = batch_server(all.clone(), Batch::Sogo, || {});
+    let (_dir, store, creds, cal) = batch_store(&server);
+
+    Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap();
+    assert!(server.batches().is_empty());
+    assert_eq!(server.count("GET"), 1);
+    assert_stored(&store, cal, &all);
+}
+
+#[test]
+fn a_full_reconcile_fetches_what_moved_in_batches() {
+    let all = members(60);
+    let server = batch_server(all.clone(), Batch::SilentReport, || {});
+    let (_dir, store, creds, cal) = batch_store(&server);
+    // Ten are known, under an ETag that has moved since; the rest are new.
+    for (path, ics) in &all[..10] {
+        lock(&store)
+            .record_server_copy(cal, path, Some("\"old\""), ics.as_bytes())
+            .unwrap();
+    }
+
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), true)
+        .unwrap()[0];
+    assert!(report.reconciled);
+    assert_eq!(report.fetched, 60);
+    assert_eq!(server.batches(), ["multiget 50", "multiget 10"]);
+    assert_eq!(server.count("GET"), 0);
+    assert_stored(&store, cal, &all);
+}
+
+#[test]
+fn text_from_a_batch_is_stored_with_the_bytes_a_get_gives() {
+    let mut all = members(2);
+    all[0].1 = all[0].1.replace(
+        "SUMMARY:Synced",
+        "SUMMARY:Bu\u{308}ro & <Café> \u{2764}\u{fe0f} 👩‍💻 \r\n folded",
+    );
+    let server = batch_server(all.clone(), Batch::Sogo, || {});
+    let (_dir, store, creds, cal) = batch_store(&server);
+
+    Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap();
+    assert_eq!(server.batches(), ["multiget 2"]);
+    assert_eq!(server.count("GET"), 0);
+    assert_stored(&store, cal, &all);
+}
+
+#[test]
+fn batch_hrefs_match_however_the_server_spells_them() {
+    let mut all = members(3);
+    all[1].0 = "/cal/e%c3%a4.ics".into();
+    let server = batch_server(all.clone(), Batch::OddHrefs, || {});
+    let (_dir, store, creds, cal) = batch_store(&server);
+
+    Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap();
+    assert_eq!(server.count("GET"), 0);
+    assert_stored(&store, cal, &all);
+}
+
+#[test]
+fn an_event_a_batch_does_not_answer_in_full_gets_its_own_get() {
+    let all = members(5);
+    let server = batch_server(all.clone(), Batch::Gaps, || {});
+    let (_dir, store, creds, cal) = batch_store(&server);
+    // Known already, so believing the batch's 404 would forget it.
+    lock(&store)
+        .record_server_copy(cal, "/cal/e1.ics", Some("\"1\""), all[1].1.as_bytes())
+        .unwrap();
+
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
+    assert_eq!((report.fetched, report.removed), (5, 0));
+    assert_eq!(server.batches(), ["multiget 5"]);
+    assert_eq!(server.count("GET"), 3);
+    assert_stored(&store, cal, &all);
+}
+
+#[test]
+fn a_failed_batch_leaves_the_rest_of_the_pull_to_single_gets() {
+    for batch in [
+        Batch::Status(501),
+        Batch::Status(403),
+        Batch::Status(500),
+        Batch::BadXml,
+    ] {
+        let all = members(60);
+        let server = batch_server(all.clone(), batch, || {});
+        let (_dir, store, creds, cal) = batch_store(&server);
+
+        let report = &Sync::new()
+            .sync_account(&store, &creds, now(), false)
+            .unwrap()[0];
+        assert_eq!(report.failed, None);
+        assert_eq!(report.fetched, 60);
+        assert_eq!(server.batches(), ["multiget 50"], "tried once a run");
+        assert_eq!(server.count("GET"), 60);
+        assert_stored(&store, cal, &all);
+    }
+}
+
+#[test]
+fn a_login_refused_for_a_batch_is_not_repeated_for_each_event() {
+    let server = batch_server(members(5), Batch::Status(401), || {});
+    let (_dir, store, creds, _cal) = batch_store(&server);
+
+    let run = Sync::new().sync_account(&store, &creds, now(), false);
+    assert!(matches!(run, Err(SyncError::Unauthorized)));
+    assert_eq!(server.batches(), ["multiget 5"]);
+    assert_eq!(server.count("GET"), 0);
+}
+
+#[test]
+fn a_change_made_while_a_batch_is_in_flight_wins() {
+    let all = members(4);
+    let db = Arc::new(OnceLock::<(PathBuf, CalendarId)>::new());
+    let shared = Arc::clone(&db);
+    let server = batch_server(all.clone(), Batch::Sogo, move || {
+        let (path, cal) = shared.get().unwrap();
+        let mut store = Store::open(path).unwrap();
+        store
+            .record_local_copy(*cal, "/cal/e0.ics", &event("mine@tca"))
+            .unwrap();
+        store
+            .queue_change(
+                &Target {
+                    calendar: *cal,
+                    href: "/cal/e1.ics".into(),
+                    recurrence_id: String::new(),
+                },
+                "delete",
+                &serde_json::json!({}),
+            )
+            .unwrap();
+        store.tombstone(*cal, "/cal/e1.ics").unwrap();
+    });
+    let (dir, store, creds, cal) = batch_store(&server);
+    db.set((dir.path().join("tca.db"), cal)).unwrap();
+    lock(&store)
+        .record_server_copy(cal, "/cal/e1.ics", Some("\"1\""), all[1].1.as_bytes())
+        .unwrap();
+
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
+    assert_eq!(report.failed, None);
+    let copy = |path| lock(&store).server_copy(cal, path).unwrap().unwrap();
+    let mine = copy("/cal/e0.ics");
+    assert!(mine.local);
+    assert_eq!(mine.raw, event("mine@tca"));
+    assert!(copy("/cal/e1.ics").deleted, "a deletion is not undone");
+    assert_eq!(copy("/cal/e2.ics").raw, all[2].1.as_bytes());
+}
+
+#[test]
+fn a_calendar_disabled_while_a_batch_is_in_flight_stores_nothing_more() {
+    let db = Arc::new(OnceLock::<(PathBuf, CalendarId)>::new());
+    let shared = Arc::clone(&db);
+    let server = batch_server(members(60), Batch::Sogo, move || {
+        let (path, cal) = shared.get().unwrap();
+        Store::open(path)
+            .unwrap()
+            .set_calendar_disabled(*cal, true)
+            .unwrap();
+    });
+    let (dir, store, creds, cal) = batch_store(&server);
+    db.set((dir.path().join("tca.db"), cal)).unwrap();
+
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
+    assert_eq!(report.failed, None, "a dormant Calendar is no failure");
+    assert_eq!(server.batches(), ["multiget 50"]);
+    assert_eq!(server.count("GET"), 0);
+    assert!(lock(&store).resource_etags(cal).unwrap().is_empty());
+}
+
+#[test]
+fn a_task_in_a_batch_is_skipped() {
+    let mut all = members(3);
+    let events = [all[0].clone(), all[2].clone()];
+    all[1].1 = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+                BEGIN:VTODO\r\nUID:task@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+                SUMMARY:A task\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+        .into();
+    let server = batch_server(all, Batch::Sogo, || {});
+    let (_dir, store, creds, cal) = batch_store(&server);
+
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
+    assert_eq!((report.failed.as_ref(), report.fetched), (None, 2));
+    assert_stored(&store, cal, &events);
+}
+
+#[test]
+fn a_pull_cut_short_keeps_its_batches_and_fetches_only_the_rest_next_time() {
+    let all = members(80);
+    let dying = batch_server(all.clone(), Batch::DiesAfterFirst, || {});
+    let (_dir, store, creds, cal) = batch_store(&dying);
+
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
+    assert!(report.failed.is_some());
+    assert_eq!(lock(&store).resource_etags(cal).unwrap().len(), 50);
+    let state = lock(&store).sync_state(cal).unwrap();
+    assert_eq!(state.sync_token.as_deref(), Some("tok1"), "not advanced");
+
+    let back = batch_server(all.clone(), Batch::Sogo, || {});
+    let creds = Credentials {
+        base_url: back.base.clone(),
+        ..creds
+    };
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
+    assert_eq!((report.failed.as_ref(), report.fetched), (None, 30));
+    assert_eq!(back.batches(), ["multiget 30"]);
+    assert_stored(&store, cal, &all);
+}
+
+#[test]
+fn a_real_server_answers_a_first_sync_in_batches() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let calendar = scratch(&store, id, "sync", "batches");
+    for n in 0..55 {
+        rig_put(
+            &format!("{}{}e%20{n}.ics", rig_url(), calendar.href),
+            &event(&format!("e{n}@tca")),
+        );
+    }
+
+    let sync = Sync::new();
+    let first = &sync.sync_account(&store, &creds(id), now(), false).unwrap()[0];
+    assert_eq!((first.failed.as_ref(), first.fetched), (None, 55));
+    let stored = lock(&store).resource_etags(calendar.cal).unwrap();
+    assert_eq!(stored.len(), 55);
+    assert!(stored.iter().all(|(_, etag)| etag.is_some()));
+
+    let second = &sync.sync_account(&store, &creds(id), now(), true).unwrap()[0];
+    assert_eq!((second.fetched, second.removed), (0, 0));
+}

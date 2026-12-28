@@ -5,7 +5,7 @@
 //! PROPFIND with redirects followed by hand, so every hop passes the same
 //! TLS rule as the URL typed in.
 
-use std::fmt;
+use std::{collections::HashMap, fmt};
 
 use reqwest::{
     Method, StatusCode,
@@ -859,6 +859,130 @@ pub(crate) fn get(
             "the server answered {status}"
         ))),
     }
+}
+
+/// Fetches the resources at `paths` with one `calendar-multiget` (RFC 4791
+/// 7.9), each under the path that was asked for. Only a copy with a body and
+/// an ETag is returned: any other answer, a 404 included, leaves its path out,
+/// for the caller to settle with a [`get`].
+pub(crate) fn multiget(
+    client: &Client,
+    url: &Url,
+    login: Option<&Login<'_>>,
+    paths: &[String],
+) -> Result<HashMap<String, Resource>, DavError> {
+    let hrefs: String = paths
+        .iter()
+        .map(|path| {
+            format!(
+                "<d:href>{}</d:href>",
+                path.replace('&', "&amp;").replace('<', "&lt;")
+            )
+        })
+        .collect();
+    let report = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+         <c:calendar-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">\
+         <d:prop><d:getetag/><c:calendar-data/></d:prop>{hrefs}</c:calendar-multiget>"
+    );
+    let sent = exchange(
+        client,
+        Method::from_bytes(b"REPORT").expect("a valid method"),
+        url,
+        None,
+        Some(XML),
+        Some(report.into_bytes()),
+        &[],
+        login,
+    )?;
+    match sent.response.status() {
+        StatusCode::MULTI_STATUS => multiget_copies(&sent.answering, &sent.response.text()?, paths),
+        StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
+        status => Err(DavError::Unexpected(format!(
+            "the server answered {status}"
+        ))),
+    }
+}
+
+fn multiget_copies(
+    calendar: &Url,
+    body: &str,
+    paths: &[String],
+) -> Result<HashMap<String, Resource>, DavError> {
+    let doc = parse(body)?;
+    let asked: HashMap<Vec<u8>, &String> = paths
+        .iter()
+        .map(|path| (unescaped_path(path), path))
+        .collect();
+    let mut found = HashMap::new();
+    for response in doc
+        .descendants()
+        .filter(|node| node.has_tag_name((DAV, "response")))
+    {
+        let Some(path) = child(response, (DAV, "href"))
+            .and_then(|href| href.text())
+            .and_then(|href| calendar.join(href.trim()).ok())
+            .filter(|href| href.origin() == calendar.origin())
+            .and_then(|href| asked.get(&unescaped_path(href.path())).copied())
+        else {
+            continue;
+        };
+        // Not `prop_text`: it trims, and these are the Event's own bytes.
+        let raw = ok_props(response)
+            .into_iter()
+            .find_map(|prop| child(prop, (CALDAV, "calendar-data")))
+            .and_then(|data| data.text())
+            .filter(|text| !text.trim().is_empty());
+        let (Some(raw), Some(etag)) = (raw, prop_text(response, DAV, "getetag")) else {
+            continue;
+        };
+        found.insert(
+            path.clone(),
+            Resource {
+                raw: with_crlf(raw).into_bytes(),
+                etag: Some(etag),
+                put_etag: None,
+                confirmed: true,
+            },
+        );
+    }
+    Ok(found)
+}
+
+/// Restores the line endings XML took: a parser reads CRLF as LF, and SOGo
+/// leaves the CR out of `calendar-data` itself.
+fn with_crlf(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// The bytes a URL path stands for, so that two percent-encodings of one
+/// path compare equal. An encoded slash stays encoded: it is no separator.
+fn unescaped_path(path: &str) -> Vec<u8> {
+    let bytes = path.as_bytes();
+    let digit = |at: usize| {
+        bytes
+            .get(at)
+            .and_then(|byte| char::from(*byte).to_digit(16))
+            .and_then(|digit| u8::try_from(digit).ok())
+    };
+    let mut plain = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let escaped = (bytes[at] == b'%')
+            .then(|| Some(digit(at + 1)? << 4 | digit(at + 2)?))
+            .flatten();
+        match escaped {
+            Some(b'/') => plain.extend_from_slice(b"%2F"),
+            Some(byte) => plain.push(byte),
+            None => {
+                plain.push(bytes[at]);
+                at += 1;
+                continue;
+            }
+        }
+        at += 3;
+    }
+    plain
 }
 
 const CALENDAR_DATA: &str = "text/calendar; charset=utf-8";
