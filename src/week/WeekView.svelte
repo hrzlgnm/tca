@@ -154,6 +154,7 @@
     mdiWeatherSunny,
     mdiRedo,
     mdiUndo,
+    mdiUpdate,
   } from '@mdi/js'
   import Icon from '../Icon.svelte'
   import Billable from '../time-tracking/Billable.svelte'
@@ -180,6 +181,7 @@
   import TrackDialog from '../time-tracking/TrackDialog.svelte'
   import { currentTheme, toggleTheme } from '../theme'
   import '../shared/key-badge.css'
+  import { TOAST_MS } from '../shared/toast'
   import {
     absenceKey,
     copyChord,
@@ -210,6 +212,8 @@
     paused = false,
     onsettings,
     onabout,
+    oncheckforupdates,
+    updateBusy = false,
     localeRule: pinnedRule,
   }: {
     zone: string
@@ -220,6 +224,11 @@
     onsettings?: (anchor: Element | null, tab: SettingsTab, focus?: AccountsFocus) => void
     /** Opens the About dialog, from the palette. */
     onabout?: (anchor: Element | null) => void
+    /** Looks for a newer tca, from the palette; absent where the install
+     * leaves updates to pacman. */
+    oncheckforupdates?: () => void
+    /** An update is being looked for or installed: no new check. */
+    updateBusy?: boolean
     /** The locale's week rule; tests pin one instead. */
     localeRule?: WeekRule
   } = $props()
@@ -1322,8 +1331,7 @@
     return splitWall(wallAt(selected.start.instantUtc, zone)).day
   })
 
-  /** How long successful-action and error toasts stay visible. */
-  const TOAST_MS = 9_000
+  /** How long error toasts stay visible; the others, `TOAST_MS`. */
   const ERROR_TOAST_MS = 12_000
   /** `undo` is the action the toast's Undo button reverses. */
   type ToastContent = {
@@ -3966,6 +3974,16 @@
       shortcut: helpKey,
       run: openHelp,
     },
+    ...(oncheckforupdates
+      ? [
+          {
+            label: m.palette.checkForUpdates,
+            icon: mdiUpdate,
+            disabled: updateBusy,
+            run: oncheckforupdates,
+          },
+        ]
+      : []),
     ...(onabout
       ? [
           {
