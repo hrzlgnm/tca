@@ -1149,6 +1149,93 @@ fn a_stored_partstat_reads_as_sent_and_a_delivery_failure_as_failed() {
 }
 
 #[test]
+fn a_dismissed_failed_reply_is_marked_again_only_by_another_failure() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let invite = id(f.cal, "invite@tca", None);
+    let serve = |store: &mut Store, status: &str| {
+        let raw = INVITE
+            .replace(
+                "ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION:",
+                "ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:",
+            )
+            .replace(
+                "ORGANIZER;CN=Chair:",
+                &format!("ORGANIZER;CN=Chair;SCHEDULE-STATUS={status}:"),
+            );
+        store
+            .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), raw.as_bytes())
+            .unwrap();
+    };
+    let marked = |store: &Store| {
+        let detail = json_of(contract::get_occurrence(store, &invite, "UTC").unwrap());
+        assert_eq!(detail["replyState"], "failed", "the popover still says so");
+        detail["occurrence"]["deliveryFailed"] == true
+    };
+    serve(&mut f.store, "3.7");
+    assert!(marked(&f.store));
+    contract::dismiss_failed_reply(&f.store, &invite).unwrap();
+    assert!(!marked(&f.store));
+    // The next sync brings the same failure.
+    serve(&mut f.store, "3.7");
+    assert!(!marked(&f.store));
+    serve(&mut f.store, "5.1");
+    assert!(marked(&f.store), "a different failure");
+    contract::dismiss_failed_reply(&f.store, &invite).unwrap();
+    assert!(!marked(&f.store));
+
+    // Answered again: the same failure is news.
+    contract::retry_reply(&mut f.store, &invite, "UTC").unwrap();
+    let change = f.store.pending_changes().unwrap()[0].id;
+    f.store
+        .mark_conflict(change, pending::REPLY_NOT_RESENT)
+        .unwrap();
+    contract::discard_pending_change(&mut f.store, change.raw()).unwrap();
+    assert!(marked(&f.store));
+}
+
+#[test]
+fn dismissing_the_failed_reply_of_one_occurrence_leaves_the_other_marked() {
+    let f = fixture();
+    let one = |day: u8| {
+        format!(
+            "BEGIN:VEVENT\r\nUID:two@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             RECURRENCE-ID:202612{day}T100000Z\r\nDTSTART:202612{day}T100000Z\r\n\
+             DTEND:202612{day}T110000Z\r\nSUMMARY:Visit\r\n\
+             ORGANIZER;SCHEDULE-STATUS=3.7:mailto:chair@example.org\r\n\
+             ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.org\r\nEND:VEVENT\r\n"
+        )
+    };
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n{}{}END:VCALENDAR\r\n",
+        one(15),
+        one(16)
+    );
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/two.ics",
+            None,
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let marked = || -> Vec<bool> {
+        let range = json_of(contract::get_calendar_range(&f.store, &week(f.cal, "UTC")).unwrap());
+        range["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|one| one["title"] == "Visit")
+            .map(|one| one["deliveryFailed"] == true)
+            .collect()
+    };
+    assert_eq!(marked(), [true, true]);
+    let first = id(f.cal, "two@tca", Some("20261215T100000Z"));
+    contract::dismiss_failed_reply(&f.store, &first).unwrap();
+    assert_eq!(marked(), [false, true]);
+}
+
+#[test]
 fn reply_supported_needs_scheduling_and_no_client_agent() {
     let mut f = fixture();
     let invite = id(f.cal, "invite@tca", None);

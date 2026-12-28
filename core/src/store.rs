@@ -41,6 +41,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/learned_contact_edits.sql"),
     include_str!("store/undo.sql"),
     include_str!("store/language.sql"),
+    include_str!("store/dismissed_reply_failures.sql"),
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -406,6 +407,9 @@ pub struct LocalEvent {
     /// The copy the user last saw, when the organizer has since changed the
     /// Invitation's time, place or repeat (issue #567).
     pub last_seen: Option<EventResource>,
+    /// The failed Replies whose mark the user dismissed (issue #799), each as
+    /// `attendees::reply_failure` names it.
+    pub dismissed_reply_failures: Vec<String>,
 }
 
 /// An organizer's change to an Invitation's time, place or repeat, as sync stored it.
@@ -2507,6 +2511,26 @@ impl Store {
         self.arrived.take()
     }
 
+    /// Keeps which failed Replies to this Invitation have their mark
+    /// dismissed; an empty list marks every failure again.
+    pub(crate) fn set_dismissed_reply_failures(
+        &self,
+        calendar: CalendarId,
+        href: &str,
+        failures: &[String],
+    ) -> Result<(), StoreError> {
+        let list = match failures {
+            [] => None,
+            failures => Some(serde_json::to_string(failures)?),
+        };
+        self.conn.execute(
+            "UPDATE resources SET dismissed_reply_failures = ?3
+              WHERE calendar_id = ?1 AND href = ?2",
+            params![calendar.0, href, list],
+        )?;
+        Ok(())
+    }
+
     /// The user has seen what changed on this Invitation.
     pub(crate) fn forget_last_seen(
         &self,
@@ -3192,6 +3216,11 @@ impl Store {
                             .get_ref(4)?
                             .as_blob_or_null()?
                             .and_then(|raw| EventResource::parse(raw).ok()),
+                        dismissed_reply_failures: row
+                            .get_ref(5)?
+                            .as_str_or_null()?
+                            .and_then(|list| serde_json::from_str(list).ok())
+                            .unwrap_or_default(),
                     });
                     if let Some(span) = span {
                         spans.push((calendar, href, span));
@@ -3199,8 +3228,8 @@ impl Store {
                 }
                 Ok(())
             };
-        const SELECT: &str =
-            "SELECT calendar_id, href, raw, span_known, last_seen_raw FROM resources WHERE";
+        const SELECT: &str = "SELECT calendar_id, href, raw, span_known, last_seen_raw, \
+                dismissed_reply_failures FROM resources WHERE";
         if let Rows::Matching(filter, params) = which {
             let sql = format!("{SELECT} {filter}");
             read(&mut self.conn.prepare(&sql)?.query(params)?, false)?;

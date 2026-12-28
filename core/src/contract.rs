@@ -230,8 +230,8 @@ pub struct OccurrenceView {
     /// The user organizes it, but its server can't tell the attendees of a
     /// change: why it is read-only.
     pub unscheduled: bool,
-    /// The server could not deliver the user's Reply, or an Invitation to
-    /// an Event they organize.
+    /// The server could not deliver the user's Reply, and they have not
+    /// dismissed that, or an Invitation to an Event they organize.
     pub delivery_failed: bool,
     /// The organizer changed the time, place or repeat of this Invitation, or of
     /// its whole Series, and the user has not dismissed that yet.
@@ -2498,6 +2498,27 @@ pub fn retry_invitation(
         removed: vec![],
         undo: None,
     })
+}
+
+/// Dismisses the mark of a Reply the server could not deliver, until a later
+/// one fails. Does nothing when there is none.
+pub fn dismiss_failed_reply(store: &Store, id: &OccurrenceId) -> Result<(), ApiError> {
+    let local = find_event(store, id)?;
+    let context = views::Context::of(store)?;
+    let written = local.event.written_or_whole(id.recurrence_id.as_deref());
+    let failure = attendees::reply_failure(
+        &local.event.people(&written),
+        context.me(local.calendar),
+        &written,
+    );
+    if let Some(failure) = failure
+        && !local.dismissed_reply_failures.contains(&failure)
+    {
+        let mut dismissed = local.dismissed_reply_failures;
+        dismissed.push(failure);
+        store.set_dismissed_reply_failures(local.calendar, &local.href, &dismissed)?;
+    }
+    Ok(())
 }
 
 /// Re-sends the answer to an Invitation after a failure: the waiting Reply

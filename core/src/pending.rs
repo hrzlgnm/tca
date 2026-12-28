@@ -384,8 +384,10 @@ fn queue_reply_intent(
         uid: uid.into(),
     });
     let (kind, payload) = intent.to_stored();
+    // A new Reply that fails is marked, whatever was dismissed before.
     let result = store
-        .queue_change_amending(target, kind, &payload)
+        .set_dismissed_reply_failures(target.calendar, &target.href, &[])
+        .and_then(|()| store.queue_change_amending(target, kind, &payload))
         .map_err(PendingError::from);
     queued(Operation::new("reply"), result, |id| Some(id.raw()))
 }

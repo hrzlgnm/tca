@@ -124,6 +124,7 @@
     onmeeting,
     onsettle,
     ondismisschanges,
+    ondismissreply,
     settling = false,
   }: {
     anchor: Element | null
@@ -164,6 +165,7 @@
     onsettle?: (changeId: number, how: 'retry' | 'discard') => void
     /** The user has seen what the organizer changed, as listed. */
     ondismisschanges?: (shown: InvitationChange[]) => void
+    ondismissreply?: () => void
     /** The decision is on its way: the buttons wait. */
     settling?: boolean
   } = $props()
@@ -1576,6 +1578,18 @@
               onclick={() => onsettle?.(changeId, 'discard')}
             >
               {m.discardChange}
+            </button>
+          {:else if detail.replyState === 'failed' && detail.occurrence.deliveryFailed}
+            <button
+              type="button"
+              class="pill"
+              onclick={(event) => {
+                // The button goes away: keep the keyboard in the popover.
+                event.currentTarget.closest<HTMLElement>('.details')?.focus()
+                ondismissreply?.()
+              }}
+            >
+              {t().calendar.changes.gotIt}
             </button>
           {/if}
           {#if replyBlocked}

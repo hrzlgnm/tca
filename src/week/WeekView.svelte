@@ -2203,9 +2203,16 @@
   }
 
   /** The user has seen what the organizer changed. */
-  async function dismissChanges(occurrence: OccurrenceView, shown: InvitationChange[]) {
+  const dismissChanges = (occurrence: OccurrenceView, shown: InvitationChange[]) =>
+    dismiss(() => commands.dismissInvitationChanges(occurrence.id, shown, zone))
+
+  /** The user knows that their Reply could not be delivered. */
+  const dismissFailedReply = (occurrence: OccurrenceView) =>
+    dismiss(() => commands.dismissFailedReply(occurrence.id))
+
+  async function dismiss(send: () => Promise<unknown>) {
     try {
-      await commands.dismissInvitationChanges(occurrence.id, shown, zone)
+      await send()
     } catch (err) {
       fail(err)
     }
@@ -5332,6 +5339,7 @@
         onsettle={settle}
         ondismisschanges={(shown) =>
           editing?.occurrence && void dismissChanges(editing.occurrence, shown)}
+        ondismissreply={() => editing?.occurrence && void dismissFailedReply(editing.occurrence)}
         {settling}
         onresend={(address) => editing?.occurrence && resend(editing.occurrence, address)}
         onmeeting={(action) =>

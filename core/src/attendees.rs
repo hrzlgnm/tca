@@ -103,6 +103,19 @@ pub(crate) fn delivery_failed(people: &People, me: &[String]) -> bool {
     }
 }
 
+/// The failed delivery of `me`'s own Reply, on the component written as
+/// `written`, told apart from others by the answer and the reported status;
+/// `None` when it did not fail.
+pub(crate) fn reply_failure(people: &People, me: &[String], written: &str) -> Option<String> {
+    let organizer = people.organizer.as_ref()?;
+    if organizer.is_me(me) || !delivery_failed(people, me) {
+        return None;
+    }
+    let answer = people.me(me)?.partstat.as_deref().unwrap_or_default();
+    let status = organizer.schedule_status.as_deref().unwrap_or_default();
+    Some(format!("{written}/{answer}/{status}"))
+}
+
 /// The edits that turn the attendees the user saw into the ones they want,
 /// and the user's address when the Event needs them as its organizer. Only
 /// what the user changed is an edit, so attendees that came or went

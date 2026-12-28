@@ -2539,6 +2539,47 @@ test.each([
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Board' })).toBeNull())
 })
 
+test('“Got it” removes the mark of a Reply that could not be delivered', async () => {
+  const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    isInvitation: true,
+    readOnly: true,
+    deliveryFailed: true,
+  })
+  const week = [invite]
+  const sent = serve(week, {
+    get_occurrence: () =>
+      aDetail(week[0], {
+        attendees: [
+          {
+            email: 'me@example.com',
+            name: null,
+            role: 'required',
+            partstat: 'accepted',
+            delivery: null,
+            isMe: true,
+          },
+        ],
+        replySupported: true,
+        replyState: 'failed',
+      }),
+    dismiss_failed_reply: () => {
+      week[0] = { ...invite, deliveryFailed: false }
+      return null
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Board')
+  const card = () => screen.getByRole('article', { name: /Board/ })
+  expect(card().classList.contains('conflict')).toBe(true)
+  await fireEvent.click(await within(popover).findByRole('button', { name: 'Got it' }))
+  await waitFor(() => expect(sent).toEqual([['dismiss_failed_reply', { id: invite.id }]]))
+  await waitFor(() => expect(card().classList.contains('conflict')).toBe(false))
+  await waitFor(() => expect(within(popover).queryByRole('button', { name: 'Got it' })).toBeNull())
+  // It still failed, and can still be retried.
+  expect(within(popover).getByText('Reply failed')).toBeTruthy()
+  expect(within(popover).getByRole('button', { name: 'Retry' })).toBeTruthy()
+})
+
 test('Delete on a selected Invitation deletes the whole resource, gone at once', async () => {
   let releaseDelete!: () => void
   const deleteGate = new Promise<void>((resolve) => (releaseDelete = resolve))

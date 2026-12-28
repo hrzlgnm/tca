@@ -376,6 +376,22 @@ pub async fn retry_reply(
     Ok(result)
 }
 
+/// Dismisses the mark of a Reply the server could not deliver.
+#[tauri::command]
+pub async fn dismiss_failed_reply(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    id: OccurrenceId,
+) -> Result<(), ApiError> {
+    let calendar = id.calendar_id;
+    with_store(&accounts, move |store| {
+        contract::dismiss_failed_reply(store, &id)
+    })
+    .await?;
+    announce(&app, vec![calendar]);
+    Ok(())
+}
+
 /// Settles an Invitation's changes as seen, unless newer ones than `shown`
 /// have arrived: the announcement then brings those to the popover.
 #[tauri::command]

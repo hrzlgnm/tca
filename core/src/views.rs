@@ -313,6 +313,9 @@ pub(crate) fn view(
     let all_day = matches!(one.occurrence.when, When::AllDay { .. });
     let (start, end) = moments(one.occurrence.when, one.zone.as_deref(), one.local, display);
     let written = local.event.written_or_whole(one.recurrence_id.as_deref());
+    let people = local.event.people(&written);
+    let dismissed = attendees::reply_failure(&people, &facts.me, &written)
+        .is_some_and(|failure| local.dismissed_reply_failures.contains(&failure));
     OccurrenceView {
         id: OccurrenceId {
             calendar_id: local.calendar.raw(),
@@ -343,7 +346,7 @@ pub(crate) fn view(
         declined: facts.invitation && declined(local, one, &facts.me),
         unscheduled: facts.unscheduled,
         cancelled: local.event.occurrence_cancelled(&written),
-        delivery_failed: attendees::delivery_failed(&local.event.people(&written), &facts.me),
+        delivery_failed: !dismissed && attendees::delivery_failed(&people, &facts.me),
         changed: facts.changed(one.recurrence_id.as_deref()),
         pending: local.pending,
         conflict: local.conflict,
@@ -490,6 +493,7 @@ END:VCALENDAR\r\n";
             pending: false,
             conflict: false,
             last_seen: None,
+            dismissed_reply_failures: vec![],
         }
     }
 

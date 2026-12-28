@@ -112,6 +112,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::calendar::retry_reply,
             crate::calendar::retry_invitation,
             crate::calendar::dismiss_invitation_changes,
+            crate::calendar::dismiss_failed_reply,
             crate::calendar::delete_event,
             crate::undo::get_undo_state,
             crate::undo::undo,

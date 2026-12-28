@@ -67,6 +67,8 @@ export const commands = {
 	 * have arrived: the announcement then brings those to the popover.
 	 */
 	dismissInvitationChanges: (id: OccurrenceId, shown: InvitationChange[], displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_invitation_changes", { id, shown, displayZone }, options),
+	/** Dismisses the mark of a Reply the server could not deliver. */
+	dismissFailedReply: (id: OccurrenceId, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_failed_reply", { id }, options),
 	deleteEvent: (id: OccurrenceId, scope: Scope, displayZone: string, options?: InvokeOptions) => __TAURI_INVOKE<MutationResult>("delete_event", { id, scope, displayZone }, options),
 	getUndoState: (options?: InvokeOptions) => __TAURI_INVOKE<UndoState>("get_undo_state", undefined, options),
 	/**
@@ -1061,8 +1063,8 @@ export type OccurrenceView = {
 	 */
 	unscheduled: boolean,
 	/**
-	 *  The server could not deliver the user's Reply, or an Invitation to
-	 *  an Event they organize.
+	 *  The server could not deliver the user's Reply, and they have not
+	 *  dismissed that, or an Invitation to an Event they organize.
 	 */
 	deliveryFailed: boolean,
 	/**
