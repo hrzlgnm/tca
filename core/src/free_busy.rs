@@ -530,7 +530,9 @@ fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
                     .and_then(|child| child.text())
             };
             // <recipient><href>mailto:…</href></recipient>: the address is
-            // the href's text. SOGo writes it as the recipient's own text.
+            // the href's text. SOGo writes it as the recipient's own text. A
+            // blank one stays a name that matches nobody: read as missing, it
+            // would pass for an unnamed reply about whoever was asked.
             let recipient = node
                 .children()
                 .find(|child| {
@@ -538,16 +540,16 @@ fn read_answer(body: &str, asked: &[String]) -> Vec<Answer> {
                         && child.tag_name().name() == "recipient"
                         && child.tag_name().namespace() == Some(CALDAV)
                 })
-                .and_then(|recipient| {
+                .map(|recipient| {
                     recipient
                         .children()
                         .find(|child| child.is_element() && child.tag_name().name() == "href")
                         .unwrap_or(recipient)
                         .text()
-                })
-                .map(str::trim)
-                .filter(|address| !address.is_empty())
-                .map(str::to_owned);
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned()
+                });
             let status = child("request-status")
                 .map(str::trim)
                 .unwrap_or_default()
@@ -1604,6 +1606,33 @@ mod tests {
         let unnamed = body.replace("ATTENDEE:mailto:two@example.org\r\n", "");
         let answers = read_answer(&unnamed, &asked(&["two@example.org"]));
         assert_eq!(answers[0].busy.len(), 1);
+    }
+
+    #[test]
+    fn a_blank_recipient_is_nobody_not_a_missing_one() {
+        for recipient in [
+            "<C:recipient><D:href> </D:href></C:recipient>",
+            "<C:recipient><D:href/></C:recipient>",
+            "<C:recipient> </C:recipient>",
+            "<C:recipient/>",
+        ] {
+            let body = format!(
+                "<C:schedule-response xmlns:D=\"DAV:\" \
+                 xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:response>{recipient}\
+                 <C:request-status>2.0;Success</C:request-status>\
+                 <C:calendar-data>BEGIN:VCALENDAR\r\nBEGIN:VFREEBUSY\r\n\
+                 END:VFREEBUSY\r\nEND:VCALENDAR\r\n</C:calendar-data></C:response>\
+                 </C:schedule-response>"
+            );
+            // Read as an unnamed reply, this would show the one asked as free.
+            assert_eq!(
+                read_answer(&body, &asked(&["one@example.org"])),
+                [Answer::unknown(
+                    "the server gave no answer for this attendee"
+                )],
+                "{recipient}"
+            );
+        }
     }
 
     #[test]
