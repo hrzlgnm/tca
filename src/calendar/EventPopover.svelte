@@ -65,7 +65,9 @@
     quarterHourAfter,
     shiftWall,
     splitWall,
+    wallAt,
     wallMinutes,
+    zonedInstant,
     zonedInstants,
   } from '../shared/layout'
   import Popover from '../shared/Popover.svelte'
@@ -1222,10 +1224,26 @@
     return { fields: changed, calendarId, scope: 'all', allDay }
   }
 
+  /** Whether a save starting at `next` moves the Series' weekdays: it does
+   * by the days it moves on the Event's own clock, not in the Display zone. */
+  function movesWeekdays(next: EventFields['start']): boolean {
+    const was = occurrence?.start
+    if (next && typeof was === 'object' && was.zoneId) {
+      const instant = typeof next === 'string' ? zonedInstant(next, zone) : next.instantUtc
+      try {
+        const dayThere = (at: string) => splitWall(wallAt(at, was.zoneId!)).day
+        return dayShift(dayThere(was.instantUtc), dayThere(instant)) % 7 !== 0
+      } catch {
+        // A zone this webview doesn't know: the Day shown is the best guess.
+      }
+    }
+    return pendingDayShift !== 0
+  }
+
   /** The save with its scope known. Moving a Series by days moves its
    * weekdays along, so one shown as every workday sends that rule again to
    * stay Monday to Friday. "This one" moves no rule, and whole weeks move
-   * no weekday: the core then moves the rule's end date along. */
+   * no weekday. */
   function keepingWorkdays(saved: Saved): Saved {
     const rule = repeatRule()
     if (
@@ -1234,7 +1252,7 @@
       saved.fields.recurrence ||
       repeatFreq !== 'workdays' ||
       !rule ||
-      pendingDayShift === 0
+      !movesWeekdays(saved.fields.start)
     )
       return saved
     return { ...saved, fields: { ...saved.fields, recurrence: { action: 'set', rule } } }

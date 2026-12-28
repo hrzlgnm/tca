@@ -4746,6 +4746,51 @@ test.each([
   expect(saved.recurrence).toEqual(sendsRule ? { action: 'set', rule: WORKDAY_RULE } : undefined)
 })
 
+test.each([
+  // 23:30 in New York shows at 05:30 the next day in Berlin: an hour later is
+  // another day there, though the Day shown stays the same.
+  ['a time past its own midnight', 'America/New_York', '2026-12-16', '06:30', true],
+  // A new Day here that is still the same one there.
+  ['a Day that is no other there', 'Pacific/Auckland', '2026-12-15', '23:30', false],
+  // A zone the webview doesn't know is judged by the Day shown.
+  ['an unknown zone, Day kept', 'Custom/Office', '2026-12-16', '06:30', false],
+  ['an unknown zone, Day changed', 'Custom/Office', '2026-12-17', '05:30', true],
+] as const)(
+  'a workday Series is kept on its own clock: %s',
+  async (_, zoneId, day, from, sendsRule) => {
+    const at = (instantUtc: string) => ({ local: '2026-12-15T23:30:00', zoneId, instantUtc })
+    const occurrence = timed('Standup', '2026-12-16T04:30:00Z', '2026-12-16T04:45:00Z', {
+      id: { calendarId: 1, uid: 'Standup', recurrenceId: '20261215T233000' },
+      isSeries: true,
+      start: at('2026-12-16T04:30:00Z'),
+      end: at('2026-12-16T04:45:00Z'),
+    })
+    const days = { all: WORKDAY_RULE.weekdays!, thisAndFollowing: WORKDAY_RULE.weekdays! }
+    const sent = serve([occurrence], {
+      get_occurrence: () =>
+        aDetail(occurrence, {
+          recurrence: {
+            kind: 'editable',
+            rule: WORKDAY_RULE,
+            summary: 'Weekly',
+            effectiveWeekdays: days,
+          },
+        }),
+    })
+    render(WeekView, { zone: 'Europe/Berlin' })
+    await screen.findByRole('article', { name: /Standup/ })
+    const popover = await openFirst('Standup')
+    await waitFor(() => expect(repeatShown(popover)).toContain('Every workday'))
+    await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: day } })
+    await setTime(popover, 'Start', from)
+    await saveAt(popover, /All/)
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect((sent[0][1].fields as EventFields).recurrence).toEqual(
+      sendsRule ? { action: 'set', rule: WORKDAY_RULE } : undefined,
+    )
+  },
+)
+
 /** Opens a weekly Series on a Wednesday, optionally picks a day, bumps the
  * interval and saves at `scope`: the weekday list is what the assertions
  * inspect. */

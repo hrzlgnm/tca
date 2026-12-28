@@ -6228,6 +6228,50 @@ fn a_day_change_from_one_occurrence_on_keeps_the_count_of_workdays() {
 }
 
 #[test]
+fn a_day_change_moves_the_end_date_of_a_workday_series_along() {
+    let until = |date: &str| RecurrenceEnd::Until { date: date.into() };
+    // 14 to 18 December, its Wednesday moved eight days, past the old end.
+    for (scope, end, days) in [
+        (
+            Scope::All,
+            until("2026-12-18"),
+            vec!["2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"],
+        ),
+        (
+            Scope::ThisAndFollowing,
+            until("2026-12-18"),
+            vec!["2026-12-14", "2026-12-15", "2026-12-24", "2026-12-25"],
+        ),
+        // An end date changed in the same save stays as it was entered.
+        (
+            Scope::All,
+            until("2026-12-23"),
+            vec!["2026-12-22", "2026-12-23"],
+        ),
+    ] {
+        let mut f = fixture();
+        store_event(
+            &f,
+            "workdays@tca",
+            &WORKDAY_SERIES.replace("WEEKLY;", "WEEKLY;UNTIL=20261218T090000Z;"),
+        );
+        let occurrence = id(f.cal, "workdays@tca", Some("20261216T090000Z"));
+        let edit = EventFields {
+            recurrence: Some(RecurrenceChange::Set {
+                rule: workdays(end),
+            }),
+            ..fields(None, None, Some(("2026-12-24T09:00", "2026-12-24T09:15")))
+        };
+        contract::update_event(&mut f.store, &occurrence, &edit, scope, "UTC").unwrap();
+        assert_eq!(
+            days_of(&f, "Workdays", "2026-12-14", "2027-01-10", "UTC"),
+            days,
+            "{scope:?}"
+        );
+    }
+}
+
+#[test]
 fn every_workday_is_judged_on_the_start_the_edit_results_in() {
     for scope in [Scope::All, Scope::ThisAndFollowing] {
         // Monday's Occurrence moved to a weekend day, or to Friday 23:30 in

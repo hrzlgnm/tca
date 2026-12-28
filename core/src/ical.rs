@@ -2564,16 +2564,24 @@ impl EventResource {
         Ok(())
     }
 
-    /// `changes` for a Split's `tail`, where every workday sent again as this
-    /// Series already has it is no new repeat: a day change sends it only to
-    /// stay Monday to Friday, so its count goes on with what the tail has left.
+    /// Whether `changes` sets every workday just as this Series already has
+    /// it: a day change sends it only to stay Monday to Friday, so it is no
+    /// new repeat.
+    fn repeats_same_workdays(&self, changes: &Changes) -> bool {
+        matches!(&changes.recurrence, Some(RecurrenceChange::Set { rule })
+        if rule.is_every_workday()
+            && self.recurrence_view(None).rule.is_some_and(|was| {
+                was.is_every_workday() && was.end == rule.end
+            }))
+    }
+
+    /// `changes` for a Split's `tail`: every workday sent again unchanged goes
+    /// on counting with what the tail has left.
     fn counting_on(&self, tail: &EventResource, changes: &Changes) -> Changes {
+        let same = self.repeats_same_workdays(changes);
         let mut changes = changes.clone();
-        if let Some(RecurrenceChange::Set { rule }) = &mut changes.recurrence
-            && rule.is_every_workday()
-            && let Some(was) = self.recurrence_view(None).rule
-            && was.is_every_workday()
-            && was.end == rule.end
+        if same
+            && let Some(RecurrenceChange::Set { rule }) = &mut changes.recurrence
             && let Some(left) = tail.recurrence_view(None).rule
         {
             rule.end = left.end;
@@ -2891,6 +2899,7 @@ impl EventResource {
         }
         let was_series = self.is_series();
         let was = BeforeEdit::of(self);
+        let same_workdays = self.repeats_same_workdays(changes);
         let times = match changes.times {
             Some((start, end)) => Some(self.times_text(start, end)?),
             None => None,
@@ -2926,11 +2935,20 @@ impl EventResource {
             set_times(primary, times);
         }
         if was_series {
-            self.reach_overrides(changes, &was)?;
+            let keeps_rule = changes.recurrence.is_none() || same_workdays;
+            self.reach_overrides(changes, &was, keeps_rule)?;
         }
         // After a time shift reached the rule: the new rule is written whole,
         // already told on the new DTSTART, so it must not be shifted again.
-        if let Some(recurrence) = &changes.recurrence {
+        // Every workday sent again unchanged only keeps its days: its end is
+        // the one the shift moved along.
+        if same_workdays && let Some(shifted) = self.recurrence_view(None).rule {
+            let rule = Recurrence {
+                weekdays: Some((1..=5).collect()),
+                ..shifted
+            };
+            self.apply_recurrence(&RecurrenceChange::Set { rule })?;
+        } else if let Some(recurrence) = &changes.recurrence {
             self.apply_recurrence(recurrence)?;
         }
         // The whole Event's list: an Override names its own attendees, and
@@ -3016,7 +3034,12 @@ impl EventResource {
     /// EXDATEs and RECURRENCE-IDs by the Primary's shift. An Override
     /// whose own start differs from its RECURRENCE-ID keeps its times;
     /// one that merely mirrors the Occurrence's times moves with them.
-    fn reach_overrides(&mut self, changes: &Changes, was: &BeforeEdit) -> Result<(), EditError> {
+    fn reach_overrides(
+        &mut self,
+        changes: &Changes,
+        was: &BeforeEdit,
+        keeps_rule: bool,
+    ) -> Result<(), EditError> {
         let shift = match (changes.times, was.times) {
             (Some(new), Some(old)) => Some(self.series_shift(old, new)?),
             (Some(_), None) => return Err(EditError::NotTimed),
@@ -3031,9 +3054,7 @@ impl EventResource {
         // A repeat change replaces every rule, RDATE and EXDATE below:
         // shifting or rejecting the old rule first would only get in its way.
         match shift {
-            Some(shift) if changes.recurrence.is_none() => {
-                shift_recurrence(self.primary_mut(), &shift)
-            }
+            Some(shift) if keeps_rule => shift_recurrence(self.primary_mut(), &shift),
             _ => Ok(()),
         }
     }
