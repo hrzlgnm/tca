@@ -79,7 +79,7 @@ pub fn restart_pending(app: AppHandle) -> bool {
 pub fn restart(app: AppHandle) -> Result<(), ApiError> {
     if !restart_pending(app.clone()) {
         return Err(ApiError::new(
-            ErrorKind::NotFound,
+            ErrorKind::Internal,
             language::current(&app).no_new_version(),
         ));
     }

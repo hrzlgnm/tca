@@ -47,7 +47,7 @@ function failingOnce() {
   return () => {
     if (failed) return null
     failed = true
-    throw { kind: 'notFound', message: REASON }
+    throw { kind: 'internal', message: REASON }
   }
 }
 
