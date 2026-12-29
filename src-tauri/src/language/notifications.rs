@@ -268,10 +268,20 @@ fn german_rule(rule: &RepeatParts) -> String {
         RepeatUnit::Month => ("Monatlich", "Monate"),
         RepeatUnit::Year => ("Jährlich", "Jahre"),
     };
-    let mut text = match rule.interval {
+    let every = match rule.interval {
         1 => single.to_owned(),
         interval => format!("Alle {interval} {plural}"),
     };
+    let mut parts = vec![every + &german_days(rule)];
+    parts.extend(german_qualifiers(rule));
+    parts.extend(rule.count.map(|count| format!("{count}-mal")));
+    parts.extend(rule.until.as_ref().map(german_until));
+    parts.join(", ")
+}
+
+/// The weekdays, days of the month and months a rule names.
+fn german_days(rule: &RepeatParts) -> String {
+    let mut text = String::new();
     if !rule.weekdays.is_empty() {
         let days = joined(&rule.weekdays, ", ", |day: &RepeatWeekday| {
             match day.ordinal {
@@ -299,7 +309,12 @@ fn german_rule(rule: &RepeatParts) -> String {
         });
         text.push_str(&format!(" im {months}"));
     }
-    let mut parts = vec![text];
+    text
+}
+
+/// What a rule says besides its days, months and end.
+fn german_qualifiers(rule: &RepeatParts) -> Vec<String> {
+    let mut parts = Vec::new();
     parts.extend(numbers("Stunden", &rule.hours));
     parts.extend(numbers("Minuten", &rule.minutes));
     parts.extend(numbers("Sekunden", &rule.seconds));
@@ -322,9 +337,7 @@ fn german_rule(rule: &RepeatParts) -> String {
         }
         .to_owned()
     }));
-    parts.extend(rule.count.map(|count| format!("{count}-mal")));
-    parts.extend(rule.until.as_ref().map(german_until));
-    parts.join(", ")
+    parts
 }
 
 fn german_until(until: &RepeatUntil) -> String {
