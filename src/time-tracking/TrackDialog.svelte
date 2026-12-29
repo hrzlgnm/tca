@@ -308,6 +308,10 @@
    * runs, so a lane that reloads meanwhile cannot unmount the choice — or the
    * focus on it — mid-flight. */
   let coveredAtBook = $state<TimeEntryView[] | null>(null)
+  /** The lane's entries frozen while a save runs: the lane then draws this
+   * very booking, which must not be warned about as overlapping itself. */
+  let entriesAtBook = $state.raw<TimeEntryView[] | null>(null)
+  const overlapEntries = $derived(entriesAtBook ?? entries)
   /** The covered choice's checkbox, to give focus back after `busy` disabled
    * it (the show-hidden box's pattern). */
   let coveredCheckbox = $state<HTMLInputElement>()
@@ -329,8 +333,8 @@
           // Only an update replaces the source entry; a pending copy
           // overlaps it for real and must say so (#126 review).
           entryTarget?.apply === 'update'
-            ? entries.filter((one) => one.id !== entryTarget.entry.id)
-            : entries,
+            ? overlapEntries.filter((one) => one.id !== entryTarget.entry.id)
+            : overlapEntries,
           times.start,
           times.end,
         )
@@ -976,6 +980,7 @@
     // deletes it only once the write landed (#616), as one action (#683).
     const toDelete = deleteCovered ? covered.map((one) => one.id) : []
     coveredAtBook = covered
+    entriesAtBook = entries
     // A new Time entry is drawn as a temporary one while Clockodo books it;
     // an edit replaces the entry it already has (#221).
     const pendingKey =
@@ -1067,6 +1072,7 @@
     } finally {
       busy = false
       coveredAtBook = null
+      entriesAtBook = null
       // Disabling the focused covered box dropped focus to the page: give it
       // back once the save settles, unless the user moved focus deliberately
       // or the dialog closed (the show-hidden box's pattern).
