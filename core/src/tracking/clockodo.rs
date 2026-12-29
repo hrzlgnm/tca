@@ -1043,6 +1043,15 @@ pub fn absence_type_label(absence_type: i64) -> &'static str {
     }
 }
 
+/// Whether this Absence is of a kind that frees from whole or half days of
+/// work: not home office or work out of office, and not given in hours.
+fn frees_from_work(absence: &StoredAbsence) -> bool {
+    absence.absence_type != HOME_OFFICE
+        && absence.absence_type != WORK_OUT_OF_OFFICE
+        && !is_hour_based(absence.absence_type)
+        && absence.count_hours.is_none()
+}
+
 /// Whether this Absence stands in the way of working (#268): enquired or
 /// approved, any type but home office and work out of office, and covering
 /// whole days: Clockodo doesn't say which half a half day takes off
@@ -1050,12 +1059,15 @@ pub fn absence_type_label(absence_type: i64) -> &'static str {
 /// the core's refusal and the UI's overlay.
 pub fn absence_blocks_work(absence: &StoredAbsence) -> bool {
     let standing = !matches!(absence.status, 2..=4);
-    standing
-        && absence.absence_type != HOME_OFFICE
-        && absence.absence_type != WORK_OUT_OF_OFFICE
-        && !absence.half_day
-        && !is_hour_based(absence.absence_type)
-        && absence.count_hours.is_none()
+    standing && !absence.half_day && frees_from_work(absence)
+}
+
+/// Whether this Absence reduces the Target hours of its dates (#816): approved,
+/// and of a type that frees from work, paid or not. Overtime reduction spends
+/// saved-up hours, so it still shows as working less than the target. Unlike
+/// [`absence_blocks_work`], a half day counts and an enquired one doesn't.
+pub(crate) fn absence_reduces_target(absence: &StoredAbsence) -> bool {
+    absence.status == 1 && ABSENCE_TYPES.contains(&absence.absence_type) && frees_from_work(absence)
 }
 
 /// The years an Absence read for `since..until` asks for: every year the

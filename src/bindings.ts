@@ -926,8 +926,8 @@ export type NewEvent = {
 };
 
 /**
- *  A Nonbusiness day in the lane (#600): informational only, it never
- *  blocks a booking.
+ *  A Nonbusiness day in the lane (#600): it reduces the date's Target hours
+ *  (#816) but never blocks a booking.
  */
 export type NonbusinessDayView = {
 	/**  A plain calendar date. */
@@ -1411,7 +1411,10 @@ export type SyncStatus = {
 
 export type SyncStatusChangedEvent = SyncActivity;
 
-/**  The connected login's Target hours for one date (#601), in milliseconds. */
+/**
+ *  The connected login's Target hours for one date (#601), in milliseconds,
+ *  less what its Absences and Nonbusiness days take off (#816).
+ */
 export type TargetHoursView = {
 	/**  A plain calendar date. */
 	date: string,

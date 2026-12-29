@@ -3,16 +3,19 @@
 
 //! Target hours (#601): what the connected login is expected to work on a
 //! date. Clockodo returns settings rows, never a period's total, so the
-//! target is computed here.
+//! target is computed here, as is what Absences and Nonbusiness days take
+//! off it (#816).
 
 use jiff::civil::Date;
 
-use super::store::{StoredTargetHours, TargetSchedule};
+use super::clockodo::absence_reduces_target;
+use super::store::{StoredAbsence, StoredNonbusinessDay, StoredTargetHours, TargetSchedule};
 
 const MS_PER_HOUR: f64 = 3_600_000.0;
 
-/// The target for `date` in milliseconds: what the row that applies to it
-/// says, or `None` when no row covers it. A covered date may be 0.
+/// The scheduled target for `date` in milliseconds, not yet reduced: what the
+/// row that applies to it says, or `None` when no row covers it. A covered
+/// date may be 0.
 pub(crate) fn target_ms(rows: &[StoredTargetHours], date: Date) -> Option<i64> {
     // Plain ISO dates compare lexicographically.
     let day = date.to_string();
@@ -34,6 +37,30 @@ pub(crate) fn target_ms(rows: &[StoredTargetHours], date: Date) -> Option<i64> {
         TargetSchedule::Monthly { .. } => 0.0,
     };
     Some((hours * MS_PER_HOUR).round() as i64)
+}
+
+/// The part of `date`'s target that its Absences and Nonbusiness days leave to
+/// work (#816), from 0 to 1. Shares add up, so two halves leave nothing, and a date is never taken
+/// off twice.
+pub(crate) fn share_left(
+    absences: &[StoredAbsence],
+    nonbusiness_days: &[StoredNonbusinessDay],
+    date: Date,
+) -> f64 {
+    let day = date.to_string();
+    let absent = absences
+        .iter()
+        .filter(|one| one.since <= day && day <= one.until && absence_reduces_target(one))
+        .map(|one| one.half_day);
+    let closed = nonbusiness_days
+        .iter()
+        .filter(|one| one.date == day)
+        .map(|one| one.half_day);
+    let off: f64 = absent
+        .chain(closed)
+        .map(|half_day| if half_day { 0.5 } else { 1.0 })
+        .sum();
+    1.0 - off.min(1.0)
 }
 
 /// `date`'s index in a Monday-first week.

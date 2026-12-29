@@ -258,7 +258,9 @@ fn without_a_keyring_nothing_connects() {
 
 use jiff::Timestamp;
 use tca_core::tracking::clockodo::Refresh;
-use tca_core::tracking::store::{StoredTargetHours, TargetSchedule};
+use tca_core::tracking::store::{
+    StoredAbsence, StoredNonbusinessDay, StoredTargetHours, TargetSchedule,
+};
 use tca_core::tracking::views::{self, TimeTrackingRangeQuery};
 
 const PAGE_1: &str = r#"{"paging":{"items_per_page":2,"current_page":1,"count_pages":2,"count_items":3},
@@ -1374,6 +1376,229 @@ fn a_failed_target_read_keeps_the_last_ones_and_the_refresh() {
     assert_eq!(refresh(), Refresh::Unchanged, "the same rows again");
     assert_eq!(refresh(), Refresh::Changed, "a removed target");
     assert_eq!(cached(), 0);
+}
+
+/// Eight hours from Monday to Thursday and a short Friday.
+const SHORT_FRIDAY: TargetSchedule = TargetSchedule::Weekly {
+    hours: [8.0, 8.0, 8.0, 8.0, 5.0, 0.0, 0.0],
+};
+
+/// The hours left of `schedule` from `from` to `to`, by date, with these
+/// Absences and Nonbusiness days cached for the connected login.
+fn hours_left(
+    schedule: Option<TargetSchedule>,
+    absences: &[StoredAbsence],
+    nonbusiness_days: &[StoredNonbusinessDay],
+    (from, to): (&str, &str),
+) -> Vec<f64> {
+    let (base, _requests) = fake_clockodo(vec![("200 OK", ME)]);
+    let (tracker, _keyring, _dir, store) = setup(base);
+    tracker.connect(&store, "ada@example.org", "key").unwrap();
+    let rows: Vec<_> = schedule
+        .into_iter()
+        .map(|schedule| StoredTargetHours {
+            id: 1,
+            user_id: 42,
+            since: "2026-01-01".into(),
+            until: None,
+            schedule,
+        })
+        .collect();
+    lock(&store)
+        .replace_time_tracker_cache(
+            0..1,
+            &[],
+            None,
+            Some((&[2026], absences)),
+            Some((&[2026], nonbusiness_days)),
+            Some(&rows),
+        )
+        .unwrap();
+    targets(&store, from, to)
+        .into_iter()
+        .map(|(_, hours)| hours)
+        .collect()
+}
+
+/// Monday to Sunday.
+const WEEK: (&str, &str) = ("2026-12-14", "2026-12-20");
+
+fn nonbusiness_day(date: &str, half_day: bool) -> StoredNonbusinessDay {
+    StoredNonbusinessDay {
+        id: 1,
+        date: date.into(),
+        name: "Founders' day".into(),
+        half_day,
+    }
+}
+
+#[test]
+fn a_nonbusiness_day_takes_its_share_off_the_target() {
+    let days = [
+        nonbusiness_day("2026-12-15", false),
+        nonbusiness_day("2026-12-18", true),
+        nonbusiness_day("2026-12-19", false),
+    ];
+    assert_eq!(
+        hours_left(Some(SHORT_FRIDAY), &[], &days, WEEK),
+        [8.0, 0.0, 8.0, 8.0, 2.5, 0.0, 0.0]
+    );
+}
+
+/// An approved whole-day vacation.
+fn vacation(since: &str, until: &str) -> StoredAbsence {
+    StoredAbsence {
+        id: 1,
+        since: since.into(),
+        until: until.into(),
+        absence_type: 1,
+        status: 1,
+        half_day: false,
+        count_hours: None,
+        sick_note: None,
+        note: None,
+        public_note: None,
+        count_days: None,
+    }
+}
+
+#[test]
+fn an_approved_absence_takes_its_share_off_the_target() {
+    let half = StoredAbsence {
+        id: 2,
+        half_day: true,
+        ..vacation("2026-12-18", "2026-12-18")
+    };
+    let whole = vacation("2026-12-15", "2026-12-16");
+    assert_eq!(
+        hours_left(Some(SHORT_FRIDAY), &[whole, half], &[], WEEK),
+        [8.0, 0.0, 0.0, 8.0, 2.5, 0.0, 0.0]
+    );
+}
+
+#[test]
+fn only_an_approved_absence_reduces_the_target() {
+    // Enquired, approved, declined, approval cancelled, cancelled, unknown.
+    let left = [0, 1, 2, 3, 4, 5].map(|status| {
+        let absence = StoredAbsence {
+            status,
+            ..vacation("2026-12-14", "2026-12-14")
+        };
+        hours_left(
+            Some(SHORT_FRIDAY),
+            &[absence],
+            &[],
+            ("2026-12-14", "2026-12-14"),
+        )[0]
+    });
+    assert_eq!(left, [8.0, 0.0, 8.0, 8.0, 8.0, 8.0]);
+}
+
+#[test]
+fn only_absence_types_that_free_from_work_reduce_the_target() {
+    let keeps_target: Vec<i64> = (0..=16)
+        .filter(|&absence_type| {
+            let absence = StoredAbsence {
+                absence_type,
+                count_hours: (absence_type == 3).then_some(4.0),
+                ..vacation("2026-12-14", "2026-12-14")
+            };
+            let left = hours_left(
+                Some(SHORT_FRIDAY),
+                &[absence],
+                &[],
+                ("2026-12-14", "2026-12-14"),
+            );
+            left == [8.0]
+        })
+        .collect();
+    // Overtime reduction, home office, work out of office and unknown types.
+    assert_eq!(keeps_target, [0, 3, 8, 9, 16]);
+}
+
+#[test]
+fn an_absence_given_in_hours_leaves_the_target_alone() {
+    let absence = StoredAbsence {
+        count_hours: Some(4.0),
+        ..vacation("2026-12-14", "2026-12-14")
+    };
+    assert_eq!(
+        hours_left(Some(SHORT_FRIDAY), &[absence], &[], WEEK),
+        [8.0, 8.0, 8.0, 8.0, 5.0, 0.0, 0.0]
+    );
+}
+
+#[test]
+fn absences_and_nonbusiness_days_on_one_date_take_off_at_most_the_whole_target() {
+    let half = |date: &str| StoredAbsence {
+        id: 2,
+        half_day: true,
+        ..vacation(date, date)
+    };
+    let absences = [
+        vacation("2026-12-14", "2026-12-15"),
+        half("2026-12-16"),
+        StoredAbsence {
+            id: 3,
+            ..half("2026-12-17")
+        },
+    ];
+    let days = [
+        nonbusiness_day("2026-12-15", false),
+        nonbusiness_day("2026-12-16", true),
+        nonbusiness_day("2026-12-17", false),
+    ];
+    assert_eq!(
+        hours_left(Some(SHORT_FRIDAY), &absences, &days, WEEK),
+        [0.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0]
+    );
+}
+
+#[test]
+fn a_long_absence_reduces_only_its_own_dates() {
+    let absences = [vacation("2026-12-10", "2026-12-21")];
+    let left = |range| hours_left(Some(SHORT_FRIDAY), &absences, &[], range);
+    // A week entirely off keeps its dates, as zeros.
+    assert_eq!(left(WEEK), [0.0; 7]);
+    assert_eq!(
+        left(("2026-12-08", "2026-12-11")),
+        [8.0, 8.0, 0.0, 0.0],
+        "before it starts"
+    );
+    assert_eq!(
+        left(("2026-12-19", "2026-12-22")),
+        [0.0, 0.0, 0.0, 8.0],
+        "after it ends"
+    );
+}
+
+#[test]
+fn a_monthly_target_is_reduced_by_each_dates_own_share() {
+    // December 2026 has 23 workdays: 8 hours of the 184 each.
+    let monthly = TargetSchedule::Monthly {
+        target: 184.0,
+        workdays: [true, true, true, true, true, false, false],
+    };
+    assert_eq!(
+        hours_left(
+            Some(monthly),
+            &[vacation("2026-12-14", "2026-12-14")],
+            &[nonbusiness_day("2026-12-15", true)],
+            WEEK
+        ),
+        [0.0, 4.0, 8.0, 8.0, 8.0, 0.0, 0.0]
+    );
+}
+
+#[test]
+fn absences_and_nonbusiness_days_never_invent_a_target() {
+    let left = hours_left(
+        None,
+        &[vacation("2026-12-14", "2026-12-14")],
+        &[nonbusiness_day("2026-12-15", false)],
+        WEEK,
+    );
+    assert_eq!(left, [0.0; 0]);
 }
 
 #[test]
