@@ -112,7 +112,7 @@ fn a_due_reminder_is_settled_before_it_is_shown_and_not_planned_twice() {
     let plan = planner.plan(Some(&f.store), at("2026-12-14T09:51:00Z"), "UTC");
     assert_eq!(plan.notifications.len(), 1);
     let notification = &plan.notifications[0];
-    assert_eq!(notification.title, "a@tca");
+    assert_eq!(notification.reminders[0].title, "a@tca");
     assert!(!notification.summary);
     assert_eq!(notification.reminders.len(), 1);
     // Settled before the shell showed it: a crash right after the show
@@ -179,7 +179,6 @@ fn more_than_three_due_reminders_batch_into_one_summary() {
     let summary = &plan.notifications[0];
     assert!(summary.summary);
     assert_eq!(summary.reminders.len(), 4);
-    assert_eq!(summary.title, "4 Reminders");
     for uid in ["a@tca", "b@tca", "c@tca", "d@tca"] {
         let trigger = match uid {
             "a@tca" => "2026-12-14T09:50:00Z",
@@ -258,7 +257,7 @@ fn a_plan_that_could_not_run_keeps_its_window_for_the_next_tick() {
     // The store is back: the same window is planned again.
     let plan = planner.plan(Some(&f.store), at("2026-12-14T09:52:00Z"), "UTC");
     assert_eq!(plan.notifications.len(), 1);
-    assert_eq!(plan.notifications[0].title, "a@tca");
+    assert_eq!(plan.notifications[0].reminders[0].title, "a@tca");
 }
 
 #[test]

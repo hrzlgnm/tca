@@ -66,13 +66,11 @@ pub fn window(
     (from, to)
 }
 
-/// One notification a plan settled for, for the shell to show.
+/// One notification a plan settled for, for the shell to word and show.
 #[derive(Clone, Debug)]
 pub struct Notification {
     /// The notification id, and the handle `shown`/`failed` report back on.
     pub id: i32,
-    pub title: String,
-    pub body: String,
     /// Whether its Reminder has a meeting URL: the shell picks the actions.
     pub meeting: bool,
     /// Whether it summarizes several Reminders.
@@ -203,7 +201,6 @@ impl Planner {
                 store,
                 &source,
                 zone,
-                now,
                 &reminders,
                 &mut notifications,
                 &mut failures,
@@ -213,7 +210,6 @@ impl Planner {
                 store,
                 &source,
                 zone,
-                now,
                 &reminders,
                 &mut notifications,
                 &mut failures,
@@ -240,15 +236,13 @@ impl Planner {
 
     /// Batches several due Reminders into one summary, settling each. A
     /// batch the recheck or a settle failure shrinks to three or fewer is
-    /// shown as single notifications instead, which carry their own title,
-    /// meeting actions and body.
-    #[allow(clippy::too_many_arguments)]
+    /// shown as single notifications instead, which have their own meeting
+    /// actions.
     fn plan_summary(
         &mut self,
         store: &Mutex<Store>,
         source: &ReminderSource,
         zone: &str,
-        now: Timestamp,
         reminders: &[ReminderView],
         notifications: &mut Vec<Notification>,
         failures: &mut Vec<FailedReminder>,
@@ -287,15 +281,11 @@ impl Planner {
         }
         if listed.len() <= 3 {
             for entry in entries {
-                let title = entry.reminder.title.clone();
-                let body = reminder_body(&entry.reminder, zone, now);
                 let meeting = entry.reminder.meeting_url.is_some();
                 let reminders = vec![entry.reminder.clone()];
                 let id = self.id();
                 notifications.push(Notification {
                     id,
-                    title,
-                    body,
                     meeting,
                     summary: false,
                     reminders,
@@ -312,8 +302,6 @@ impl Planner {
         let id = self.id();
         notifications.push(Notification {
             id,
-            title: format!("{} Reminders", listed.len()),
-            body: "Open to list them".to_owned(),
             meeting: false,
             summary: true,
             reminders: listed,
@@ -322,13 +310,11 @@ impl Planner {
     }
 
     /// Plans one notification per due Reminder, settling each.
-    #[allow(clippy::too_many_arguments)]
     fn plan_singles(
         &mut self,
         store: &Mutex<Store>,
         source: &ReminderSource,
         zone: &str,
-        now: Timestamp,
         reminders: &[ReminderView],
         notifications: &mut Vec<Notification>,
         failures: &mut Vec<FailedReminder>,
@@ -354,8 +340,6 @@ impl Planner {
             let id = self.id();
             notifications.push(Notification {
                 id,
-                title: reminder.title.clone(),
-                body: reminder_body(reminder, zone, now),
                 meeting: reminder.meeting_url.is_some(),
                 summary: false,
                 reminders: vec![reminder.clone()],
@@ -497,50 +481,6 @@ fn instant(at: Timestamp) -> String {
     at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-fn display_time(text: &str, zone_name: &str) -> String {
-    let Ok(timestamp) = text.parse::<Timestamp>() else {
-        return text.get(11..16).unwrap_or(text).to_owned();
-    };
-    TimeZone::get(zone_name)
-        .ok()
-        .map(|zone| timestamp.to_zoned_datetime(zone))
-        .map(|zoned| zoned.strftime("%H:%M").to_string())
-        .unwrap_or_else(|| text.get(11..16).unwrap_or(text).to_owned())
-}
-
-fn relative_start(start: Timestamp, now: Timestamp) -> String {
-    let seconds = start.as_second() - now.as_second();
-    if seconds > 0 {
-        format!("in {} min", (seconds + 59) / 60)
-    } else if seconds == 0 {
-        "starting now".to_owned()
-    } else if seconds > -60 {
-        "started just now".to_owned()
-    } else {
-        format!("started {} min ago", -seconds / 60)
-    }
-}
-
-fn reminder_body(reminder: &ReminderView, zone: &str, now: Timestamp) -> String {
-    let mut parts = Vec::new();
-    if let (Some(start), Some(end)) = (&reminder.start_at, &reminder.end_at) {
-        let start_time = display_time(start, zone);
-        let end_time = display_time(end, zone);
-        if let Some(relative) = start
-            .parse::<Timestamp>()
-            .ok()
-            .map(|start| relative_start(start, now))
-        {
-            parts.push(relative);
-        }
-        parts.push(format!("{start_time}–{end_time}"));
-    }
-    if let Some(location) = &reminder.location {
-        parts.push(location.clone());
-    }
-    parts.join(" · ")
-}
-
 /// Whether the Event's current policy still plans `reminder`: a Calendar
 /// gone, disabled or removed since the snapshot (hidden is view-only and
 /// still reminds, ADR 0007), a silence, or a changed Calendar Reminder
@@ -625,21 +565,5 @@ mod tests {
             window(at("2026-12-16T17:59:40Z"), t, None),
             (at("2026-12-16T17:59:40Z"), t)
         );
-    }
-
-    #[test]
-    fn reminder_describes_time_relative_to_event_start() {
-        let start = "2026-12-16T18:00:00Z".parse::<Timestamp>().unwrap();
-        let cases = [
-            ("2026-12-16T17:50:00Z", "in 10 min"),
-            ("2026-12-16T18:00:00Z", "starting now"),
-            ("2026-12-16T18:00:15Z", "started just now"),
-            ("2026-12-16T18:00:59Z", "started just now"),
-            ("2026-12-16T18:01:00Z", "started 1 min ago"),
-            ("2026-12-16T18:01:59Z", "started 1 min ago"),
-        ];
-        for (now, expected) in cases {
-            assert_eq!(relative_start(start, now.parse().unwrap()), expected);
-        }
     }
 }

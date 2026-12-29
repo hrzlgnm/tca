@@ -182,11 +182,17 @@ fn a_moved_invitation_tells_old_and_new_once_and_stays_marked() {
     let notices = f.notices();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].id, f.id(None));
-    assert_eq!(notices[0].title, "Planning");
+    assert_eq!(notices[0].title.as_deref(), Some("Planning"));
     assert_eq!(
-        notices[0].body,
-        "New time: Wed 23 Dec 2026, 17:00–18:00 (was Wed 16 Dec 2026, 15:00–16:00)\n\
-         New place: Room 2 (was Room 1)"
+        time(&notices[0].changes[0]),
+        pair(
+            "2026-12-16T15:00:00/2026-12-16T16:00:00",
+            "2026-12-23T17:00:00/2026-12-23T18:00:00"
+        )
+    );
+    assert_eq!(
+        place(&notices[0].changes[0]),
+        Some((Some("Room 1"), Some("Room 2")))
     );
     assert_eq!(f.notices(), [], "told once");
 
@@ -249,7 +255,10 @@ fn unseen_changes_add_up_and_a_change_taken_back_clears_the_mark() {
         place(&f.changes(None)[0]),
         Some((Some("Room 1"), Some("Room 3")))
     );
-    assert_eq!(f.notices()[0].body, "New place: Room 3 (was Room 2)");
+    assert_eq!(
+        place(&f.notices()[0].changes[0]),
+        Some((Some("Room 2"), Some("Room 3")))
+    );
 
     // Dismissing what was shown before the newer change keeps the newer one.
     dismiss_invitation_changes(&f.store, &f.id(None), &first, ZONE).unwrap();
@@ -257,7 +266,10 @@ fn unseen_changes_add_up_and_a_change_taken_back_clears_the_mark() {
 
     f.sync(INVITE);
     assert_eq!(f.marked(), []);
-    assert_eq!(f.notices()[0].body, "New place: Room 1 (was Room 3)");
+    assert_eq!(
+        place(&f.notices()[0].changes[0]),
+        Some((Some("Room 3"), Some("Room 1")))
+    );
 }
 
 #[test]
@@ -291,7 +303,7 @@ fn a_moved_series_names_the_series_and_marks_every_occurrence() {
     );
     assert_eq!(place(&changes[0]), None);
     let notices = f.notices();
-    assert!(notices[0].body.starts_with("Series: New time: "));
+    assert_eq!(notices[0].changes, changes);
     assert_eq!(
         notices[0].id,
         f.id(Some("20261215T120000Z")),
@@ -385,8 +397,8 @@ fn an_all_day_invitation_tells_its_dates() {
         pair("2026-12-16/2026-12-17", "2026-12-17/2026-12-19")
     );
     assert_eq!(
-        f.notices()[0].body,
-        "New time: Thu 17 Dec 2026 – Fri 18 Dec 2026 (was Wed 16 Dec 2026)"
+        time(&f.notices()[0].changes[0]),
+        pair("2026-12-16/2026-12-17", "2026-12-17/2026-12-19")
     );
 }
 
@@ -449,11 +461,7 @@ DTEND;TZID=America/New_York:20261222T{hour}4500\r\n"
         span(&changes[0].before.start, &changes[0].before.end),
         "2026-12-23T02:00:00/2026-12-23T03:00:00"
     );
-    assert!(
-        f.notices()[0]
-            .body
-            .starts_with("Occurrence of Wed 23 Dec 2026: New time: ")
-    );
+    assert_eq!(f.notices()[0].changes, changes);
 }
 
 fn repeat(change: &InvitationChange) -> Option<(String, String)> {
@@ -493,8 +501,8 @@ fn a_changed_repeat_is_told_for_the_whole_series() {
     let notices = f.notices();
     assert_eq!(notices.len(), 1);
     assert_eq!(
-        notices[0].body,
-        "Series: New repeat: Weekly on Tue, Fri (was Weekly on Tue, Thu)"
+        repeat(&notices[0].changes[0]),
+        pair("Weekly on Tue, Thu", "Weekly on Tue, Fri")
     );
     dismiss_invitation_changes(&f.store, &f.id(id), &changes, ZONE).unwrap();
     assert_eq!(f.marked(), []);
@@ -601,15 +609,15 @@ fn a_rule_and_the_dates_it_leads_to_are_the_same_repeat() {
     f.sync(&weekly(""));
     f.sync(&other);
     assert_eq!(
-        f.notices()[0].body,
-        "Series: New repeat: No repeat rule (was Weekly on Tue)"
+        repeat(&f.notices()[0].changes[0]),
+        pair("Weekly on Tue", "No repeat rule")
     );
     let mut f = fixture();
     f.sync(&other);
     f.sync(&weekly(""));
     assert_eq!(
-        f.notices()[0].body,
-        "Series: New repeat: Weekly on Tue (was No repeat rule)"
+        repeat(&f.notices()[0].changes[0]),
+        pair("No repeat rule", "Weekly on Tue")
     );
 }
 
@@ -769,9 +777,15 @@ fn a_moved_split_off_series_is_told_whichever_half_arrives_first() {
             Some("20270105T120000")
         );
         assert_eq!(
-            notices[0].body,
-            "Series: New time: Tue 5 Jan 2027, 18:00–19:00 (was Tue 5 Jan 2027, 16:00–17:00)\n\
-             Series: New place: Room 2 (was Room 1)"
+            time(&notices[0].changes[0]),
+            pair(
+                "2027-01-05T16:00:00/2027-01-05T17:00:00",
+                "2027-01-05T18:00:00/2027-01-05T19:00:00"
+            )
+        );
+        assert_eq!(
+            place(&notices[0].changes[0]),
+            Some((Some("Room 1"), Some("Room 2")))
         );
         // Only the new Series: 5 Jan is the one Tuesday of it in view.
         assert_eq!(f.marked(), [Some("20270105T120000".to_owned())]);
@@ -889,8 +903,8 @@ fn a_series_split_again_is_compared_with_the_nearest_one() {
         )
         .unwrap();
     assert_eq!(
-        f.notices()[0].body,
-        "Series: New place: Room 3 (was Room 2)"
+        place(&f.notices()[0].changes[0]),
+        Some((Some("Room 2"), Some("Room 3")))
     );
 }
 

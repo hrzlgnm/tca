@@ -1,9 +1,9 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-//! How an Event repeats, as data: the window words it in the user's language
-//! (ADR 0027). [`fmt::Display`] is its English, which desktop notifications
-//! show.
+//! How an Event repeats, as data: the window and the shell word it in the
+//! user's language (ADR 0027). [`fmt::Display`] is its English, which the
+//! shell's notifications show.
 
 use std::fmt::{self, Display};
 

@@ -20,6 +20,7 @@ extend-ignore-re = [
 # The other files are German terms, and tests of what tca says in German.
 extend-exclude = [
     "src/spell/dictionaries/",
+    "src-tauri/src/language/notifications.rs",
     "src/i18n/terms.md",
     "src/calendar/repeat-summary.test.ts",
     "src/i18n/i18n.test.ts",
