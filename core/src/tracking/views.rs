@@ -225,7 +225,8 @@ pub fn get_time_tracking_range(
     })
 }
 
-/// Each covered date's Target hours in the range, less its days off (#816).
+/// Each covered date's Target hours in the range, less what its Absences and
+/// Nonbusiness days take off (#816).
 fn targets(
     store: &Store,
     query: &TimeTrackingRangeQuery,

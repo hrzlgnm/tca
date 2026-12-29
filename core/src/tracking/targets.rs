@@ -3,7 +3,8 @@
 
 //! Target hours (#601): what the connected login is expected to work on a
 //! date. Clockodo returns settings rows, never a period's total, so the
-//! target is computed here.
+//! target is computed here, as is what Absences and Nonbusiness days take
+//! off it (#816).
 
 use jiff::civil::Date;
 
@@ -12,7 +13,7 @@ use super::store::{StoredAbsence, StoredNonbusinessDay, StoredTargetHours, Targe
 
 const MS_PER_HOUR: f64 = 3_600_000.0;
 
-/// The scheduled target for `date` in milliseconds, before days off: what the
+/// The scheduled target for `date` in milliseconds, not yet reduced: what the
 /// row that applies to it says, or `None` when no row covers it. A covered
 /// date may be 0.
 pub(crate) fn target_ms(rows: &[StoredTargetHours], date: Date) -> Option<i64> {
@@ -38,8 +39,8 @@ pub(crate) fn target_ms(rows: &[StoredTargetHours], date: Date) -> Option<i64> {
     Some((hours * MS_PER_HOUR).round() as i64)
 }
 
-/// The part of `date`'s target that days off leave to work (#816), from 0 to
-/// 1. Shares add up, so two halves leave nothing, and a date is never taken
+/// The part of `date`'s target that its Absences and Nonbusiness days leave to
+/// work (#816), from 0 to 1. Shares add up, so two halves leave nothing, and a date is never taken
 /// off twice.
 pub(crate) fn share_left(
     absences: &[StoredAbsence],

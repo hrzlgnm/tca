@@ -1384,8 +1384,8 @@ const SHORT_FRIDAY: TargetSchedule = TargetSchedule::Weekly {
 };
 
 /// The hours left of `schedule` from `from` to `to`, by date, with these
-/// days off cached for the connected login.
-fn reduced(
+/// Absences and Nonbusiness days cached for the connected login.
+fn hours_left(
     schedule: Option<TargetSchedule>,
     absences: &[StoredAbsence],
     nonbusiness_days: &[StoredNonbusinessDay],
@@ -1440,7 +1440,7 @@ fn a_nonbusiness_day_takes_its_share_off_the_target() {
         nonbusiness_day("2026-12-19", false),
     ];
     assert_eq!(
-        reduced(Some(SHORT_FRIDAY), &[], &days, WEEK),
+        hours_left(Some(SHORT_FRIDAY), &[], &days, WEEK),
         [8.0, 0.0, 8.0, 8.0, 2.5, 0.0, 0.0]
     );
 }
@@ -1471,7 +1471,7 @@ fn an_approved_absence_takes_its_share_off_the_target() {
     };
     let whole = vacation("2026-12-15", "2026-12-16");
     assert_eq!(
-        reduced(Some(SHORT_FRIDAY), &[whole, half], &[], WEEK),
+        hours_left(Some(SHORT_FRIDAY), &[whole, half], &[], WEEK),
         [8.0, 0.0, 0.0, 8.0, 2.5, 0.0, 0.0]
     );
 }
@@ -1484,7 +1484,7 @@ fn only_an_approved_absence_reduces_the_target() {
             status,
             ..vacation("2026-12-14", "2026-12-14")
         };
-        reduced(
+        hours_left(
             Some(SHORT_FRIDAY),
             &[absence],
             &[],
@@ -1503,7 +1503,7 @@ fn only_absence_types_that_free_from_work_reduce_the_target() {
                 count_hours: (absence_type == 3).then_some(4.0),
                 ..vacation("2026-12-14", "2026-12-14")
             };
-            let left = reduced(
+            let left = hours_left(
                 Some(SHORT_FRIDAY),
                 &[absence],
                 &[],
@@ -1517,7 +1517,19 @@ fn only_absence_types_that_free_from_work_reduce_the_target() {
 }
 
 #[test]
-fn days_off_on_one_date_add_up_to_at_most_the_whole_target() {
+fn an_absence_given_in_hours_leaves_the_target_alone() {
+    let absence = StoredAbsence {
+        count_hours: Some(4.0),
+        ..vacation("2026-12-14", "2026-12-14")
+    };
+    assert_eq!(
+        hours_left(Some(SHORT_FRIDAY), &[absence], &[], WEEK),
+        [8.0, 8.0, 8.0, 8.0, 5.0, 0.0, 0.0]
+    );
+}
+
+#[test]
+fn absences_and_nonbusiness_days_on_one_date_take_off_at_most_the_whole_target() {
     let half = |date: &str| StoredAbsence {
         id: 2,
         half_day: true,
@@ -1537,7 +1549,7 @@ fn days_off_on_one_date_add_up_to_at_most_the_whole_target() {
         nonbusiness_day("2026-12-17", false),
     ];
     assert_eq!(
-        reduced(Some(SHORT_FRIDAY), &absences, &days, WEEK),
+        hours_left(Some(SHORT_FRIDAY), &absences, &days, WEEK),
         [0.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0]
     );
 }
@@ -1545,7 +1557,7 @@ fn days_off_on_one_date_add_up_to_at_most_the_whole_target() {
 #[test]
 fn a_long_absence_reduces_only_its_own_dates() {
     let absences = [vacation("2026-12-10", "2026-12-21")];
-    let left = |range| reduced(Some(SHORT_FRIDAY), &absences, &[], range);
+    let left = |range| hours_left(Some(SHORT_FRIDAY), &absences, &[], range);
     // A week entirely off keeps its dates, as zeros.
     assert_eq!(left(WEEK), [0.0; 7]);
     assert_eq!(
@@ -1561,14 +1573,14 @@ fn a_long_absence_reduces_only_its_own_dates() {
 }
 
 #[test]
-fn a_day_off_takes_only_its_own_share_of_a_monthly_target() {
+fn a_monthly_target_is_reduced_by_each_dates_own_share() {
     // December 2026 has 23 workdays: 8 hours of the 184 each.
     let monthly = TargetSchedule::Monthly {
         target: 184.0,
         workdays: [true, true, true, true, true, false, false],
     };
     assert_eq!(
-        reduced(
+        hours_left(
             Some(monthly),
             &[vacation("2026-12-14", "2026-12-14")],
             &[nonbusiness_day("2026-12-15", true)],
@@ -1579,8 +1591,8 @@ fn a_day_off_takes_only_its_own_share_of_a_monthly_target() {
 }
 
 #[test]
-fn days_off_never_invent_a_target() {
-    let left = reduced(
+fn absences_and_nonbusiness_days_never_invent_a_target() {
+    let left = hours_left(
         None,
         &[vacation("2026-12-14", "2026-12-14")],
         &[nonbusiness_day("2026-12-15", false)],

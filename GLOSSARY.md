@@ -197,7 +197,7 @@ A date the Time tracker's own calendar marks as non-working for the connected lo
 _Avoid_: Holiday, day off, Absence
 
 **Target hours**:
-The hours the connected login is expected to work in a period, from Clockodo's target-hour settings: hours per weekday, or a monthly target spread over the month's workdays. A **Nonbusiness day** or an approved **Absence** takes its date off them, or half of it for a half day; days off on one date add up to at most the whole date. Home office, work out of office and overtime reduction take nothing off. Never edited in tca.
+The hours the connected login is expected to work in a period, from Clockodo's target-hour settings: hours per weekday, or a monthly target spread over the month's workdays. A **Nonbusiness day** or an approved **Absence** takes its date off them, or half of it for a half day; several on one date add up to at most the whole date. Home office, work out of office and overtime reduction take nothing off. Never edited in tca.
 _Avoid_: Planned time, quota, working hours
 
 **Customer**:
