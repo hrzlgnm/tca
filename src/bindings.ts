@@ -823,6 +823,9 @@ export type ImportedEvent = {
 	href: string,
 };
 
+/**  Where a rule moves a date that does not exist. */
+export type InvalidDates = "backward" | "forward";
+
 /**  A changed time, place or repeat of an Invitation. */
 export type InvitationChange = {
 	part: ChangedPart,
@@ -1239,8 +1242,8 @@ export type RecurrenceView = {
 	 *  editor can represent and no extra dates or exclusions.
 	 */
 	rule?: Recurrence | null,
-	/**  A human sentence for whatever the Primary writes, always present. */
-	summary: string,
+	/**  Whatever the Primary writes, always present: the window words it. */
+	summary: RepeatSummary,
 	/**
 	 *  The days a weekly save resolves an untouched weekday list to, for
 	 *  each Edit scope; `None` only without a start.
@@ -1287,12 +1290,96 @@ export type ReminderView = {
 };
 
 /**
- *  How the Event repeats, in words (as [`crate::ical::RecurrenceView`]'s
- *  summary), without its end.
+ *  How the Event repeats (as [`crate::ical::RecurrenceView`]'s summary),
+ *  without its end.
  */
 export type RepeatChange = {
-	from: string,
-	to: string,
+	from: RepeatSummary,
+	to: RepeatSummary,
+};
+
+/**  The clock a Series runs on. */
+export type RepeatClock = { kind: "utc" } | 
+/**  The clock of wherever the reader is. */
+{ kind: "local" } | 
+/**  The city of a zone, or its name where it has none. */
+{ kind: "zone"; name: string };
+
+export type RepeatMonth = {
+	/**  1 = January. */
+	number: number,
+	leap: boolean,
+};
+
+/**  What a readable rule says. An empty list or `null` is a part it leaves out. */
+export type RepeatParts = {
+	unit: RepeatUnit,
+	/**  At least 1. */
+	interval: number,
+	weekdays: RepeatWeekday[],
+	/**  Negative ones count from the month's end. */
+	monthDays: number[],
+	months: RepeatMonth[],
+	hours: number[],
+	minutes: number[],
+	seconds: number[],
+	yearDays: number[],
+	weeks: number[],
+	positions: number[],
+	/**  The calendar scale it counts in. */
+	scale?: string | null,
+	/**  The ISO weekday its weeks start on, unless Monday. */
+	weekStart?: number | null,
+	invalidDates?: InvalidDates | null,
+	count?: number | null,
+	until?: RepeatUntil | null,
+};
+
+/**  One rule of a [`RepeatSummary`]. */
+export type RepeatRule = {
+	kind: "parts",
+} & RepeatParts | 
+/**  A rule that can't be read, as written. */
+{ kind: "unreadable"; raw: string };
+
+/**
+ *  Everything the Primary writes about its repeat. Nothing is dropped,
+ *  however unusual.
+ */
+export type RepeatSummary = {
+	/**
+	 *  Whether it repeats at all; a Series of single dates does so without
+	 *  a rule.
+	 */
+	repeats: boolean,
+	rules: RepeatRule[],
+	/**  How many single dates are added. */
+	extraDates: number,
+	/**  How many single dates are excluded. */
+	excludedDates: number,
+	/**  The clock it runs on, only where a change of it is told. */
+	clock?: RepeatClock | null,
+};
+
+export type RepeatUnit = "second" | "minute" | "hour" | "day" | "week" | "month" | "year";
+
+/**  The end of a rule, on the Series' clock. */
+export type RepeatUntil = {
+	/**  `YYYY-MM-DD`. */
+	date: string,
+	/**
+	 *  `HH:MM` or `HH:MM:SS`, only when the date alone would mislead about
+	 *  which Occurrence is the last.
+	 */
+	time?: string | null,
+};
+
+/**  A weekday of a rule, such as every Tuesday or only the third. */
+export type RepeatWeekday = {
+	/**  ISO, 1 = Monday to 7 = Sunday. */
+	weekday: number,
+	/**  Which one of the month or year; negative ones count from its end. */
+	ordinal?: number | null,
 };
 
 /**  Where the user's most recent Reply stands. */

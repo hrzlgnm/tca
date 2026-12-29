@@ -1,7 +1,8 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { dePlural, enPlural } from '../grammar'
+import type { RepeatUnit } from '../../bindings'
+import { deOrdinal, dePlural, enOrdinal, enPlural } from '../grammar'
 
 /** Events and what surrounds them: the popover, scopes, conflicts, import
  * and free/busy. */
@@ -174,6 +175,48 @@ export const en = {
         monthly: enPlural(count, 'month', 'months'),
         yearly: enPlural(count, 'year', 'years'),
       })[frequency],
+    summary: {
+      noRule: 'No repeat rule',
+      unreadable: (raw: string) => `Custom repeat (${raw})`,
+      frequency: (unit: RepeatUnit, interval: number) =>
+        interval === 1
+          ? {
+              second: 'Every second',
+              minute: 'Every minute',
+              hour: 'Every hour',
+              day: 'Daily',
+              week: 'Weekly',
+              month: 'Monthly',
+              year: 'Yearly',
+            }[unit]
+          : `Every ${interval} ${unit}s`,
+      on: (days: string) => ` on ${days}`,
+      nthWeekday: (ordinal: number, weekday: string) =>
+        ordinal === -1 ? `the last ${weekday}` : `the ${enOrdinal(ordinal)} ${weekday}`,
+      monthDay: (day: number) =>
+        day === -1 ? 'the last day' : day < 0 ? `${-day} days from the end` : `day ${day}`,
+      inMonths: (months: string) => ` in ${months}`,
+      leapMonth: (month: string) => `${month} (leap)`,
+      hours: (numbers: string) => `hours ${numbers}`,
+      minutes: (numbers: string) => `minutes ${numbers}`,
+      seconds: (numbers: string) => `seconds ${numbers}`,
+      yearDays: (numbers: string) => `days of the year ${numbers}`,
+      weeks: (numbers: string) => `weeks ${numbers}`,
+      positions: (numbers: string) => `position ${numbers}`,
+      scale: (name: string) => `on the ${name} calendar`,
+      weekStart: (weekday: string) => `weeks start ${weekday}`,
+      invalidDates: {
+        backward: 'moving an invalid date back',
+        forward: 'moving an invalid date forward',
+      },
+      times: (count: number) => `${count} ${enPlural(count, 'time', 'times')}`,
+      until: (date: string, time: string | null) =>
+        time ? `until ${date} at ${time}` : `until ${date}`,
+      extraDates: (count: number) => `plus ${count} extra ${enPlural(count, 'date', 'dates')}`,
+      excludedDates: (count: number) => `${count} excluded`,
+      localClock: 'local time',
+      zoneClock: (name: string) => (/time$/i.test(name) ? name : `${name} time`),
+    },
     on: 'Repeat on',
     times: 'Repeat times',
     until: 'Repeat until',
@@ -426,6 +469,55 @@ export const de: typeof en = {
         monthly: dePlural(count, 'Monat', 'Monaten'),
         yearly: dePlural(count, 'Jahr', 'Jahren'),
       })[frequency],
+    summary: {
+      noRule: 'Keine Wiederholungsregel',
+      unreadable: (raw) => `Benutzerdefinierte Wiederholung (${raw})`,
+      frequency: (unit, interval) =>
+        interval === 1
+          ? {
+              second: 'Jede Sekunde',
+              minute: 'Jede Minute',
+              hour: 'Jede Stunde',
+              day: 'Täglich',
+              week: 'Wöchentlich',
+              month: 'Monatlich',
+              year: 'Jährlich',
+            }[unit]
+          : `Alle ${interval} ${
+              {
+                second: 'Sekunden',
+                minute: 'Minuten',
+                hour: 'Stunden',
+                day: 'Tage',
+                week: 'Wochen',
+                month: 'Monate',
+                year: 'Jahre',
+              }[unit]
+            }`,
+      on: (days) => ` am ${days}`,
+      nthWeekday: (ordinal, weekday) => `${deOrdinal(ordinal)} ${weekday}`,
+      monthDay: (day) => (day < 0 ? `${deOrdinal(day)} Tag` : `${day}.`),
+      inMonths: (months) => ` im ${months}`,
+      leapMonth: (month) => `${month} (Schaltmonat)`,
+      hours: (numbers) => `Stunden ${numbers}`,
+      minutes: (numbers) => `Minuten ${numbers}`,
+      seconds: (numbers) => `Sekunden ${numbers}`,
+      yearDays: (numbers) => `Tage des Jahres ${numbers}`,
+      weeks: (numbers) => `Wochen ${numbers}`,
+      positions: (numbers) => `Position ${numbers}`,
+      scale: (name) => `im Kalendersystem ${name}`,
+      weekStart: (weekday) => `Wochenbeginn ${weekday}`,
+      invalidDates: {
+        backward: 'ungültiges Datum wird vorgezogen',
+        forward: 'ungültiges Datum wird nach hinten verschoben',
+      },
+      times: (count) => `${count}-mal`,
+      until: (date, time) => (time ? `bis ${date} um ${time}` : `bis ${date}`),
+      extraDates: (count) => `plus ${count} ${dePlural(count, 'Zusatztermin', 'Zusatztermine')}`,
+      excludedDates: (count) => `${count} ausgenommen`,
+      localClock: 'Ortszeit',
+      zoneClock: (name) => `Zeitzone ${name}`,
+    },
     on: 'Wiederholen am',
     times: 'Anzahl der Wiederholungen',
     until: 'Wiederholen bis',

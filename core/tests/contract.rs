@@ -14,7 +14,7 @@ use tca_core::{
     },
     ical::{
         AttendeeRole, EventClass, EventTransparency, Recurrence, RecurrenceChange, RecurrenceEnd,
-        RecurrenceFrequency,
+        RecurrenceFrequency, RepeatSummary,
     },
     pending,
     store::{CalendarId, NewAccount, Store, SubscriptionKind, Target},
@@ -6572,6 +6572,14 @@ fn an_until_is_written_in_each_events_own_clock() {
     assert!(raw.contains("UNTIL=20261220T090000\r\n"), "{raw}");
 }
 
+/// The repeat summary of a detail as it crossed the IPC boundary, in the
+/// core's English.
+fn told(detail: &Value) -> String {
+    serde_json::from_value::<RepeatSummary>(detail["recurrence"]["summary"].clone())
+        .unwrap()
+        .to_string()
+}
+
 #[test]
 fn occurrence_detail_reads_the_rule_back_as_editable_or_as_a_summary() {
     let f = fixture();
@@ -6588,7 +6596,7 @@ fn occurrence_detail_reads_the_rule_back_as_editable_or_as_a_summary() {
         json!({"freq": "weekly", "interval": 1, "end": {"kind": "count", "count": 4}})
     );
     assert_eq!(detail["recurrence"]["kind"], "editable");
-    assert_eq!(detail["recurrence"]["summary"], "Weekly, 4 times");
+    assert_eq!(told(&detail), "Weekly, 4 times");
     assert_eq!(
         detail["recurrence"]["effectiveWeekdays"],
         json!({"all": [2], "thisAndFollowing": [2]})
@@ -6619,7 +6627,7 @@ SUMMARY:Custom\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     assert_eq!(detail["recurrence"]["rule"], Value::Null);
     assert_eq!(detail["recurrence"]["kind"], "custom");
     assert_eq!(
-        detail["recurrence"]["summary"],
+        told(&detail),
         "Monthly on the 2nd Monday, 3 times, plus 2 extra dates, 1 excluded"
     );
 }
@@ -6911,7 +6919,7 @@ SUMMARY:Last Friday\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     );
     assert_eq!(detail["recurrence"]["rule"], Value::Null);
     assert_eq!(detail["recurrence"]["kind"], "custom");
-    let summary = detail["recurrence"]["summary"].as_str().unwrap();
+    let summary = told(&detail);
     assert!(summary.contains("position -1"), "{summary}");
     assert!(summary.contains("3 times"), "{summary}");
 }
@@ -6994,7 +7002,7 @@ fn every_part_of_a_rule_is_told_in_words() {
             .unwrap();
         let occurrence = id(f.cal, "told@tca", Some("20261215T100000Z"));
         let detail = contract::get_occurrence(&f.store, &occurrence, "UTC");
-        let told = detail.map(|detail| detail.recurrence.summary);
+        let told = detail.map(|detail| detail.recurrence.summary.to_string());
         assert_eq!(told.as_deref(), Ok(sentence), "{rule}");
     }
 }

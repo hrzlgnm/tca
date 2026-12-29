@@ -458,7 +458,7 @@ DTEND;TZID=America/New_York:20261222T{hour}4500\r\n"
 
 fn repeat(change: &InvitationChange) -> Option<(String, String)> {
     let change = change.repeat.as_ref()?;
-    pair(&change.from, &change.to)
+    pair(&change.from.to_string(), &change.to.to_string())
 }
 
 /// A Series of `rule`, Tue 15 Dec 2026, 10:00–11:00 in `zone`.

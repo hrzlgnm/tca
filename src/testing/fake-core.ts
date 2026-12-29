@@ -16,6 +16,8 @@ import {
   type OccurrenceDetail,
   type OccurrenceId,
   type OccurrenceView,
+  type RepeatParts,
+  type RepeatSummary,
   type TargetHoursView,
   type TimeEntryView,
   type ZonedTime,
@@ -84,6 +86,42 @@ export function anOccurrence(overrides: Partial<OccurrenceView> = {}): Occurrenc
   }
 }
 
+/** How an Event repeats, by one rule; without one it doesn't. */
+export const aRepeat = (
+  rule?: Partial<RepeatParts>,
+  overrides: Partial<RepeatSummary> = {},
+): RepeatSummary => ({
+  repeats: rule !== undefined,
+  rules: rule
+    ? [
+        {
+          kind: 'parts',
+          unit: 'week',
+          interval: 1,
+          weekdays: [],
+          monthDays: [],
+          months: [],
+          hours: [],
+          minutes: [],
+          seconds: [],
+          yearDays: [],
+          weeks: [],
+          positions: [],
+          scale: null,
+          weekStart: null,
+          invalidDates: null,
+          count: null,
+          until: null,
+          ...rule,
+        },
+      ]
+    : [],
+  extraDates: 0,
+  excludedDates: 0,
+  clock: null,
+  ...overrides,
+})
+
 /** The detail the popover reads for an Occurrence. */
 export function aDetail(
   occurrence: OccurrenceView,
@@ -105,7 +143,7 @@ export function aDetail(
     recurrence: {
       kind: 'none',
       rule: null,
-      summary: 'Does not repeat',
+      summary: aRepeat(),
       effectiveWeekdays: null,
     },
     ...overrides,

@@ -21,6 +21,7 @@ extend-ignore-re = [
 extend-exclude = [
     "src/spell/dictionaries/",
     "src/i18n/terms.md",
+    "src/calendar/repeat-summary.test.ts",
     "src/i18n/i18n.test.ts",
     "src/preferences/LanguageChoice.test.ts",
     "src/week/german.test.ts",

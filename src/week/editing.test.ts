@@ -21,6 +21,7 @@ import {
   aCalendar,
   aDetail,
   anOccurrence,
+  aRepeat,
   fakeCore,
   zoned,
   type FakeCore,
@@ -4573,7 +4574,7 @@ test('a Series repeat change asks only this-and-following or all, and sends the 
         recurrence: {
           kind: 'editable',
           rule: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
-          summary: 'Weekly',
+          summary: aRepeat({}),
           effectiveWeekdays: { all: [3], thisAndFollowing: [3] },
         },
       }),
@@ -4644,7 +4645,7 @@ async function openRepeating(rule: Recurrence, shown: string, more: FakeOverride
         recurrence: {
           kind: 'editable',
           rule,
-          summary: 'Weekly',
+          summary: aRepeat({}),
           effectiveWeekdays: { all: days, thisAndFollowing: days },
         },
       }),
@@ -4867,7 +4868,7 @@ test.each([
           recurrence: {
             kind: 'editable',
             rule: WORKDAY_RULE,
-            summary: 'Weekly',
+            summary: aRepeat({}),
             effectiveWeekdays: days,
           },
         }),
@@ -4912,7 +4913,7 @@ async function saveWeekly(
             ...(editableWeekdays ? { weekdays: editableWeekdays } : {}),
             end: { kind: 'never' },
           },
-          summary: 'Weekly',
+          summary: aRepeat({}),
           effectiveWeekdays: editableWeekdays
             ? { all: editableWeekdays, thisAndFollowing: editableWeekdays }
             : { all: [3], thisAndFollowing: [3] },
@@ -4999,7 +5000,7 @@ test('moving the occurrence shifts the hinted weekdays with it', async () => {
         recurrence: {
           kind: 'editable',
           rule: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
-          summary: 'Weekly',
+          summary: aRepeat({}),
           effectiveWeekdays: { all: [3], thisAndFollowing: [3] },
         },
       }),
@@ -5035,7 +5036,7 @@ test('refusing to clear the last weekday is announced as a status', async () => 
         recurrence: {
           kind: 'editable',
           rule: { freq: 'weekly', interval: 1, weekdays: [3], end: { kind: 'never' } },
-          summary: 'Weekly',
+          summary: aRepeat({}),
           effectiveWeekdays: { all: [3], thisAndFollowing: [3] },
         },
       }),
@@ -5061,7 +5062,10 @@ test('a custom rule shows its summary and can be replaced or removed', async () 
         recurrence: {
           kind: 'custom',
           rule: null,
-          summary: 'Monthly on the 2nd Monday, 3 times, plus 2 extra dates, 1 excluded',
+          summary: aRepeat(
+            { unit: 'month', weekdays: [{ weekday: 1, ordinal: 2 }], count: 3 },
+            { extraDates: 2, excludedDates: 1 },
+          ),
           effectiveWeekdays: null,
         },
       }),
@@ -5092,7 +5096,7 @@ test('the repeat UI goes by kind, never by the summary text', async () => {
         recurrence: {
           kind: 'custom',
           rule: null,
-          summary: 'Does not repeat',
+          summary: aRepeat(),
           effectiveWeekdays: null,
         },
       }),
@@ -5113,7 +5117,7 @@ test('an Invitation shows its repeat as details, with no Repeat controls', async
         recurrence: {
           kind: 'custom',
           rule: null,
-          summary: 'Weekly, 6 times',
+          summary: aRepeat({ count: 6 }),
           effectiveWeekdays: null,
         },
       }),
@@ -5162,7 +5166,7 @@ test('an end date before a split tail keeps the popover open', async () => {
         recurrence: {
           kind: 'editable',
           rule: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
-          summary: 'Weekly',
+          summary: aRepeat({}),
           effectiveWeekdays: { all: [3], thisAndFollowing: [3] },
         },
       }),
@@ -6073,7 +6077,20 @@ test('a moved Invitation is marked, tells old and new, and is settled by “Got 
       before: span('2026-12-14T08:00:00Z', '2026-12-14T08:15:00Z'),
       time: null,
       location: null,
-      repeat: { from: 'Weekly on Mon, Thu', to: 'Weekly on Mon, Fri' },
+      repeat: {
+        from: aRepeat({
+          weekdays: [
+            { weekday: 1, ordinal: null },
+            { weekday: 4, ordinal: null },
+          ],
+        }),
+        to: aRepeat({
+          weekdays: [
+            { weekday: 1, ordinal: null },
+            { weekday: 5, ordinal: null },
+          ],
+        }),
+      },
     },
     // A second one on the same day.
     {

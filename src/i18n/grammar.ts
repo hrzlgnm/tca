@@ -20,3 +20,13 @@ export const listOf = (locale: string) => {
 
 export const enList = listOf('en-GB')
 export const deList = listOf('de')
+
+/** “1st”, “2nd”, “3rd”, “4th”. */
+export const enOrdinal = (value: number) => {
+  const rule = new Intl.PluralRules('en', { type: 'ordinal' }).select(Math.abs(value))
+  return `${value}${{ zero: 'th', one: 'st', two: 'nd', few: 'rd', many: 'th', other: 'th' }[rule]}`
+}
+
+/** “3.”; counted from the end, as after “am”: “letzten”, “2.-letzten”. */
+export const deOrdinal = (value: number) =>
+  value === -1 ? 'letzten' : value < 0 ? `${-value}.-letzten` : `${value}.`
