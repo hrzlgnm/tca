@@ -168,6 +168,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::import::take_opened_ics,
             crate::identity::get_app_version,
             crate::update::can_auto_update,
+            crate::update::restart_pending,
+            crate::update::restart,
             crate::logging::forward_frontend_log,
         ])
         .events(collect_events![

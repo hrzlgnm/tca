@@ -153,6 +153,7 @@
     mdiWeatherNight,
     mdiWeatherSunny,
     mdiRedo,
+    mdiRestart,
     mdiUndo,
     mdiUpdate,
   } from '@mdi/js'
@@ -214,6 +215,7 @@
     onabout,
     oncheckforupdates,
     updateBusy = false,
+    onrestart,
     localeRule: pinnedRule,
   }: {
     zone: string
@@ -229,6 +231,8 @@
     oncheckforupdates?: () => void
     /** An update is being looked for or installed: no new check. */
     updateBusy?: boolean
+    /** Restarts tca, from the palette; absent until pacman replaced it. */
+    onrestart?: () => void
     /** The locale's week rule; tests pin one instead. */
     localeRule?: WeekRule
   } = $props()
@@ -3984,6 +3988,7 @@
           },
         ]
       : []),
+    ...(onrestart ? [{ label: m.palette.restart, icon: mdiRestart, run: onrestart }] : []),
     ...(onabout
       ? [
           {

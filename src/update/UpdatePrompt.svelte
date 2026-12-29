@@ -10,15 +10,39 @@
 
   const m = $derived(t().update)
 
-  let installButton = $state<HTMLButtonElement>()
+  /** The one offer shown: only an install that leaves updates to pacman
+   * ever has a restart to offer. */
+  const offer = $derived.by(() => {
+    if (updates.update)
+      return {
+        news: m.available(updates.update.version),
+        action: updates.installing ? m.installing : m.install,
+        busy: updates.installing,
+        accept: updates.install,
+        later: updates.later,
+        error: updates.error === null ? null : m.failed(updates.error),
+      }
+    if (updates.restartOffered)
+      return {
+        news: m.replaced,
+        action: updates.restarting ? m.restarting : m.restart,
+        busy: updates.restarting,
+        accept: updates.restart,
+        later: updates.restartLater,
+        error: updates.restartError === null ? null : m.restartFailed(updates.restartError),
+      }
+    return null
+  })
 
-  async function install() {
-    const focused = document.activeElement === installButton
-    await updates.install()
+  let acceptButton = $state<HTMLButtonElement>()
+
+  async function accept() {
+    const focused = document.activeElement === acceptButton
+    await offer?.accept()
     // Disabling the button dropped its focus: back to it, for the retry,
     // unless the user has moved on.
     await tick()
-    if (focused && document.activeElement === document.body) installButton?.focus()
+    if (focused && document.activeElement === document.body) acceptButton?.focus()
   }
 
   /** The Week view's window handler takes these keys for its Events: a
@@ -30,35 +54,30 @@
 
 <!-- Always mounted, so the live region announces what it shows reliably. -->
 <div
-  class={{ shown: updates.update || updates.status }}
-  role={updates.update ? 'region' : undefined}
-  aria-label={updates.update ? m.title : undefined}
+  class={{ shown: offer || updates.status }}
+  role={offer ? 'region' : undefined}
+  aria-label={offer ? m.title : undefined}
 >
   <p class="news" aria-live="polite">
     <!-- Keyed: found again while still on offer, it is announced again. -->
-    {#key updates.update}{updates.update ? m.available(updates.update.version) : ''}{/key}
+    {#key updates.update}{offer?.news ?? ''}{/key}
     {#if updates.status}<span>{m.check[updates.status]}</span>{/if}
   </p>
-  {#if updates.update}
+  {#if offer}
     <button
       class="action primary"
-      disabled={updates.installing}
-      onclick={install}
+      disabled={offer.busy}
+      onclick={accept}
       onkeydown={keepKeys}
-      bind:this={installButton}
+      bind:this={acceptButton}
     >
-      {updates.installing ? m.installing : m.install}
+      {offer.action}
     </button>
-    <!-- Not while installing: it would hide how that ends. -->
-    <button
-      class="action"
-      disabled={updates.installing}
-      onclick={updates.later}
-      onkeydown={keepKeys}
-    >
+    <!-- Not while busy: it would hide how that ends. -->
+    <button class="action" disabled={offer.busy} onclick={offer.later} onkeydown={keepKeys}>
       {m.later}
     </button>
-    {#if updates.error !== null}<p class="error" role="alert">{m.failed(updates.error)}</p>{/if}
+    {#if offer.error !== null}<p class="error" role="alert">{offer.error}</p>{/if}
   {/if}
 </div>
 

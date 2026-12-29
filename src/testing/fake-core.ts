@@ -230,6 +230,8 @@ const defaults = (): FakeOverrides => ({
   sync_activity: { ...idleSyncActivity, calendarIds: [] },
   // As on an AUR install: no suite looks for updates unless it asks to.
   can_auto_update: false,
+  restart_pending: false,
+  restart: null,
   quit: null,
   get_autostart: false,
   get_reminder_sound: true,

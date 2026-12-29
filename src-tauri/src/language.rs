@@ -183,6 +183,13 @@ impl Language {
             }
         }
     }
+
+    pub fn no_new_version(self) -> &'static str {
+        self.pick(
+            "tca can't find its new version",
+            "tca kann seine neue Version nicht finden",
+        )
+    }
 }
 
 /// The effective locale: an explicit choice's own, or for System the first
@@ -475,6 +482,7 @@ mod tests {
                 language.no_data_folder("why"),
                 language.uncreatable_folder("/data", "why"),
                 language.unopenable_store("/data/tca.db", "why"),
+                language.no_new_version().to_owned(),
             ]
         };
         assert_eq!(
@@ -489,6 +497,7 @@ mod tests {
                 "tca has no folder for its data: why",
                 "the folder /data can't be created: why",
                 "the calendar store /data/tca.db can't be opened: why",
+                "tca can't find its new version",
             ]
         );
         assert_eq!(
@@ -503,6 +512,7 @@ mod tests {
                 "tca hat keinen Ordner für seine Daten: why",
                 "Der Ordner /data kann nicht angelegt werden: why",
                 "Der Kalenderspeicher /data/tca.db kann nicht geöffnet werden: why",
+                "tca kann seine neue Version nicht finden",
             ]
         );
     }

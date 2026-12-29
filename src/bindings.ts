@@ -243,6 +243,16 @@ export const commands = {
 	/** Whether the UI may look for a newer tca and offer to install it. */
 	canAutoUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("can_auto_update", undefined, options),
 	/**
+	 * Whether pacman replaced the running tca, so that a restart would bring up
+	 * the new version.
+	 */
+	restartPending: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("restart_pending", undefined, options),
+	/**
+	 * Restarts into the new version. Checked again first, as a restart ends tca
+	 * even when the new program can't be started.
+	 */
+	restart: (options?: InvokeOptions) => __TAURI_INVOKE<null>("restart", undefined, options),
+	/**
 	 * Forwards one frontend record into the same sink. The payload is
 	 * untrusted: every field is validated against a closed set in the core.
 	 */
