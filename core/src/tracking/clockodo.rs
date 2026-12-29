@@ -1058,6 +1058,19 @@ pub fn absence_blocks_work(absence: &StoredAbsence) -> bool {
         && absence.count_hours.is_none()
 }
 
+/// Whether this Absence takes its days off the Target hours (#816): approved,
+/// and of a type that frees from work, paid or not. Overtime reduction spends
+/// saved-up hours, so it still shows as working less than the target. Unlike
+/// [`absence_blocks_work`], a half day counts and an enquired one doesn't.
+pub(crate) fn absence_reduces_target(absence: &StoredAbsence) -> bool {
+    absence.status == 1
+        && ABSENCE_TYPES.contains(&absence.absence_type)
+        && absence.absence_type != HOME_OFFICE
+        && absence.absence_type != WORK_OUT_OF_OFFICE
+        && !is_hour_based(absence.absence_type)
+        && absence.count_hours.is_none()
+}
+
 /// The years an Absence read for `since..until` asks for: every year the
 /// window touches and the one before, since Clockodo filters by the year an
 /// Absence starts in and one from last year can run into this one (#268).

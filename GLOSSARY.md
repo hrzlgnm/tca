@@ -193,11 +193,11 @@ A period of time off requested for the connected login in the Time tracker (e.g.
 _Avoid_: Holiday, day off
 
 **Nonbusiness day**:
-A date the Time tracker's own calendar marks as non-working for the connected login (e.g. a public holiday or company day off), with its name and whether it is a half day. It is informational only: never an **Absence**, never booked, never blocking a **Time entry**, and never counted as time off.
+A date the Time tracker's own calendar marks as non-working for the connected login (e.g. a public holiday or company day off), with its name and whether it is a half day. It takes the date, or half of it, off the **Target hours**, but is never an **Absence**, never booked and never blocks a **Time entry**.
 _Avoid_: Holiday, day off, Absence
 
 **Target hours**:
-The hours the connected login is expected to work in a period, from Clockodo's target-hour settings: hours per weekday, or a monthly target spread over the month's workdays. Never edited in tca, and not reduced by an **Absence** or a **Nonbusiness day**.
+The hours the connected login is expected to work in a period, from Clockodo's target-hour settings: hours per weekday, or a monthly target spread over the month's workdays. A **Nonbusiness day** or an approved **Absence** takes its date off them, or half of it for a half day; days off on one date add up to at most the whole date. Home office, work out of office and overtime reduction take nothing off. Never edited in tca.
 _Avoid_: Planned time, quota, working hours
 
 **Customer**:

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     store::{StoredAbsence, StoredNonbusinessDay, StoredTimeCustomerColor, StoredTimeEntry},
-    targets::target_ms,
+    targets::{share_left, target_ms},
 };
 use crate::{
     api::{ApiError, ErrorKind, range_window},
@@ -157,8 +157,8 @@ pub(crate) fn absence_view(absence: StoredAbsence) -> AbsenceView {
     }
 }
 
-/// A Nonbusiness day in the lane (#600): informational only, it never
-/// blocks a booking.
+/// A Nonbusiness day in the lane (#600): it reduces the date's Target hours
+/// (#816) but never blocks a booking.
 #[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NonbusinessDayView {
@@ -178,7 +178,8 @@ fn nonbusiness_day_view(day: StoredNonbusinessDay) -> NonbusinessDayView {
     }
 }
 
-/// The connected login's Target hours for one date (#601), in milliseconds.
+/// The connected login's Target hours for one date (#601), in milliseconds,
+/// less what its Absences and Nonbusiness days take off (#816).
 #[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetHoursView {
@@ -211,37 +212,39 @@ pub fn get_time_tracking_range(
     query: &TimeTrackingRangeQuery,
 ) -> Result<TimeTrackingRangeView, ApiError> {
     let window = range_window(&query.from_date, &query.to_date, &query.display_zone)?;
+    let absences = store.absences_overlapping(&query.from_date, &query.to_date)?;
+    let nonbusiness_days = store.nonbusiness_days_between(&query.from_date, &query.to_date)?;
     Ok(TimeTrackingRangeView {
         time_entries: time_entries(store, &window)?,
-        absences: store
-            .absences_overlapping(&query.from_date, &query.to_date)?
-            .into_iter()
-            .map(absence_view)
-            .collect(),
-        nonbusiness_days: store
-            .nonbusiness_days_between(&query.from_date, &query.to_date)?
+        targets: targets(store, query, &absences, &nonbusiness_days)?,
+        absences: absences.into_iter().map(absence_view).collect(),
+        nonbusiness_days: nonbusiness_days
             .into_iter()
             .map(nonbusiness_day_view)
             .collect(),
-        targets: targets(store, &query.from_date, &query.to_date)?,
     })
 }
 
-/// Each covered date's Target hours from `from` to `to`, both included.
-fn targets(store: &Store, from: &str, to: &str) -> Result<Vec<TargetHoursView>, ApiError> {
+/// Each covered date's Target hours in the range, less its days off (#816).
+fn targets(
+    store: &Store,
+    query: &TimeTrackingRangeQuery,
+    absences: &[StoredAbsence],
+    nonbusiness_days: &[StoredNonbusinessDay],
+) -> Result<Vec<TargetHoursView>, ApiError> {
     let rows = store.target_hours()?;
     let date = |text: &str| {
         text.parse::<Date>()
             .map_err(|err| ApiError::validation(err.to_string()))
     };
-    let to = date(to)?;
-    Ok(date(from)?
+    let to = date(&query.to_date)?;
+    Ok(date(&query.from_date)?
         .series(jiff::Span::new().days(1))
         .take_while(|day| *day <= to)
         .filter_map(|day| {
             target_ms(&rows, day).map(|ms| TargetHoursView {
                 date: day.to_string(),
-                ms,
+                ms: (ms as f64 * share_left(absences, nonbusiness_days, day)).round() as i64,
             })
         })
         .collect())

@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-// Nonbusiness days in the day lane (#600): informational only, so nothing
+// Nonbusiness days in the day lane (#600): they never block, so nothing
 // here ever refuses a booking.
 
 import type { NonbusinessDayView } from '../contract'
