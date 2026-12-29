@@ -1502,6 +1502,37 @@ test('a range that already lists the booking draws it once, not beside its proje
   )
 })
 
+test('a booking in flight is never warned about as overlapping itself', async () => {
+  const entry = {
+    ...manualBooked.entry,
+    start: '2026-12-16T10:30:00Z',
+    end: '2026-12-16T11:30:00Z',
+  }
+  let releaseBook!: () => void
+  const served: Served = {
+    tracker: ada,
+    entries: [],
+    lastUsed,
+    booked: { entry },
+    bookGate: new Promise<void>((resolve) => (releaseBook = resolve)),
+  }
+  serve(served)
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: BOOK }))
+
+  // The lane draws the booking while the dialog still waits for its answer.
+  const temporary = await screen.findByRole('button', { name: /^Acme, Meetings, 10:30/ })
+  expect(temporary.getAttribute('aria-busy')).toBe('true')
+  expect(screen.getByRole('dialog')).toBeTruthy()
+  expect(screen.queryByText(/^Overlaps/)).toBeNull()
+
+  releaseBook()
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
+
 test('a pre-existing overlapping entry does not swallow the in-flight projection (#241 review)', async () => {
   const existing = {
     ...mockups,
