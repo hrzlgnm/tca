@@ -79,6 +79,11 @@ const cases: [RepeatSummary, string, string][] = [
         'Jährlich im März, Mai (Schaltmonat), im Kalendersystem HEBREW',
       ],
       [
+        { unit: 'year', months: [{ number: 13, leap: false }], scale: 'HEBREW' },
+        'Yearly in January, on the HEBREW calendar',
+        'Jährlich im Januar, im Kalendersystem HEBREW',
+      ],
+      [
         { unit: 'day', hours: [10, 11], minutes: [0, 30], seconds: [0, 15] },
         'Daily, hours 10, 11, minutes 0, 30, seconds 0, 15',
         'Täglich, Stunden 10, 11, Minuten 0, 30, Sekunden 0, 15',

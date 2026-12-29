@@ -6934,6 +6934,7 @@ fn every_part_of_a_rule_is_told_in_words() {
             "Every 90 seconds, 2 times",
         ),
         ("FREQ=MINUTELY;COUNT=2", "Every minute, 2 times"),
+        ("FREQ=DAILY;COUNT=1", "Daily, 1 time"),
         ("FREQ=HOURLY;COUNT=2", "Every hour, 2 times"),
         (
             "FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=-1;COUNT=2",

@@ -14,8 +14,9 @@ const listed = <T>(items: readonly T[], word: (item: T) => string | number = Str
 const weekdayName = (iso: number, weekday: 'short' | 'long') =>
   formatDay(`2024-01-0${iso}`, { weekday })
 
+// Some calendar scales have a 13th month: it wraps to the first, as in the core.
 const monthName = (month: number) =>
-  formatDay(`2024-${String(month).padStart(2, '0')}-01`, { month: 'long' })
+  formatDay(`2024-${String(((month - 1) % 12) + 1).padStart(2, '0')}-01`, { month: 'long' })
 
 function partsText(rule: RepeatParts): string {
   const m = words()

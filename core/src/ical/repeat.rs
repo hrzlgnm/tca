@@ -263,7 +263,8 @@ impl Display for RepeatParts {
         self.fmt_days(f)?;
         self.fmt_qualifiers(f)?;
         if let Some(count) = self.count {
-            write!(f, ", {count} times")?;
+            let times = if count == 1 { "time" } else { "times" };
+            write!(f, ", {count} {times}")?;
         }
         match &self.until {
             Some(until) => write!(f, ", until {until}"),
