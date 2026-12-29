@@ -196,8 +196,7 @@ export const en = {
         year: `Every ${interval} years`,
       }),
       on: (days: string) => ` on ${days}`,
-      nthWeekday: (ordinal: number, weekday: string) =>
-        ordinal === -1 ? `the last ${weekday}` : `the ${enOrdinal(ordinal)} ${weekday}`,
+      nthWeekday: (ordinal: number, weekday: string) => `the ${enOrdinal(ordinal)} ${weekday}`,
       monthDay: (day: number) =>
         day === -1 ? 'the last day' : day < 0 ? `${-day} days from the end` : `day ${day}`,
       inMonths: (months: string) => ` in ${months}`,

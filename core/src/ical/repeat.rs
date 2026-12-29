@@ -281,8 +281,7 @@ impl RepeatParts {
                 let name = weekday_name(day.weekday);
                 match day.ordinal {
                     None => name[..3].to_owned(),
-                    Some(-1) => format!("the last {name}"),
-                    Some(ordinal) => format!("the {ordinal}{} {name}", ordinal_suffix(ordinal)),
+                    Some(ordinal) => format!("the {} {name}", ordinal_text(ordinal)),
                 }
             });
             write!(f, " on {days}")?;
@@ -361,14 +360,20 @@ fn numbers<T: ToString>(f: &mut fmt::Formatter<'_>, what: &str, values: &[T]) ->
     write!(f, ", {what} {}", joined(values, ", ", T::to_string))
 }
 
-/// `1st`, `2nd`, `3rd`, `4th`, …
-fn ordinal_suffix(ordinal: i16) -> &'static str {
-    match (ordinal.unsigned_abs() % 100, ordinal.unsigned_abs() % 10) {
+/// `3rd`; counted from the end: `last`, `2nd-to-last`.
+fn ordinal_text(ordinal: i16) -> String {
+    let place = ordinal.unsigned_abs();
+    let suffix = match (place % 100, place % 10) {
         (11..=13, _) => "th",
         (_, 1) => "st",
         (_, 2) => "nd",
         (_, 3) => "rd",
         _ => "th",
+    };
+    match ordinal {
+        -1 => "last".to_owned(),
+        ..0 => format!("{place}{suffix}-to-last"),
+        0.. => format!("{place}{suffix}"),
     }
 }
 

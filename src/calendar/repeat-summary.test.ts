@@ -62,6 +62,11 @@ const cases: [RepeatSummary, string, string][] = [
         'Monatlich am 3. Dienstag, letzten Mittwoch',
       ],
       [
+        { unit: 'month', weekdays: [{ weekday: 2, ordinal: -2 }] },
+        'Monthly on the 2nd-to-last Tuesday',
+        'Monatlich am 2.-letzten Dienstag',
+      ],
+      [
         { unit: 'month', monthDays: [15, -1, -3] },
         'Monthly on day 15, the last day, 3 days from the end',
         'Monatlich am 15., letzten Tag, 3.-letzten Tag',

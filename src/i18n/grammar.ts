@@ -21,10 +21,13 @@ export const listOf = (locale: string) => {
 export const enList = listOf('en-GB')
 export const deList = listOf('de')
 
-/** “1st”, “2nd”, “3rd”, “4th”. */
+/** “3rd”; counted from the end: “last”, “2nd-to-last”. */
 export const enOrdinal = (value: number) => {
-  const rule = new Intl.PluralRules('en', { type: 'ordinal' }).select(Math.abs(value))
-  return `${value}${{ zero: 'th', one: 'st', two: 'nd', few: 'rd', many: 'th', other: 'th' }[rule]}`
+  if (value === -1) return 'last'
+  const place = Math.abs(value)
+  const rule = new Intl.PluralRules('en', { type: 'ordinal' }).select(place)
+  const suffix = { zero: 'th', one: 'st', two: 'nd', few: 'rd', many: 'th', other: 'th' }[rule]
+  return `${place}${suffix}${value < 0 ? '-to-last' : ''}`
 }
 
 /** “3.”; counted from the end, as after “am”: “letzten”, “2.-letzten”. */

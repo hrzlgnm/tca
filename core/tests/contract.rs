@@ -6950,6 +6950,10 @@ fn every_part_of_a_rule_is_told_in_words() {
         ),
         ("FREQ=MONTHLY;BYDAY=-1TU", "Monthly on the last Tuesday"),
         (
+            "FREQ=MONTHLY;BYDAY=-2TU",
+            "Monthly on the 2nd-to-last Tuesday",
+        ),
+        (
             "FREQ=MONTHLY;BYDAY=3TU,1WE",
             "Monthly on the 3rd Tuesday, the 1st Wednesday",
         ),
