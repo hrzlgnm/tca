@@ -53,7 +53,9 @@ fn is_replaced(running: &std::path::Path, started: &std::path::Path) -> bool {
     ) else {
         return false;
     };
-    started.mode() & 0o111 != 0 && (running.dev(), running.ino()) != (started.dev(), started.ino())
+    // Executable by everyone, as packages install it, so by this user too.
+    started.mode() & 0o111 == 0o111
+        && (running.dev(), running.ino()) != (started.dev(), started.ino())
 }
 
 /// Whether the file tca was started from, which a restart would run, has been
@@ -119,7 +121,8 @@ mod tests {
         std::fs::hard_link(&started, &running).unwrap();
         assert!(!is_replaced(&running, &started), "the same file");
 
-        for unusable in [0o000, 0o644] {
+        // 744 and 655 leave someone unable to run it.
+        for unusable in [0o000, 0o644, 0o744, 0o655] {
             std::fs::remove_file(&started).unwrap();
             assert!(!is_replaced(&running, &started), "a missing file");
             write(unusable);
