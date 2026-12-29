@@ -231,6 +231,9 @@ fn display_time(text: &str, zone: &str) -> String {
         .unwrap_or_else(|| text.get(11..16).unwrap_or(text).to_owned())
 }
 
+// Only German words and the tests follow; typos.toml skips them.
+// typos: German from here
+
 fn german_repeat(summary: &RepeatSummary) -> String {
     let mut parts = vec![if !summary.repeats {
         "Keine Wiederholung".to_owned()

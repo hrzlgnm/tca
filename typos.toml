@@ -6,8 +6,8 @@
 # (e.g. `[ba24398]`), which tokenize into false positives.
 # Ignore bare short docker digests in release-please CHANGELOG entries
 # (e.g. `docker digest to 3ba858c`), which tokenize into false positives.
-# Ignore the German half of each message catalog, which ends its file: the
-# English half above the marker is checked.
+# Ignore the German half of each message catalog and of the shell's
+# notifications, which ends its file: the English above the marker is checked.
 extend-ignore-re = [
     "\\[[0-9a-f]{7}\\]",
     "docker digest to [0-9a-f]+",
@@ -20,7 +20,6 @@ extend-ignore-re = [
 # The other files are German terms, and tests of what tca says in German.
 extend-exclude = [
     "src/spell/dictionaries/",
-    "src-tauri/src/language/notifications.rs",
     "src/i18n/terms.md",
     "src/calendar/repeat-summary.test.ts",
     "src/i18n/i18n.test.ts",
@@ -43,6 +42,9 @@ adresse = "adresse"
 deine = "deine"
 ist = "ist"
 ordner = "ordner"
+serie = "serie"
+sie = "sie"
 suche = "suche"
 termine = "termine"
 titel = "titel"
+vor = "vor"

@@ -1,6 +1,6 @@
 # German terms
 
-The German word for each term of `GLOSSARY.md` the interface shows. Use the same word on every screen, in `src/i18n/messages/` and in `src-tauri/src/language.rs`. Address the user as “du”. Quote the names of Calendars, Categories, Customers, files and the like with „…“, but not people, addresses or a name that follows a colon.
+The German word for each term of `GLOSSARY.md` the interface shows. Use the same word on every screen, in `src/i18n/messages/` and in `src-tauri/src/language.rs` and `src-tauri/src/language/`. Address the user as “du”. Quote the names of Calendars, Categories, Customers, files and the like with „…“, but not people, addresses or a name that follows a colon.
 
 | Term | German |
 | --- | --- |
