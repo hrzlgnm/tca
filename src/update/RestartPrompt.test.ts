@@ -9,7 +9,7 @@ import { mdiRestart } from '@mdi/js'
 import { check, type Update } from '@tauri-apps/plugin-updater'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from '../App.svelte'
-import { showLanguage } from '../i18n/i18n.svelte'
+import { ENGLISH, showLanguage } from '../i18n/i18n.svelte'
 import { aCalendar, fakeCore, type FakeCore } from '../testing/fake-core'
 
 vi.mock('@tauri-apps/plugin-updater', () => ({ check: vi.fn() }))
@@ -47,7 +47,7 @@ function failingOnce() {
   return () => {
     if (failed) return null
     failed = true
-    throw { kind: 'internal', message: REASON }
+    throw { kind: 'validation', message: 'as the shell words it' }
   }
 }
 
@@ -168,6 +168,21 @@ test('a restart failing from the palette brings the offer back with its reason',
   await vi.waitFor(() => expect(calls('restart')).toBe(2))
 })
 
+test('why a restart failed follows a language change', async () => {
+  start({ restart: failingOnce() })
+  await offer()
+  await fireEvent.click(button('Restart'))
+  const alert = await screen.findByRole('alert')
+  showLanguage({ preference: 'de', locale: 'de-DE' })
+  await vi.waitFor(() =>
+    expect(alert.textContent).toBe(
+      'Der Neustart ist fehlgeschlagen: tca kann seine neue Version nicht finden',
+    ),
+  )
+  showLanguage(ENGLISH)
+  await vi.waitFor(() => expect(alert.textContent).toBe(`The restart failed: ${REASON}`))
+})
+
 test('a failed question is silent, logged without its text, and asked again', async () => {
   const logged: unknown[] = []
   start({
@@ -195,6 +210,14 @@ test('an install that updates itself shows only its update offer', async () => {
   expect(screen.queryByRole('button', { name: 'Restart' })).toBeNull()
   await openPalette('restart')
   expect(restartRow()).toBeNull()
+})
+
+test('an update on offer goes before a restart', async () => {
+  vi.mocked(check).mockResolvedValue({ version: '0.3.0', close: async () => {} } as Update)
+  start({ can_auto_update: true, restart_pending: true })
+  expect(await screen.findByText('tca 0.3.0 is available.')).toBeTruthy()
+  expect(screen.queryByText(NEWS)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Restart' })).toBeNull()
 })
 
 test('the offer and the command follow a change to German', async () => {

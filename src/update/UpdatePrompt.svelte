@@ -10,6 +10,11 @@
 
   const m = $derived(t().update)
 
+  /** Why a restart failed: `validation` says there is nothing to restart into. */
+  const restartReason = $derived(
+    updates.restartError?.kind === 'validation' ? m.noNewVersion : updates.restartError?.message,
+  )
+
   /** The one offer shown: only an install that leaves updates to pacman
    * ever has a restart to offer. */
   const offer = $derived.by(() => {
@@ -29,7 +34,7 @@
         busy: updates.restarting,
         accept: updates.restart,
         later: updates.restartLater,
-        error: updates.restartError === null ? null : m.restartFailed(updates.restartError),
+        error: restartReason === undefined ? null : m.restartFailed(restartReason),
       }
     return null
   })

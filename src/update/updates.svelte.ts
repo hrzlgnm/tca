@@ -7,7 +7,7 @@
 
 import { onMount } from 'svelte'
 import { TOAST_MS } from '../shared/toast'
-import { apiError, commands } from '../contract'
+import { apiError, commands, type ApiError } from '../contract'
 import {
   installUpdate,
   isRestartPending,
@@ -41,8 +41,8 @@ export function createUpdates() {
   let restartPending = $state(false)
   let restartHidden = $state(false)
   let restarting = $state(false)
-  /** Why restarting failed, as it was reported. */
-  let restartError = $state<string | null>(null)
+  /** Why restarting failed; worded where it is shown. */
+  let restartError = $state.raw<ApiError | null>(null)
 
   async function checkRestart() {
     if (!restartPending && (await isRestartPending())) restartPending = true
@@ -168,7 +168,7 @@ export function createUpdates() {
         // Still restarting once this resolves: tca is about to end.
         await commands.restart()
       } catch (err) {
-        restartError = apiError(err).message
+        restartError = apiError(err)
         restartHidden = false
         restarting = false
       }

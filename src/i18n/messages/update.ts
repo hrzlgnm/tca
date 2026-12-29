@@ -14,6 +14,7 @@ export const en = {
   restart: 'Restart',
   restarting: 'Restarting…',
   restartFailed: (reason: string) => `The restart failed: ${reason}`,
+  noNewVersion: "tca can't find its new version",
   /** How a check the user asked for is going. */
   check: {
     checking: 'Checking for updates…',
@@ -34,6 +35,7 @@ export const de: typeof en = {
   restart: 'Neu starten',
   restarting: 'Wird neu gestartet…',
   restartFailed: (reason) => `Der Neustart ist fehlgeschlagen: ${reason}`,
+  noNewVersion: 'tca kann seine neue Version nicht finden',
   check: {
     checking: 'Suche nach Updates…',
     upToDate: 'tca ist auf dem neuesten Stand.',

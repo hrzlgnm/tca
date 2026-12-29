@@ -9,9 +9,9 @@ use tauri::{
     AppHandle,
     utils::{config::BundleType, platform::bundle_type},
 };
-use tca_core::contract::{ApiError, ErrorKind};
+use tca_core::contract::ApiError;
 
-use crate::{identity, language};
+use crate::identity;
 
 /// Whether an install of this bundle type updates itself. The AUR packages
 /// and development builds are unbundled, so they have no type at all.
@@ -40,14 +40,20 @@ fn may_offer_restart(is_dev_build: bool, bundle: Option<BundleType>) -> bool {
     !is_dev_build && !updates_itself(bundle)
 }
 
-/// Whether `started` is now another file than `running`. A file that can't be
-/// read is no replacement: pacman may be about to write it.
+/// Whether `started` is now another program than `running`. A file that can't
+/// be read or executed is no replacement: pacman may still be at it.
 #[cfg(target_os = "linux")]
 fn is_replaced(running: &std::path::Path, started: &std::path::Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
+    use std::{fs, os::unix::fs::MetadataExt};
 
-    let file = |path| std::fs::metadata(path).map(|file| (file.dev(), file.ino()));
-    matches!((file(running), file(started)), (Ok(running), Ok(started)) if running != started)
+    let (Ok(running), Ok(started)) = (
+        fs::metadata(running),
+        // Opened, as metadata alone needs no permission to read the file.
+        fs::File::open(started).and_then(|file| file.metadata()),
+    ) else {
+        return false;
+    };
+    started.mode() & 0o111 != 0 && (running.dev(), running.ino()) != (started.dev(), started.ino())
 }
 
 /// Whether the file tca was started from, which a restart would run, has been
@@ -74,14 +80,12 @@ pub fn restart_pending(app: AppHandle) -> bool {
 }
 
 /// Restarts into the new version. Checked again first, as a restart ends tca
-/// even when the new program can't be started.
+/// even when the new program can't be started. That is the only `validation`
+/// refusal, which the UI words itself.
 #[tauri::command]
 pub fn restart(app: AppHandle) -> Result<(), ApiError> {
     if !restart_pending(app.clone()) {
-        return Err(ApiError::new(
-            ErrorKind::Internal,
-            language::current(&app).no_new_version(),
-        ));
+        return Err(ApiError::validation("the running program was not replaced"));
     }
     app.request_restart();
     Ok(())
@@ -101,18 +105,29 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_new_file_at_the_start_path_is_a_replacement() {
+        use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+
         let dir = tempfile::tempdir().unwrap();
         let started = dir.path().join("tca");
         // Stands in for the running program, which keeps its file open.
         let running = dir.path().join("running");
-        std::fs::write(&started, "same bytes").unwrap();
+        let write = |mode| {
+            std::fs::write(&started, "same bytes").unwrap();
+            std::fs::set_permissions(&started, Permissions::from_mode(mode)).unwrap();
+        };
+        write(0o755);
         std::fs::hard_link(&started, &running).unwrap();
         assert!(!is_replaced(&running, &started), "the same file");
 
-        std::fs::remove_file(&started).unwrap();
-        assert!(!is_replaced(&running, &started), "a missing file");
+        for unusable in [0o000, 0o644] {
+            std::fs::remove_file(&started).unwrap();
+            assert!(!is_replaced(&running, &started), "a missing file");
+            write(unusable);
+            assert!(!is_replaced(&running, &started), "mode {unusable:o}");
+        }
 
-        std::fs::write(&started, "same bytes").unwrap();
+        std::fs::remove_file(&started).unwrap();
+        write(0o755);
         assert!(is_replaced(&running, &started), "a new file");
     }
 

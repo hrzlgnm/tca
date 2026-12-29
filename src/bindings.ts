@@ -249,7 +249,8 @@ export const commands = {
 	restartPending: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("restart_pending", undefined, options),
 	/**
 	 * Restarts into the new version. Checked again first, as a restart ends tca
-	 * even when the new program can't be started.
+	 * even when the new program can't be started. That is the only `validation`
+	 * refusal, which the UI words itself.
 	 */
 	restart: (options?: InvokeOptions) => __TAURI_INVOKE<null>("restart", undefined, options),
 	/**
