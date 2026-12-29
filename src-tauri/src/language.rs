@@ -7,6 +7,10 @@
 //! the shell present in, and holds the shell's own messages. Text the core
 //! authors stays English and passes through as it is.
 
+mod notifications;
+
+pub use notifications::Text;
+
 use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Manager, State, async_runtime::spawn_blocking};

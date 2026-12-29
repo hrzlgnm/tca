@@ -2,16 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 //! An organizer's change to an Invitation's time, place or repeat, told
-//! in the popover until the user dismisses it, and in words, once, as a
-//! desktop notification when sync brings it in.
+//! in the popover until the user dismisses it, and once as a desktop
+//! notification when sync brings it in.
 
-use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
+use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     api::display_zone,
     contract::{ApiError, Moment, OccurrenceId, find_event},
-    ical::{EventResource, Moved, RepeatSummary, When},
+    ical::{EventResource, Moved, RepeatSummary},
     store::{ArrivedChange, LocalEvent, Store},
     views::moments,
 };
@@ -78,13 +78,15 @@ pub struct InvitationChange {
     pub repeat: Option<RepeatChange>,
 }
 
-/// A desktop notification about a change that just arrived.
+/// A desktop notification about changes that just arrived, for the shell to
+/// word.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvitationNotice {
     /// The Occurrence it opens.
     pub id: OccurrenceId,
-    pub title: String,
-    pub body: String,
+    /// `None` for an Event without a title.
+    pub title: Option<String>,
+    pub changes: Vec<InvitationChange>,
 }
 
 /// The changes to `local` the user has not dismissed.
@@ -186,45 +188,13 @@ fn notice(
         recurrence_id,
     };
     find_event(store, &id).ok()?;
-    let mut lines = Vec::new();
-    for one in &moved {
-        let subject = match part(event, one) {
-            ChangedPart::Event => String::new(),
-            ChangedPart::Series => "Series: ".into(),
-            ChangedPart::Occurrence => {
-                format!(
-                    "Occurrence of {}: ",
-                    day_text(first_day(one.before, display))
-                )
-            }
-        };
-        if let Some((from, to)) = one.when {
-            lines.push(format!(
-                "{subject}New time: {} (was {})",
-                when_text(to, display),
-                when_text(from, display)
-            ));
-        }
-        if let Some((from, to)) = &one.location {
-            let place = |place: &Option<String>| place.clone().unwrap_or_else(|| "no place".into());
-            lines.push(format!(
-                "{subject}New place: {} (was {})",
-                place(to),
-                place(from)
-            ));
-        }
-        if let Some((from, to)) = &one.repeat {
-            lines.push(format!("{subject}New repeat: {to} (was {from})"));
-        }
-    }
     let written = event.written_or_whole(id.recurrence_id.as_deref());
     Some(InvitationNotice {
         id,
         title: event
             .occurrence_summary(&written)
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or_else(|| "Invitation".into()),
-        body: lines.join("\n"),
+            .filter(|title| !title.trim().is_empty()),
+        changes: describe(event, &moved, display),
     })
 }
 
@@ -245,42 +215,4 @@ fn next_identity(event: &EventResource, display: &TimeZone, now: Timestamp) -> O
             event.placed(year_from(start)?, display).pop()
         })?;
     next.recurrence_id
-}
-
-fn first_day(when: When, display: &TimeZone) -> Date {
-    match when {
-        When::AllDay { start, .. } => start,
-        When::Timed { start, .. } => display.to_datetime(start).date(),
-    }
-}
-
-fn day_text(day: Date) -> String {
-    day.strftime("%a %-d %b %Y").to_string()
-}
-
-fn when_text(when: When, display: &TimeZone) -> String {
-    match when {
-        When::AllDay { start, end } => {
-            // The end is exclusive.
-            let last = end.yesterday().unwrap_or(end);
-            if last <= start {
-                day_text(start)
-            } else {
-                format!("{} – {}", day_text(start), day_text(last))
-            }
-        }
-        When::Timed { start, end } => {
-            let (start, end) = (display.to_datetime(start), display.to_datetime(end));
-            let from = format!("{}, {}", day_text(start.date()), start.strftime("%H:%M"));
-            if start.date() == end.date() {
-                format!("{from}–{}", end.strftime("%H:%M"))
-            } else {
-                format!(
-                    "{from} – {}, {}",
-                    day_text(end.date()),
-                    end.strftime("%H:%M")
-                )
-            }
-        }
-    }
 }

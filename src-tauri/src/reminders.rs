@@ -27,7 +27,7 @@ use tca_core::{
 use crate::{
     accounts::Accounts,
     bindings::events::{OpenOccurrenceEvent, OpenRemindersEvent, StartupRemindersReadyEvent},
-    language::{self, Language},
+    language::{self, Language, Text},
     meeting::MeetingAction,
 };
 
@@ -262,6 +262,7 @@ fn show(
     planner: &mut Planner,
     store: &Mutex<Store>,
     notification: &Notification,
+    text: Text,
     sound: Option<&'static str>,
 ) {
     runtime.showing(notification);
@@ -269,9 +270,9 @@ fn show(
         .notification()
         .builder()
         .id(notification.id)
-        .title(notification.title.clone());
-    if !notification.body.is_empty() {
-        builder = builder.body(notification.body.clone());
+        .title(text.title);
+    if !text.body.is_empty() {
+        builder = builder.body(text.body);
     }
     if let Some(name) = sound {
         builder = builder.sound(name);
@@ -306,14 +307,16 @@ pub fn show_invitation_changes(app: &tauri::AppHandle, store: &Mutex<Store>) {
         }
     };
     let runtime = app.state::<Arc<ReminderRuntime>>();
+    let language = language::current(app);
     for notice in notices {
+        let text = language.invitation(&notice);
         let id = runtime.remember_invitation(notice.id);
         let shown = app
             .notification()
             .builder()
             .id(id)
-            .title(notice.title)
-            .body(notice.body)
+            .title(text.title)
+            .body(text.body)
             .show();
         if shown.is_err() {
             runtime.forget_invitation(id);
@@ -346,9 +349,11 @@ fn tick(
     let plan = match accounts.store.as_ref() {
         Ok(store) => {
             let sound = sound_name(sound_enabled(store));
+            let language = language::current(app);
             let plan = planner.plan(Some(store), now, &zone);
             for notification in &plan.notifications {
-                show(app, runtime, planner, store, notification, sound);
+                let text = language.reminder(notification, &zone, now);
+                show(app, runtime, planner, store, notification, text, sound);
             }
             plan
         }
@@ -813,8 +818,6 @@ mod tests {
     fn only_a_single_reminder_has_buttons_and_joining_needs_a_meeting() {
         let notification = |summary, meeting| Notification {
             id: 1,
-            title: "Standup".into(),
-            body: String::new(),
             meeting,
             summary,
             reminders: vec![listed("a")],

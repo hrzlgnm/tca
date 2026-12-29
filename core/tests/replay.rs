@@ -13,9 +13,9 @@ use std::sync::{
 
 use jiff::{Timestamp, tz::TimeZone};
 use tca_core::{
-    contract::{self, ErrorKind},
+    contract::{self, ErrorKind, Moment},
     ical::{Changes, EventResource, When},
-    invitation_changes::take_invitation_notices,
+    invitation_changes::{InvitationNotice, take_invitation_notices},
     mutex::lock,
     pending,
     store::{AccountId, CalendarId, ChangeState, NewAccount, Store, Target},
@@ -742,6 +742,11 @@ fn a_reply_pushes_its_partstat_and_a_gone_invitation_drops_it_silently() {
 
 /// Issue #567: a Reply's own push tells nothing, but an organizer's change
 /// it finds on the server is told, once, though the push stored it first.
+fn places(notice: &InvitationNotice) -> (Option<&str>, Option<&str>) {
+    let place = notice.changes[0].location.as_ref().unwrap();
+    (place.from.as_deref(), place.to.as_deref())
+}
+
 #[test]
 fn a_moved_invitation_is_told_whether_the_push_or_the_pull_finds_it() {
     let (_dir, store) = rig();
@@ -776,14 +781,14 @@ fn a_moved_invitation_is_told_whether_the_push_or_the_pull_finds_it() {
         raw.replace("SUMMARY:", "LOCATION:Room 1\r\nSUMMARY:")
     });
     sync().unwrap();
-    assert_eq!(told()[0].body, "New place: Room 1 (was no place)");
+    assert_eq!(places(&told()[0]), (None, Some("Room 1")));
 
     reply("DECLINED");
     rig_edit(&url, |raw| raw.replace("Room 1", "Room 2"));
     sync().unwrap();
     let notices = told();
     assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0].body, "New place: Room 2 (was Room 1)");
+    assert_eq!(places(&notices[0]), (Some("Room 1"), Some("Room 2")));
     assert!(rig_get(&url).unwrap().contains("PARTSTAT=DECLINED"));
 }
 
@@ -832,10 +837,12 @@ fn a_moved_split_off_series_is_told_by_the_sync_that_brings_both_halves() {
     let notices = told();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].id.uid, "new@tca");
-    assert_eq!(
-        notices[0].body,
-        "Series: New time: Mon 4 Jan 2027, 11:00–11:15 (was Mon 4 Jan 2027, 09:00–09:15)"
-    );
+    let time = notices[0].changes[0].time.as_ref().unwrap();
+    let starts = [&time.from, &time.to].map(|span| match &span.start {
+        Moment::Timed(at) => at.local.as_str(),
+        Moment::Date(day) => day,
+    });
+    assert_eq!(starts, ["2027-01-04T09:00:00", "2027-01-04T11:00:00"]);
 }
 
 #[test]
