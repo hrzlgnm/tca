@@ -225,6 +225,7 @@
           onabout={openAbout}
           oncheckforupdates={updates.supported ? updates.check : undefined}
           updateBusy={updates.busy}
+          onrestart={updates.restartPending ? updates.restart : undefined}
         />
       </div>
       {#if aboutOpen}

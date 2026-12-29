@@ -2,11 +2,20 @@
 // SPDX-License-Identifier: MIT
 
 // The update state of one App: the startup check, the palette's "Check for
-// updates…" (#811) and the install all go through here.
+// updates…" (#811) and the install all go through here, and so does the
+// restart into a version pacman installed (#824).
 
 import { onMount } from 'svelte'
 import { TOAST_MS } from '../shared/toast'
-import { installUpdate, lookForUpdate, mayAutoUpdate, releaseUpdate, type Update } from './updater'
+import { apiError, commands, type ApiError } from '../contract'
+import {
+  installUpdate,
+  isRestartPending,
+  lookForUpdate,
+  mayAutoUpdate,
+  releaseUpdate,
+  type Update,
+} from './updater'
 
 export type Updates = ReturnType<typeof createUpdates>
 
@@ -28,6 +37,16 @@ export function createUpdates() {
   let statusTimer: ReturnType<typeof setTimeout> | undefined
   /** An install started while a check was out: its answer no longer counts. */
   let superseded = false
+  /** tca was replaced on disk, which stands for the rest of the run. */
+  let restartPending = $state(false)
+  let restartHidden = $state(false)
+  let restarting = $state(false)
+  /** Why restarting failed; worded where it is shown. */
+  let restartError = $state.raw<ApiError | null>(null)
+
+  async function checkRestart() {
+    if (!restartPending && (await isRestartPending())) restartPending = true
+  }
 
   /** Shows a manual check's status. How it ended goes away on its own. */
   function show(next: CheckStatus | null) {
@@ -63,7 +82,13 @@ export function createUpdates() {
       supported = may
       if (may) return runCheck()
     })
-    return () => clearTimeout(statusTimer)
+    void checkRestart()
+    // Also how a tca opened from the tray or launched again comes back.
+    window.addEventListener('focus', checkRestart)
+    return () => {
+      clearTimeout(statusTimer)
+      window.removeEventListener('focus', checkRestart)
+    }
   })
 
   return {
@@ -114,6 +139,38 @@ export function createUpdates() {
       } catch (err) {
         error = err instanceof Error ? err.message : String(err)
         installing = false
+      }
+    },
+    get restartPending() {
+      return restartPending
+    },
+    /** The restart is on offer: pending, and not put off. */
+    get restartOffered() {
+      return restartPending && !restartHidden
+    },
+    get restarting() {
+      return restarting
+    },
+    get restartError() {
+      return restartError
+    },
+    /** Hides the restart offer until tca ends, or a restart fails. */
+    restartLater() {
+      restartHidden = true
+    },
+    /** Restarts into the new version; `restartError` says why when that
+     * fails, on the offer even if it was hidden. */
+    async restart() {
+      if (restarting) return
+      restarting = true
+      restartError = null
+      try {
+        // Still restarting once this resolves: tca is about to end.
+        await commands.restart()
+      } catch (err) {
+        restartError = apiError(err)
+        restartHidden = false
+        restarting = false
       }
     },
   }

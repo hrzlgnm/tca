@@ -23,6 +23,16 @@ export async function mayAutoUpdate(): Promise<boolean> {
   }
 }
 
+/** Whether pacman replaced the running tca. No, when that can't be told. */
+export async function isRestartPending(): Promise<boolean> {
+  try {
+    return await commands.restartPending()
+  } catch {
+    logFailure()
+    return false
+  }
+}
+
 /** Looks for a newer tca on GitHub Releases. Only for an install that
  * `mayAutoUpdate`: the others have no updater to ask. */
 export async function lookForUpdate(): Promise<Update | 'upToDate' | 'failed'> {
