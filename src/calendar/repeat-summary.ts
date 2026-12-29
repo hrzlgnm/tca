@@ -19,7 +19,7 @@ const monthName = (month: number) =>
 
 function partsText(rule: RepeatParts): string {
   const m = words()
-  let text = m.frequency(rule.unit, rule.interval)
+  let text = (rule.interval === 1 ? m.once : m.every(rule.interval))[rule.unit]
   if (rule.weekdays.length)
     text += m.on(
       listed(rule.weekdays, ({ weekday, ordinal }) =>

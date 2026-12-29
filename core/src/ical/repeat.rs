@@ -260,6 +260,21 @@ impl Display for RepeatParts {
             1 => f.write_str(single)?,
             interval => write!(f, "Every {interval} {unit}s")?,
         }
+        self.fmt_days(f)?;
+        self.fmt_qualifiers(f)?;
+        if let Some(count) = self.count {
+            write!(f, ", {count} times")?;
+        }
+        match &self.until {
+            Some(until) => write!(f, ", until {until}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl RepeatParts {
+    /// The weekdays, days of the month and months it names.
+    fn fmt_days(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if !self.weekdays.is_empty() {
             let days = joined(&self.weekdays, ", ", |day| {
                 let name = weekday_name(day.weekday);
@@ -286,6 +301,11 @@ impl Display for RepeatParts {
             });
             write!(f, " in {months}")?;
         }
+        Ok(())
+    }
+
+    /// What it says besides its days, months and end.
+    fn fmt_qualifiers(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         numbers(f, "hours", &self.hours)?;
         numbers(f, "minutes", &self.minutes)?;
         numbers(f, "seconds", &self.seconds)?;
@@ -303,13 +323,7 @@ impl Display for RepeatParts {
             Some(InvalidDates::Backward) => f.write_str(", moving an invalid date back")?,
             Some(InvalidDates::Forward) => f.write_str(", moving an invalid date forward")?,
         }
-        if let Some(count) = self.count {
-            write!(f, ", {count} times")?;
-        }
-        match &self.until {
-            Some(until) => write!(f, ", until {until}"),
-            None => Ok(()),
-        }
+        Ok(())
     }
 }
 

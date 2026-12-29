@@ -1,7 +1,6 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import type { RepeatUnit } from '../../bindings'
 import { deOrdinal, dePlural, enOrdinal, enPlural } from '../grammar'
 
 /** Events and what surrounds them: the popover, scopes, conflicts, import
@@ -178,18 +177,24 @@ export const en = {
     summary: {
       noRule: 'No repeat rule',
       unreadable: (raw: string) => `Custom repeat (${raw})`,
-      frequency: (unit: RepeatUnit, interval: number) =>
-        interval === 1
-          ? {
-              second: 'Every second',
-              minute: 'Every minute',
-              hour: 'Every hour',
-              day: 'Daily',
-              week: 'Weekly',
-              month: 'Monthly',
-              year: 'Yearly',
-            }[unit]
-          : `Every ${interval} ${unit}s`,
+      once: {
+        second: 'Every second',
+        minute: 'Every minute',
+        hour: 'Every hour',
+        day: 'Daily',
+        week: 'Weekly',
+        month: 'Monthly',
+        year: 'Yearly',
+      },
+      every: (interval: number) => ({
+        second: `Every ${interval} seconds`,
+        minute: `Every ${interval} minutes`,
+        hour: `Every ${interval} hours`,
+        day: `Every ${interval} days`,
+        week: `Every ${interval} weeks`,
+        month: `Every ${interval} months`,
+        year: `Every ${interval} years`,
+      }),
       on: (days: string) => ` on ${days}`,
       nthWeekday: (ordinal: number, weekday: string) =>
         ordinal === -1 ? `the last ${weekday}` : `the ${enOrdinal(ordinal)} ${weekday}`,
@@ -472,28 +477,24 @@ export const de: typeof en = {
     summary: {
       noRule: 'Keine Wiederholungsregel',
       unreadable: (raw) => `Benutzerdefinierte Wiederholung (${raw})`,
-      frequency: (unit, interval) =>
-        interval === 1
-          ? {
-              second: 'Jede Sekunde',
-              minute: 'Jede Minute',
-              hour: 'Jede Stunde',
-              day: 'Täglich',
-              week: 'Wöchentlich',
-              month: 'Monatlich',
-              year: 'Jährlich',
-            }[unit]
-          : `Alle ${interval} ${
-              {
-                second: 'Sekunden',
-                minute: 'Minuten',
-                hour: 'Stunden',
-                day: 'Tage',
-                week: 'Wochen',
-                month: 'Monate',
-                year: 'Jahre',
-              }[unit]
-            }`,
+      once: {
+        second: 'Jede Sekunde',
+        minute: 'Jede Minute',
+        hour: 'Jede Stunde',
+        day: 'Täglich',
+        week: 'Wöchentlich',
+        month: 'Monatlich',
+        year: 'Jährlich',
+      },
+      every: (interval) => ({
+        second: `Alle ${interval} Sekunden`,
+        minute: `Alle ${interval} Minuten`,
+        hour: `Alle ${interval} Stunden`,
+        day: `Alle ${interval} Tage`,
+        week: `Alle ${interval} Wochen`,
+        month: `Alle ${interval} Monate`,
+        year: `Alle ${interval} Jahre`,
+      }),
       on: (days) => ` am ${days}`,
       nthWeekday: (ordinal, weekday) => `${deOrdinal(ordinal)} ${weekday}`,
       monthDay: (day) => (day < 0 ? `${deOrdinal(day)} Tag` : `${day}.`),
