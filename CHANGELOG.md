@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.13.0](https://github.com/hrzlgnm/tca/compare/v0.12.0...v0.13.0) (2026-12-29)
+
+
+### Features
+
+* **i18n:** word desktop notifications in the interface's language ([#820](https://github.com/hrzlgnm/tca/issues/820)) ([ed0f176](https://github.com/hrzlgnm/tca/commit/ed0f17665396d230fe643906ee2a58f79731bfcd))
+* **tracking:** reduce Target hours by Absences and Nonbusiness days ([#818](https://github.com/hrzlgnm/tca/issues/818)) ([955acb8](https://github.com/hrzlgnm/tca/commit/955acb841d7239ac152efb1d115b250639e83143))
+
+
+### Bug Fixes
+
+* **i18n:** tell repeat rules in the interface's language ([#819](https://github.com/hrzlgnm/tca/issues/819)) ([2de8ba9](https://github.com/hrzlgnm/tca/commit/2de8ba9a8a9d4bfc169a7be7ec39e09ad3283ea1))
+* **tracking:** stop a booking from warning about overlapping itself ([#817](https://github.com/hrzlgnm/tca/issues/817)) ([955a7b4](https://github.com/hrzlgnm/tca/commit/955a7b4df60f9c956c1d703b2308da8916e28fac))
+
+
+### Dependencies
+
+* lock file maintenance ([#823](https://github.com/hrzlgnm/tca/issues/823)) ([6ca56cf](https://github.com/hrzlgnm/tca/commit/6ca56cf55c98a1d6c1a9c70304200c7f163fb96d))
+* update ghcr.io/hrzlgnm/tauri-builder-arch-aur:v1 docker digest to 2901aa1 ([#814](https://github.com/hrzlgnm/tca/issues/814)) ([b434ac3](https://github.com/hrzlgnm/tca/commit/b434ac3b4e83a01f13c0705a4036423a03bf6047))
+* update rust crate reqwest to v0.13.6 ([#822](https://github.com/hrzlgnm/tca/issues/822)) ([782a5ea](https://github.com/hrzlgnm/tca/commit/782a5ea008519b294f41eab35d121a50c8fe7c9f))
+
 ## [0.12.0](https://github.com/hrzlgnm/tca/compare/v0.11.0...v0.12.0) (2026-12-28)
 
 
