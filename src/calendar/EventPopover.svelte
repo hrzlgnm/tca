@@ -20,6 +20,7 @@
     RecurrenceEnd,
     RecurrenceFrequency,
     RecurrenceView,
+    RepeatSummary,
     Scope,
     ZonedTime,
   } from '../contract'
@@ -72,6 +73,7 @@
   } from '../shared/layout'
   import Popover from '../shared/Popover.svelte'
   import ScopePrompt from './ScopePrompt.svelte'
+  import { repeatText } from './repeat-summary'
   import { startingReminders } from './default-reminder'
   import {
     ALL_DAY_REMINDER_OFFSETS,
@@ -428,7 +430,7 @@
   let repeatEnd = $state<'never' | 'count' | 'until'>('never')
   let repeatCount = $state(10)
   let repeatUntil = $state('')
-  let customSummary = $state('')
+  let customSummary = $state.raw<RepeatSummary | null>(null)
   // A user change wins over a detail that arrives late, as with reminders.
   let repeatTouched = $state(false)
   let seededRepeat: RecurrenceView | undefined
@@ -462,7 +464,7 @@
         repeatEnd = view.rule.end.kind
         if (view.rule.end.kind === 'count') repeatCount = view.rule.end.count
         if (view.rule.end.kind === 'until') repeatUntil = view.rule.end.date
-        customSummary = ''
+        customSummary = null
       } else if (view.kind === 'custom') {
         repeatFreq = 'custom'
         customSummary = view.summary
@@ -613,12 +615,12 @@
     repeatWeekdaysTouched = false
     lastWeekdayKept = false
     repeatEnd = 'never'
-    customSummary = ''
+    customSummary = null
     repeatTouched = true
   }
   function removeCustom() {
     repeatFreq = 'none'
-    customSummary = ''
+    customSummary = null
     repeatTouched = true
   }
   /** Whether the Event repeats now, as the details read it back. */
@@ -1418,7 +1420,9 @@
               )}
             </p>{/if}
           {#if repeat}<p>
-              {of}{t().calendar.changes.repeat} <s>{repeat.from}</s> → {repeat.to}
+              {of}{t().calendar.changes.repeat} <s>{repeatText(repeat.from)}</s> → {repeatText(
+                repeat.to,
+              )}
             </p>{/if}
         {/each}
       </div>
@@ -1524,7 +1528,7 @@
         {/if}
       {/if}
       {#if detail?.recurrence && detail.recurrence.kind !== 'none'}
-        <p class="repeat-note">{m.repeats(detail.recurrence.summary)}</p>
+        <p class="repeat-note">{m.repeats(repeatText(detail.recurrence.summary))}</p>
       {/if}
       {#if detail?.organizer}
         <p class="muted">
@@ -1745,7 +1749,7 @@
           {/if}
         </div>
         {#if repeatFreq === 'custom'}
-          <p class="repeat-note">{customSummary}</p>
+          <p class="repeat-note">{customSummary && repeatText(customSummary)}</p>
           <div class="actions">
             <button type="button" onclick={replaceCustom}>{t().calendar.repeat.replace}</button>
             <button type="button" onclick={removeCustom}>{t().common.remove}</button>

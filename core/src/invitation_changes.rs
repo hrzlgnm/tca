@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     api::display_zone,
     contract::{ApiError, Moment, OccurrenceId, find_event},
-    ical::{EventResource, Moved, When},
+    ical::{EventResource, Moved, RepeatSummary, When},
     store::{ArrivedChange, LocalEvent, Store},
     views::moments,
 };
@@ -54,13 +54,13 @@ pub struct PlaceChange {
     pub to: Option<String>,
 }
 
-/// How the Event repeats, in words (as [`crate::ical::RecurrenceView`]'s
-/// summary), without its end.
+/// How the Event repeats (as [`crate::ical::RecurrenceView`]'s summary),
+/// without its end.
 #[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepeatChange {
-    pub from: String,
-    pub to: String,
+    pub from: RepeatSummary,
+    pub to: RepeatSummary,
 }
 
 /// A changed time, place or repeat of an Invitation.

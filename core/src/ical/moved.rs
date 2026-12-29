@@ -18,7 +18,7 @@ use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 
 use super::{
     Clock, EventResource, IcalItem, IcalRecurDateTime, IcalRecurFreq, IcalRecurRule,
-    IcalRecurWeekday, NO_REPEAT, NO_RULE, Placed, When, civil_of, custom_repeat, describe_rule,
+    IcalRecurWeekday, Placed, RepeatClock, RepeatRule, RepeatSummary, When, civil_of,
     drop_rule_end, has_recurrence_id, is_vevent, iso_of, iso_weekday, primary_mut, prop_line,
     remove_prop, rrule_until, weekday_of_iso, when_at,
 };
@@ -43,8 +43,8 @@ pub struct Moved {
     pub when: Option<(When, When)>,
     /// `None` on a side without a place.
     pub location: Option<(Option<String>, Option<String>)>,
-    /// How the whole Event repeats, in words, without its end.
-    pub repeat: Option<(String, String)>,
+    /// How the whole Event repeats, without its end.
+    pub repeat: Option<(RepeatSummary, RepeatSummary)>,
 }
 
 /// Where and when the Event or one Occurrence is.
@@ -146,17 +146,22 @@ fn offset_seconds(clock: &Clock, at: Timestamp, display: &TimeZone) -> i64 {
     }
 }
 
-/// A clock as people call it: `New York time` for `America/New_York`.
-fn clock_name(clock: &Clock) -> String {
+/// Which clock `clock` is, to tell it from another.
+fn named_clock(clock: &Clock) -> RepeatClock {
     let Some(zone) = &clock.zone else {
-        return if clock.utc { "UTC" } else { "local time" }.into();
+        return if clock.utc {
+            RepeatClock::Utc
+        } else {
+            RepeatClock::Local
+        };
     };
     let city = zone.id.rsplit('/').next().unwrap_or(&zone.id);
-    let city = city.replace('_', " ");
-    if city.to_ascii_lowercase().ends_with("time") || city.eq_ignore_ascii_case("utc") {
-        city
+    if city.eq_ignore_ascii_case("utc") {
+        RepeatClock::Utc
     } else {
-        format!("{city} time")
+        RepeatClock::Zone {
+            name: city.replace('_', " "),
+        }
     }
 }
 
@@ -259,33 +264,38 @@ impl EventResource {
         was: When,
         now: When,
         display: &TimeZone,
-    ) -> Option<(String, String)> {
-        let (old, new) = (before.repeat_text()?, self.repeat_text()?);
+    ) -> Option<(RepeatSummary, RepeatSummary)> {
+        let (old, new) = (before.repeat_summary()?, self.repeat_summary()?);
         // One rule can be written in many ways: where it leads decides.
         // Single dates added to a one-off Event are no rule.
         let ruled = self.rules().chain(before.rules()).next().is_some();
         let rule = ruled && old != new && !self.same_rhythm(before, was, now, display);
         match self.shifted_clocks(before, now, display) {
-            Some((from, to)) => Some((format!("{old}, {from}"), format!("{new}, {to}"))),
+            Some((from, to)) => {
+                let on = |clock, summary| RepeatSummary {
+                    clock: Some(clock),
+                    ..summary
+                };
+                Some((on(from, old), on(to, new)))
+            }
             None => rule.then_some((old, new)),
         }
     }
 
-    /// The Primary's rules in words; `None` when there is only an Override.
-    fn repeat_text(&self) -> Option<String> {
+    /// The Primary's rules alone; `None` when there is only an Override.
+    fn repeat_summary(&self) -> Option<RepeatSummary> {
         let primary = self.primary().filter(|event| !has_recurrence_id(event))?;
         let start = civil_of(primary, "DTSTART")?;
-        let rules: Vec<String> = self
-            .rules()
-            .map(|raw| match IcalRecurRule::parse(&raw) {
-                Ok(rule) => describe_rule(&spelled_out(rule, start), None, None, false),
-                Err(_) => custom_repeat(&raw),
-            })
-            .collect();
-        Some(if rules.is_empty() {
-            if self.is_series() { NO_RULE } else { NO_REPEAT }.into()
-        } else {
-            rules.join("; ")
+        Some(RepeatSummary {
+            repeats: self.is_series(),
+            rules: self
+                .rules()
+                .map(|raw| match IcalRecurRule::parse(&raw) {
+                    Ok(rule) => RepeatRule::of(&spelled_out(rule, start), None, None, false),
+                    Err(_) => RepeatRule::Unreadable { raw },
+                })
+                .collect(),
+            ..RepeatSummary::default()
         })
     }
 
@@ -343,7 +353,7 @@ impl EventResource {
         before: &Self,
         first: When,
         display: &TimeZone,
-    ) -> Option<(String, String)> {
+    ) -> Option<(RepeatClock, RepeatClock)> {
         if !self.is_series() || !before.is_series() || self.too_dense() {
             return None;
         }
@@ -358,7 +368,7 @@ impl EventResource {
         if old.date || new.date || old.unresolved || new.unresolved {
             return None;
         }
-        let names = (clock_name(&old), clock_name(&new));
+        let names = (named_clock(&old), named_clock(&new));
         if names.0 == names.1 {
             return None;
         }

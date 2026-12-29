@@ -11,6 +11,7 @@
 
 mod moved;
 mod patch;
+mod repeat;
 
 pub use moved::Moved;
 pub(crate) use moved::reach;
@@ -55,6 +56,10 @@ use jiff::{
 use serde::{Deserialize, Serialize};
 
 pub use patch::{Clash, Patch};
+pub use repeat::{
+    InvalidDates, RepeatClock, RepeatMonth, RepeatParts, RepeatRule, RepeatSummary, RepeatUnit,
+    RepeatUntil, RepeatWeekday,
+};
 
 /// How far a wall clock may read from UTC, and then some: the crate walks
 /// Floating and All-day times as if on UTC, so its window is widened by this
@@ -596,8 +601,8 @@ pub struct RecurrenceView {
     /// The structured rule, when the Primary has exactly one rule the
     /// editor can represent and no extra dates or exclusions.
     pub rule: Option<Recurrence>,
-    /// A human sentence for whatever the Primary writes, always present.
-    pub summary: String,
+    /// Whatever the Primary writes, always present: the window words it.
+    pub summary: RepeatSummary,
     /// The days a weekly save resolves an untouched weekday list to, for
     /// each Edit scope; `None` only without a start.
     pub effective_weekdays: Option<EffectiveWeekdays>,
@@ -1161,7 +1166,7 @@ impl EventResource {
         let no_repeat = |effective_weekdays| RecurrenceView {
             kind: RecurrenceKind::None,
             rule: None,
-            summary: NO_REPEAT.into(),
+            summary: RepeatSummary::default(),
             effective_weekdays,
         };
         let Some(primary) = self.primary() else {
@@ -1187,7 +1192,7 @@ impl EventResource {
             })
         };
         let mut rules: Vec<(String, Option<IcalRecurRule>)> = Vec::new();
-        let (mut rdates, mut exdates) = (0usize, 0usize);
+        let (mut rdates, mut exdates) = (0, 0);
         for item in &primary.items {
             let IcalItem::Prop(line) = item else { continue };
             let name = line.name.get();
@@ -1212,33 +1217,19 @@ impl EventResource {
             }
             _ => None,
         };
-        let mut summary = rules
-            .iter()
-            .map(|(raw, rule)| match rule {
-                Some(rule) => describe_rule(rule, start, clock.as_ref(), until_is_utc(raw)),
-                None => custom_repeat(raw),
-            })
-            .collect::<Vec<_>>()
-            .join("; ");
-        if summary.is_empty() {
-            // RDATE/EXDATE alone: still a sentence, not a fragment.
-            summary = NO_RULE.into();
-        }
-        let mut add = |text: String| {
-            if !summary.is_empty() {
-                summary.push_str(", ");
-            }
-            summary.push_str(&text);
+        let summary = RepeatSummary {
+            repeats: true,
+            rules: rules
+                .into_iter()
+                .map(|(raw, rule)| match rule {
+                    Some(rule) => RepeatRule::of(&rule, start, clock.as_ref(), until_is_utc(&raw)),
+                    None => RepeatRule::Unreadable { raw },
+                })
+                .collect(),
+            extra_dates: u32::try_from(rdates).unwrap_or(u32::MAX),
+            excluded_dates: u32::try_from(exdates).unwrap_or(u32::MAX),
+            clock: None,
         };
-        if rdates > 0 {
-            add(format!(
-                "plus {rdates} extra date{}",
-                if rdates == 1 { "" } else { "s" }
-            ));
-        }
-        if exdates > 0 {
-            add(format!("{exdates} excluded"));
-        }
         let kind = match &editable {
             Some(_) => RecurrenceKind::Editable,
             None => RecurrenceKind::Custom,
@@ -4732,215 +4723,6 @@ fn until_time(until: IcalRecurDateTime, clock: &Clock, until_utc: bool) -> Strin
     } else {
         format!("{hour:02}:{minute:02}:{second:02}")
     }
-}
-
-/// `YYYY-MM-DD` as a summary reads it: `31 Mar 2027`.
-fn pretty_date(iso: &str) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let mut parts = iso.split('-');
-    let (Some(year), Some(month), Some(day)) = (parts.next(), parts.next(), parts.next()) else {
-        return iso.to_owned();
-    };
-    let month = month
-        .parse::<usize>()
-        .ok()
-        .and_then(|month| MONTHS.get(month.checked_sub(1)?).copied())
-        .unwrap_or("");
-    let day = day.trim_start_matches('0');
-    format!("{day} {month} {year}")
-}
-
-/// A rule as one readable sentence.
-fn describe_rule(
-    rule: &IcalRecurRule,
-    start: Option<IcalRecurDateTime>,
-    clock: Option<&Clock>,
-    until_utc: bool,
-) -> String {
-    let mut text = describe_frequency(rule);
-    if !rule.by_day.is_empty() {
-        let days: Vec<String> = rule
-            .by_day
-            .iter()
-            .map(|day| {
-                let name = weekday_name(day.weekday);
-                match day.ordinal {
-                    None => name[..3].to_owned(),
-                    Some(-1) => format!("the last {name}"),
-                    Some(ordinal) => format!("the {}{} {name}", ordinal, ordinal_suffix(ordinal)),
-                }
-            })
-            .collect();
-        text.push_str(&format!(" on {}", days.join(", ")));
-    }
-    if !rule.by_month_day.is_empty() {
-        let days: Vec<String> = rule
-            .by_month_day
-            .iter()
-            .map(|day| match day {
-                -1 => "the last day".to_owned(),
-                day if *day < 0 => format!("{} days from the end", -day),
-                day => format!("day {day}"),
-            })
-            .collect();
-        text.push_str(&format!(" on {}", days.join(", ")));
-    }
-    if !rule.by_month.is_empty() {
-        text.push_str(&format!(" in {}", describe_months(rule)));
-    }
-    text.push_str(&describe_qualifiers(rule));
-    if let Some(count) = rule.count {
-        text.push_str(&format!(", {count} times"));
-    }
-    if let Some(until) = rule.until {
-        text.push_str(&describe_until(until, start, clock, until_utc));
-    }
-    text
-}
-
-/// How often a rule repeats: `Weekly`, `Every 2 weeks`.
-fn describe_frequency(rule: &IcalRecurRule) -> String {
-    let (unit, single) = match rule.freq {
-        IcalRecurFreq::Secondly => ("second", "Every second"),
-        IcalRecurFreq::Minutely => ("minute", "Every minute"),
-        IcalRecurFreq::Hourly => ("hour", "Every hour"),
-        IcalRecurFreq::Daily => ("day", "Daily"),
-        IcalRecurFreq::Weekly => ("week", "Weekly"),
-        IcalRecurFreq::Monthly => ("month", "Monthly"),
-        IcalRecurFreq::Yearly => ("year", "Yearly"),
-    };
-    match rule.interval {
-        0 | 1 => single.into(),
-        interval => format!("Every {interval} {unit}s"),
-    }
-}
-
-/// The months a rule names.
-fn describe_months(rule: &IcalRecurRule) -> String {
-    const MONTHS: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
-    rule.by_month
-        .iter()
-        .map(|month| {
-            let name = MONTHS
-                .get(usize::from(month.number).saturating_sub(1) % 12)
-                .copied()
-                .unwrap_or("a month");
-            if month.leap {
-                format!("{name} (leap)")
-            } else {
-                name.to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// What a rule says besides its days, months and end, so a rule the editor
-/// cannot represent is still fully readable: nothing is silently dropped.
-fn describe_qualifiers(rule: &IcalRecurRule) -> String {
-    fn numbers<T: ToString>(what: &str, values: &[T]) -> Option<String> {
-        let values: Vec<String> = values.iter().map(ToString::to_string).collect();
-        (!values.is_empty()).then(|| format!(", {what} {}", values.join(", ")))
-    }
-    let mut text: String = [
-        numbers("hours", &rule.by_hour),
-        numbers("minutes", &rule.by_minute),
-        numbers("seconds", &rule.by_second),
-        numbers("days of the year", &rule.by_year_day),
-        numbers("weeks", &rule.by_week_no),
-        numbers("position", &rule.by_set_pos),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if let Some(scale) = &rule.scale {
-        text.push_str(&format!(", on the {scale} calendar"));
-    }
-    if rule.week_start != IcalRecurWeekday::Monday {
-        text.push_str(&format!(", weeks start {}", weekday_name(rule.week_start)));
-    }
-    text.push_str(match rule.skip {
-        IcalRecurSkip::Omit => "",
-        IcalRecurSkip::Backward => ", moving an invalid date back",
-        IcalRecurSkip::Forward => ", moving an invalid date forward",
-    });
-    text
-}
-
-/// The date a rule repeats until.
-fn describe_until(
-    until: IcalRecurDateTime,
-    start: Option<IcalRecurDateTime>,
-    clock: Option<&Clock>,
-    until_utc: bool,
-) -> String {
-    let date = match clock {
-        Some(clock) => until_date(until, clock, until_utc),
-        None => format!("{:04}-{:02}-{:02}", until.year, until.month, until.day),
-    };
-    let mut text = format!(", until {}", pretty_date(&date));
-    // The date alone hides the cutoff time: show it when moving the
-    // bound to DTSTART's wall time would change which Occurrences count.
-    if let (Some(clock), Some(start)) = (clock, start)
-        && !clock.date
-        && !until_round_trips(until, start, clock, until_utc)
-    {
-        text.push_str(&format!(" at {}", until_time(until, clock, until_utc)));
-    }
-    text
-}
-
-/// `1st`, `2nd`, `3rd`, `4th`, …
-fn ordinal_suffix(ordinal: i16) -> &'static str {
-    match ordinal.unsigned_abs() % 100 {
-        11..=13 => "th",
-        _ => match ordinal.unsigned_abs() % 10 {
-            1 => "st",
-            2 => "nd",
-            3 => "rd",
-            _ => "th",
-        },
-    }
-}
-
-/// A crate weekday's full English name.
-fn weekday_name(weekday: IcalRecurWeekday) -> &'static str {
-    const NAMES: [&str; 7] = [
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-        "Sunday",
-    ];
-    NAMES[usize::from(iso_of(weekday)).saturating_sub(1) % 7]
-}
-
-/// How an Event without a rule repeats, in words.
-const NO_REPEAT: &str = "Does not repeat";
-
-/// How a Series of single dates repeats, in words.
-const NO_RULE: &str = "No repeat rule";
-
-/// A rule nothing here can word.
-fn custom_repeat(raw: &str) -> String {
-    format!("Custom repeat ({raw})")
 }
 
 /// The crate weekday of an ISO number, the inverse of [`iso_of`].

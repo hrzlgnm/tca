@@ -3008,14 +3008,22 @@ fn an_until_the_date_editor_cannot_reproduce_keeps_its_rule_custom() {
     let exact = with_until("20261220T090000Z");
     let view = exact.recurrence_view(None);
     assert!(view.rule.is_some());
-    assert!(!view.summary.contains(" at "), "{}", view.summary);
+    assert!(
+        !view.summary.to_string().contains(" at "),
+        "{}",
+        view.summary
+    );
     // One minute earlier: the editor would move the bound to 09:00 and
     // include the last Occurrence, so the rule must stay custom, and the
     // summary must say why the day alone is ambiguous.
     let lossy = with_until("20261220T085900Z");
     let view = lossy.recurrence_view(None);
     assert!(view.rule.is_none());
-    assert!(view.summary.contains("at 08:59"), "{}", view.summary);
+    assert!(
+        view.summary.to_string().contains("at 08:59"),
+        "{}",
+        view.summary
+    );
 }
 
 #[test]
@@ -3084,8 +3092,16 @@ fn a_rule_with_both_count_and_until_stays_custom_and_says_both() {
     );
     let view = event.recurrence_view(None);
     assert!(view.rule.is_none());
-    assert!(view.summary.contains("3 times"), "{}", view.summary);
-    assert!(view.summary.contains("until"), "{}", view.summary);
+    assert!(
+        view.summary.to_string().contains("3 times"),
+        "{}",
+        view.summary
+    );
+    assert!(
+        view.summary.to_string().contains("until"),
+        "{}",
+        view.summary
+    );
 }
 
 #[test]
@@ -3098,7 +3114,7 @@ fn a_repeat_reads_as_none_editable_or_custom() {
     let view = plain.recurrence_view(None);
     assert_eq!(view.kind, RecurrenceKind::None);
     assert!(view.rule.is_none());
-    assert_eq!(view.summary, "Does not repeat");
+    assert_eq!(view.summary.to_string(), "Does not repeat");
     // Still a weekday a save switched to weekly would start from.
     assert_eq!(
         view.effective_weekdays,
