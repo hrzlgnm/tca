@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.0](https://github.com/hrzlgnm/tca/compare/v0.13.0...v0.14.0) (2026-12-29)
+
+
+### Features
+
+* **update:** offer a restart once pacman replaced the running tca ([#825](https://github.com/hrzlgnm/tca/issues/825)) ([eea68d1](https://github.com/hrzlgnm/tca/commit/eea68d12cdb0273a6adcded363ad2162273c9f59))
+
 ## [0.13.0](https://github.com/hrzlgnm/tca/compare/v0.12.0...v0.13.0) (2026-12-29)
 
 
