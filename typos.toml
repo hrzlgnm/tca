@@ -6,8 +6,9 @@
 # (e.g. `[ba24398]`), which tokenize into false positives.
 # Ignore bare short docker digests in release-please CHANGELOG entries
 # (e.g. `docker digest to 3ba858c`), which tokenize into false positives.
-# Ignore the German half of each message catalog and of the shell's
-# notifications, which ends its file: the English above the marker is checked.
+# Ignore everything below the marker: the German half of each message catalog,
+# and the German helpers and the tests of the shell's notifications. The
+# English above it is checked.
 extend-ignore-re = [
     "\\[[0-9a-f]{7}\\]",
     "docker digest to [0-9a-f]+",

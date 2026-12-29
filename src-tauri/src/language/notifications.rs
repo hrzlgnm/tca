@@ -161,29 +161,23 @@ impl Language {
                 }
             }
             (start, end) => {
-                let start = self.moment_day(start);
+                let start = iso_day(start);
                 // An All-day end is exclusive.
-                let last = match end {
-                    Moment::Date(end) => end
-                        .parse::<Date>()
-                        .and_then(|end| end.yesterday())
-                        .map_or_else(|_| end.clone(), |last| self.day_text(last)),
-                    Moment::Timed(_) => self.moment_day(end),
-                };
-                if start == last {
-                    start
+                let last = iso_day(end)
+                    .parse::<Date>()
+                    .and_then(|end| end.yesterday())
+                    .map_or_else(|_| start.to_owned(), |last| last.to_string());
+                if last.as_str() > start {
+                    format!("{} – {}", self.day(start), self.day(&last))
                 } else {
-                    format!("{start} – {last}")
+                    self.day(start)
                 }
             }
         }
     }
 
     fn moment_day(self, moment: &Moment) -> String {
-        match moment {
-            Moment::Timed(at) => self.day(split_wall(&at.local).0),
-            Moment::Date(day) => self.day(day),
-        }
+        self.day(iso_day(moment))
     }
 
     /// A `YYYY-MM-DD`, or the text itself should it be none.
@@ -210,6 +204,14 @@ impl Language {
             Self::English => summary.to_string(),
             Self::German => german_repeat(summary),
         }
+    }
+}
+
+/// The `YYYY-MM-DD` a moment lies on.
+fn iso_day(moment: &Moment) -> &str {
+    match moment {
+        Moment::Timed(at) => split_wall(&at.local).0,
+        Moment::Date(day) => day,
     }
 }
 
@@ -551,6 +553,14 @@ mod tests {
                 "Neue Zeit: Do, 31. Dez. 2026 – Fr, 1. Jan. 2027 (bisher Mi, 16. Dez. 2026)",
             ]
         );
+    }
+
+    /// Some servers end a one-day Event on the day it starts.
+    #[test]
+    fn an_all_day_span_never_ends_before_it_starts() {
+        let day = "2026-12-16";
+        assert_eq!(English.span(&all_day(day, day)), "Wed 16 Dec 2026");
+        assert_eq!(German.span(&all_day(day, day)), "Mi, 16. Dez. 2026");
     }
 
     #[test]
