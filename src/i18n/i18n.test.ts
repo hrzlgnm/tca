@@ -53,6 +53,121 @@ test('German has every message English has, and none is empty', () => {
   }
 })
 
+const DAY = '2026-12-16'
+const ON_DAY = [{ args: [DAY], shows: ['2026', '12', '16'] }]
+
+/** What messages are given when plain text in every parameter doesn't fit, or
+ * when they read differently without a value. */
+const CALLS: Record<string, { args: unknown[]; shows: string[] }[]> = {
+  'accounts.setup.added': [
+    { args: ['me@example.org', ['Work', 'Home']], shows: ['me@example.org', 'Work', 'Home'] },
+    { args: ['me@example.org', []], shows: ['me@example.org'] },
+  ],
+  'accounts.subscriptions.foundEvents': [
+    { args: [3], shows: ['3'] },
+    { args: [null], shows: [] },
+  ],
+  'calendar.repeat.unit': ['daily', 'weekly', 'monthly', 'yearly'].map((frequency) => ({
+    args: [frequency, 2],
+    shows: [],
+  })),
+  'calendar.repeat.summary.nthWeekday': [
+    { args: [3, 'Friday'], shows: ['3', 'Friday'] },
+    { args: [-2, 'Friday'], shows: ['2', 'Friday'] },
+    { args: [-1, 'Friday'], shows: ['Friday'] },
+  ],
+  'calendar.repeat.summary.monthDay': [
+    { args: [15], shows: ['15'] },
+    { args: [-2], shows: ['2'] },
+    { args: [-1], shows: [] },
+  ],
+  'calendar.repeat.summary.until': [
+    { args: ['Friday', '18:00'], shows: ['Friday', '18:00'] },
+    { args: ['Friday'], shows: ['Friday'] },
+  ],
+  'calendar.repeat.summary.zoneClock': [
+    { args: ['Berlin'], shows: ['Berlin'] },
+    { args: ['Central European Time'], shows: ['Central European Time'] },
+  ],
+  'common.internalFailure': [
+    { args: ['a1'], shows: ['a1'] },
+    { args: [], shows: [] },
+  ],
+  'common.numericDate': ON_DAY,
+  'common.numericMonthDay': [{ args: [DAY], shows: ['12', '16'] }],
+  'reminders.daysBeforeAt': [{ args: [2], shows: [] }],
+  'spelling.checkWithAi': [
+    { args: ['Notes'], shows: ['Notes'] },
+    { args: [''], shows: [] },
+  ],
+  'spelling.checkingWithAi': [
+    { args: ['Notes'], shows: ['Notes'] },
+    { args: [''], shows: [] },
+  ],
+  'tracking.absences.clash': [
+    { args: ['Friday', 0], shows: ['Friday'] },
+    { args: ['Friday', 4], shows: ['Friday', '4'] },
+  ],
+  'tracking.duration': [
+    { args: [2, 30], shows: ['2', '30'] },
+    { args: [2, 0], shows: ['2'] },
+    { args: [0, 0], shows: ['0'] },
+  ],
+  'tracking.entry.absencesLockedBefore': ON_DAY,
+  'tracking.entry.coveredFailed': [
+    { args: [true, 'no answer', 1, 2], shows: ['no answer', '1', '2'] },
+    { args: [false, 'no answer', 0, 1], shows: ['no answer', '1'] },
+  ],
+  'tracking.entry.lockedBefore': ON_DAY,
+  'tracking.entry.projectUnavailable': [
+    { args: ['Website'], shows: ['Website'] },
+    { args: [null], shows: [] },
+  ],
+  'tracking.entry.readOnly.locked': ON_DAY,
+  'tracking.entry.serviceUnavailable': [
+    { args: ['Design'], shows: ['Design'] },
+    { args: [null], shows: [] },
+  ],
+  'week.lane.lockedDay': ON_DAY,
+  'week.lane.lockedEntry': ON_DAY,
+  'week.lane.lockedSuffix': ON_DAY,
+  'week.palette.create': [
+    { args: ['Standup', 'Friday', 'Work'], shows: ['Standup', 'Friday', 'Work'] },
+    { args: ['Standup', 'Friday', null], shows: ['Standup', 'Friday'] },
+  ],
+  'week.sync.deleted': [{ args: [['Work', 'Home']], shows: ['Work', 'Home'] }],
+}
+
+type Message = (...args: unknown[]) => unknown
+
+/** The messages that take parameters. */
+const parameterized = (catalog: object) =>
+  messages(catalog).filter((entry): entry is [string, Message] => typeof entry[1] === 'function')
+
+/** The texts a message gives: most give one, some one per unit. */
+const texts = (answer: unknown): unknown[] =>
+  typeof answer === 'object' && answer !== null ? Object.values(answer) : [answer]
+
+test.each([
+  ['English', en],
+  ['German', de],
+])('every %s message with parameters shows what it was given', (_, catalog) => {
+  const found = parameterized(catalog)
+  expect(found.map(([path]) => path)).toEqual(expect.arrayContaining(Object.keys(CALLS)))
+  for (const [path, message] of found) {
+    const values = Array.from({ length: message.length }, (_, index) => `value ${index + 1}`)
+    for (const { args, shows } of CALLS[path] ?? [{ args: values, shows: values }]) {
+      const answers = texts(message(...args))
+      expect(answers, path).not.toEqual([])
+      for (const text of answers) {
+        expect(text, path).toEqual(expect.stringMatching(/\S/))
+        expect(text, path).not.toMatch(/undefined|null|NaN|\[object/)
+        for (const value of shows) expect(text, path).toContain(value)
+      }
+    }
+  }
+})
+
 test('plurals and parameters follow each language', () => {
   expect(en.accounts.calendarCount(1)).toBe('1 Calendar')
   expect(en.accounts.calendarCount(2)).toBe('2 Calendars')
