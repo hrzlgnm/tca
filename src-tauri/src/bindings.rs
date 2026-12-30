@@ -222,16 +222,17 @@ mod tests {
         let exported = std::fs::read_to_string(&path).expect("the exported bindings");
         let committed = std::fs::read_to_string(COMMITTED).expect("the committed bindings");
         // Not assert_eq: it would print both files whole.
-        let line = exported
-            .lines()
-            .zip(committed.lines())
-            .position(|(exported, committed)| exported != committed);
+        let same = exported
+            .split_inclusive('\n')
+            .zip(committed.split_inclusive('\n'))
+            .take_while(|(exported, committed)| exported == committed)
+            .count();
         assert!(
             exported == committed,
-            "src/bindings.ts is outdated (first difference: line {:?}); rewrite it with \
+            "src/bindings.ts is outdated (first difference: line {}); rewrite it with \
              `cargo nextest run -p tca --bin tca --run-ignored only \
              -E 'test(=bindings::tests::export_typescript)'`",
-            line.map(|line| line + 1),
+            same + 1,
         );
     }
 }
