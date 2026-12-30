@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { expect, test } from 'vitest'
-import type { UndoAction } from '../contract'
+import type { Obstacle, UndoAction } from '../contract'
 import { showLanguage } from '../i18n/i18n.svelte'
 import { offerText, outcomeText } from './undo-text'
 
@@ -54,6 +54,45 @@ test('a billed Time entry that stayed is named as the reason', () => {
       notifies: false,
     }).message,
   ).toBe('Undid 2 of 3 Time entry changes. 1 is billed already and was left as it is.')
+})
+
+test.each([
+  ['reply', 'the organizer may already have it'],
+  ['import', 'the Meeting of another organizer'],
+  ['bookAbsence', 'change or delete the Absence in Clockodo'],
+  ['move', "tca can't take this change back"],
+] as const)('an Undo of a %s says why it is not possible', (kind, reason) => {
+  const refused = {
+    outcome: 'refused',
+    action: { ...action, kind },
+    reason: 'unsupported',
+  } as const
+  const { message, refused: isRefusal } = outcomeText('undo', refused)
+  expect(message).toContain(reason)
+  expect(isRefusal).toBe(true)
+})
+
+test('an Undo that has to wait says for what', () => {
+  const failed = (obstacle: Obstacle) =>
+    outcomeText('undo', { outcome: 'failed', action, obstacle }).message
+  expect(failed({ why: 'calendarDisabled', name: 'Work' })).toBe(
+    "Couldn't undo: the Calendar “Work” is disabled. Enable it and try again.",
+  )
+  expect(failed({ why: 'running' })).toBe('The last Undo or Redo is still running.')
+})
+
+test('a partly undone import names the Meetings it kept', () => {
+  const imported: UndoAction = { id: 2, kind: 'import', title: '', reversible: true }
+  const { message } = outcomeText('undo', {
+    outcome: 'partly',
+    action: imported,
+    turned: 2,
+    kept: 1,
+    waiting: 0,
+    reason: 'unsupported',
+    notifies: false,
+  })
+  expect(message).toContain("1 is another organizer's Meeting and was kept.")
 })
 
 test('Undo and Redo are worded in German, titles as they are', () => {
