@@ -102,6 +102,8 @@ interface Served {
   suggestionGate?: Promise<void>
   /** What `get_last_used_choice` answers (#126). */
   lastUsed?: unknown
+  /** Fails `get_tracking_suggestion` and `get_last_used_choice`. */
+  choiceError?: unknown
   /** Whether the Time tracking range read fails right now. */
   failTrackingRange?: () => boolean
   /** How many initial `get_clockodo_status` reads fail (#126 review). */
@@ -221,11 +223,15 @@ function serve(served: Served) {
     get_tracking_suggestion: (args: Args) => {
       // The dialog asks by the Event's Leading Category (ADR 0020).
       expect(args).toEqual({ category: 'Work' })
+      if (served.choiceError) throw served.choiceError
       return served.suggestionGate
         ? served.suggestionGate.then(() => served.suggestion ?? null)
         : (served.suggestion ?? null)
     },
-    get_last_used_choice: () => served.lastUsed ?? null,
+    get_last_used_choice: () => {
+      if (served.choiceError) throw served.choiceError
+      return served.lastUsed ?? null
+    },
     update_time_entry: (args: Args) => {
       if (served.updateError) throw served.updateError
       const edit = (
@@ -4155,4 +4161,285 @@ test('the Time entry text checks with the model only when its AI button is press
   const menu = field.querySelector('.spell-menu') as HTMLElement
   await fireEvent.click(await within(menu).findByRole('option', { name: 'Meeting' }))
   expect(description.value).toBe('Meeting')
+})
+
+/** Two levels below the Customer, so every step of the stepper shows. */
+const deepLists = {
+  customers: [acme, globex],
+  projects: [{ id: 10, customerId: 1, name: 'tca', billableDefault: true, serviceAssignments: [] }],
+  subprojects: [
+    { id: 20, projectId: 10, name: 'Phase 2', billableDefault: false, serviceAssignments: [] },
+  ],
+  services: [...meetings, { id: 6, name: 'Development' }],
+}
+
+const inTrack = () => within(document.querySelector<HTMLElement>('.track')!)
+
+async function openManualBooking() {
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await screen.findByRole('textbox', { name: 'Search customer' })
+}
+
+async function pickEveryStep() {
+  for (const name of ['Acme', 'tca', 'Phase 2', 'Development'])
+    await fireEvent.click(await inTrack().findByRole('button', { name }))
+  await inTrack().findByRole('button', { name: BOOK })
+}
+
+test('a booking picked down to the Subproject sends every level', async () => {
+  const calls = serve({ tracker: ada, booked, pickers: deepLists })
+  render(WeekView, { zone: 'UTC' })
+  await openManualBooking()
+  await pickEveryStep()
+
+  await fireEvent.click(inTrack().getByRole('button', { name: BOOK }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  // Billable follows the lowest level that says so.
+  expect(args.booking).toMatchObject({
+    choice: { customerId: 1, projectId: 10, subprojectId: 20, serviceId: 6, billable: false },
+  })
+})
+
+test.each([
+  ['Customer', { ...deepLists, customers: [globex] }, 'customer'],
+  ['Project', { ...deepLists, projects: [], subprojects: [] }, 'project'],
+  ['Subproject', { ...deepLists, subprojects: [] }, 'service'],
+  ['Service', { ...deepLists, services: [...meetings, { id: 7, name: 'Support' }] }, 'service'],
+])('a picked %s Clockodo no longer offers goes back to its step', async (_, fresh, step) => {
+  const served: Served = {
+    tracker: ada,
+    pickers: deepLists,
+    bookError: { kind: 'staleMapping', message: 'Clockodo no longer offers this' },
+  }
+  serve(served)
+  render(WeekView, { zone: 'UTC' })
+  await openManualBooking()
+  await pickEveryStep()
+
+  served.pickers = fresh
+  await fireEvent.click(inTrack().getByRole('button', { name: BOOK }))
+  expect(await screen.findByRole('textbox', { name: `Search ${step}` })).toBeTruthy()
+  expect(screen.getByRole('alert').textContent).toContain('no longer offers')
+  expect(inTrack().queryByRole('button', { name: BOOK })).toBeNull()
+})
+
+test('Enter takes the first match and Backspace goes back a step', async () => {
+  serve({ tracker: ada, pickers: deepLists })
+  render(WeekView, { zone: 'UTC' })
+  await openManualBooking()
+
+  const customer = screen.getByRole('textbox', { name: 'Search customer' })
+  await fireEvent.input(customer, { target: { value: 'ac' } })
+  await fireEvent.keyDown(customer, { key: 'Enter' })
+  const project = await screen.findByRole('textbox', { name: 'Search project' })
+  // Backspace edits a typed search first.
+  await fireEvent.input(project, { target: { value: 'x' } })
+  await fireEvent.keyDown(project, { key: 'Backspace' })
+  expect(screen.getByRole('textbox', { name: 'Search project' })).toBeTruthy()
+  await fireEvent.input(project, { target: { value: '' } })
+  await fireEvent.keyDown(project, { key: 'Backspace' })
+  expect(await screen.findByRole('textbox', { name: 'Search customer' })).toBeTruthy()
+})
+
+test('a saved Project or Service that is gone is named and has to be picked', async () => {
+  const defaults = { ...hiddenAcme, hiddenFromPicker: false, projectDefaultSet: true }
+  serve({
+    tracker: ada,
+    pickers: deepLists,
+    preferences: [
+      { ...defaults, projectId: 99, project: 'Old site' },
+      {
+        ...defaults,
+        customerId: 2,
+        customer: 'Globex',
+        projectId: null,
+        serviceId: 99,
+        service: 'Typing',
+      },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await openManualBooking()
+  await fireEvent.click(inTrack().getByRole('button', { name: 'Acme' }))
+  expect(await screen.findByText(/Saved Project Old site is unavailable/)).toBeTruthy()
+  expect(screen.getByRole('textbox', { name: 'Search project' })).toBeTruthy()
+
+  // Globex is saved with no Project, so only its Service is left to pick.
+  await fireEvent.click(inTrack().getByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await inTrack().findByRole('button', { name: 'Globex' }))
+  expect(await screen.findByText(/Saved Service Typing is unavailable/)).toBeTruthy()
+  expect(screen.queryByText(/Old site/)).toBeNull()
+  expect(screen.getByRole('textbox', { name: 'Search service' })).toBeTruthy()
+})
+
+test('a choice without any Service says to assign one in Clockodo', async () => {
+  serve({ tracker: ada, pickers: { ...deepLists, services: [] } })
+  render(WeekView, { zone: 'UTC' })
+  await openManualBooking()
+  await fireEvent.click(inTrack().getByRole('button', { name: 'Globex' }))
+  await fireEvent.click(await inTrack().findByRole('button', { name: 'No project' }))
+  expect(await screen.findByText(/No service is available for this choice/)).toBeTruthy()
+  expect(inTrack().queryByRole('button', { name: BOOK })).toBeNull()
+})
+
+test('a remembered choice that cannot be read says why and leaves the steps', async () => {
+  const failure = { kind: 'internal', message: 'choice boom', tried: [] }
+  serve({
+    tracker: ada,
+    choiceError: failure,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Planning/ })
+  await openManualBooking()
+  expect((await screen.findByRole('alert')).textContent).toContain('choice boom')
+  expect(inTrack().getByRole('button', { name: 'Acme' })).toBeTruthy()
+
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect((await screen.findByRole('alert')).textContent).toContain('choice boom')
+  expect(await inTrack().findByRole('button', { name: 'Acme' })).toBeTruthy()
+})
+
+test('an Event booked to an end before its start ends the next day', async () => {
+  const calls = serve({
+    tracker: ada,
+    booked,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  await screen.findByRole('button', { name: BOOK })
+
+  await setTime('End', '02:00')
+  await fireEvent.click(screen.getByRole('button', { name: BOOK }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    start: '2026-12-14T10:00:00Z',
+    end: '2026-12-15T02:00:00Z',
+  })
+})
+
+test('revealing hidden Customers drops a picked Project the fresh list no longer has', async () => {
+  const withProject = {
+    customers: [globex],
+    projects: [
+      { id: 10, customerId: 2, name: 'Website', billableDefault: true, serviceAssignments: [] },
+    ],
+    subprojects: [],
+    services: meetings,
+  }
+  const customerOnly = {
+    customers: [globex],
+    projects: [],
+    subprojects: [],
+    services: meetings,
+  }
+  serve({
+    tracker: ada,
+    preferences: [hiddenAcme],
+    bookingPickers: withProject,
+    fullPickers: customerOnly,
+  })
+  render(WeekView, { zone: 'UTC' })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Globex' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Website' }))
+  await screen.findByRole('button', { name: BOOK })
+
+  // Go back to the Customer step and reveal hidden Customers: the fresh
+  // full lists no longer carry Website, so the picked Project falls back.
+  for (let i = 0; i < 3; i++) {
+    await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Backspace' })
+  }
+  await fireEvent.click(screen.getByRole('checkbox', { name: /show hidden/i }))
+  await screen.findByRole('textbox', { name: 'Search project' })
+  expect(screen.queryByRole('button', { name: BOOK })).toBeNull()
+})
+
+test('a failed preference read shows Retry in the stepper when no seed is available', async () => {
+  serve({
+    tracker: ada,
+    lastUsed: null,
+    preferencesError: { kind: 'internal', message: 'prefs boom' },
+    pickers: {
+      customers: [acme],
+      projects: [],
+      subprojects: [],
+      services: meetings,
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect((await screen.findByRole('alert')).textContent).toContain('prefs boom')
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Acme' })).toBeTruthy()
+})
+
+test('a failed save in the entry editor stays open and reports its reason', async () => {
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    pickers: entryPickers,
+    updateError: { kind: 'network', message: 'save failed' },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  await fireEvent.click(await within(dialog).findByRole('button', { name: /^Save/ }))
+  expect((await within(dialog).findByRole('alert')).textContent).toContain('save failed')
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+})
+
+test('revealing hidden Customers clears a picked Service the fresh list drops', async () => {
+  const project = {
+    id: 10,
+    customerId: 2,
+    name: 'Website',
+    billableDefault: true,
+    serviceAssignments: [],
+  }
+  const twoServices = [
+    { id: 5, name: 'Meetings' },
+    { id: 6, name: 'Development' },
+  ]
+  serve({
+    tracker: ada,
+    preferences: [hiddenAcme],
+    bookingPickers: {
+      customers: [globex],
+      projects: [project],
+      subprojects: [],
+      services: twoServices,
+    },
+    fullPickers: {
+      customers: [globex],
+      projects: [project],
+      subprojects: [],
+      services: [{ id: 6, name: 'Development' }],
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Globex' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Website' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Meetings' }))
+  await screen.findByRole('button', { name: BOOK })
+  for (let i = 0; i < 3; i++) {
+    await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Backspace' })
+  }
+  await fireEvent.click(screen.getByRole('checkbox', { name: /show hidden/i }))
+  expect(await screen.findByRole('textbox', { name: 'Search service' })).toBeTruthy()
 })

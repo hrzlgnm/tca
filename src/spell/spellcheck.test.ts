@@ -710,3 +710,71 @@ test('a line break that scrolls the field keeps the mirror aligned with it', () 
   // The empty last line only has height when another break follows it.
   expect(mirror.textContent).toBe('helo\n\n')
 })
+
+test('a field with a label instead of an aria-label is still named by its label', async () => {
+  serve()
+  const label = document.createElement('label')
+  label.textContent = 'Summary'
+  const input = document.createElement('input')
+  label.append(input)
+  document.body.append(label)
+  const cleanup = spellcheck(input) as () => void
+  cleanups.push(cleanup)
+  input.dispatchEvent(new Event('input'))
+  const button = await aiReady(input)
+  expect(button.getAttribute('aria-label')).toBe('Check Summary spelling with AI')
+})
+
+test('a field without a label keeps the generic AI name', async () => {
+  serve()
+  const input = document.createElement('input')
+  document.body.append(input)
+  const cleanup = spellcheck(input) as () => void
+  cleanups.push(cleanup)
+  input.dispatchEvent(new Event('input'))
+  const button = await aiReady(input)
+  expect(button.getAttribute('aria-label')).toBe('Check spelling with AI')
+})
+
+test('the suggestions menu opens above the field when there is no room below', async () => {
+  serve()
+  const input = field('recieve')
+  vi.spyOn(input, 'getBoundingClientRect').mockReturnValue({
+    top: 700,
+    bottom: 730,
+    left: 0,
+    right: 100,
+    width: 100,
+    height: 30,
+    x: 0,
+    y: 700,
+    toJSON: () => ({}),
+  })
+  open(input)
+  expect(menu(input).hidden).toBe(false)
+  expect(menu(input).style.top).toBe('')
+  expect(menu(input).style.bottom).toMatch(/px$/)
+})
+
+test('an AI check that fails keeps the dictionary flags and can be asked again', async () => {
+  let checks = 0
+  core = fakeCore({
+    spell_model_enabled: true,
+    check_spelling: () => {
+      checks++
+      throw new Error('ipc down')
+    },
+  })
+  const input = field('I recieve it')
+  const button = await aiReady(input)
+  const before = flags(input)
+  expect(before).toEqual(['recieve'])
+  for (const asked of [1, 2]) {
+    button.click()
+    expect(button.getAttribute('aria-busy')).toBe('true')
+    await vi.waitFor(() => expect(button.hasAttribute('aria-busy')).toBe(false))
+    expect(checks).toBe(asked)
+    expect(button.hasAttribute('aria-disabled')).toBe(false)
+    expect(flags(input)).toEqual(before)
+  }
+})

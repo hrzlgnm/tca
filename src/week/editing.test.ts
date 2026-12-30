@@ -30,6 +30,7 @@ import {
 } from '../testing/fake-core'
 import { forgetSpellModelAvailability } from '../spell/spellcheck'
 import { columns, weekDays } from '../shared/layout'
+import { en } from '../i18n/catalogs'
 import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
@@ -6387,4 +6388,185 @@ test('Escape closes the attendee suggestions, then the popover', async () => {
   expect(screen.getByRole('dialog')).toBe(popover)
   await fireEvent.keyDown(input, { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
+
+const ME_INVITED = {
+  email: 'me@example.com',
+  name: null,
+  role: 'required',
+  partstat: 'needsAction',
+  delivery: null,
+  isMe: true,
+} as const
+
+test.each([
+  [
+    'is cancelled',
+    { cancelled: true },
+    'Its organizer cancelled it, so there is nothing to answer.',
+  ],
+  [
+    'is in a read-only Calendar',
+    { calendarReadOnly: true },
+    'Its Calendar is read-only, so answering is disabled.',
+  ],
+  [
+    'is in a Calendar gone from the server',
+    { gone: true },
+    'Its Calendar is gone from the server, so answering is disabled.',
+  ],
+])(
+  'an Invitation that %s cannot be answered and says why',
+  async (_, { gone = false, ...blocked }: { gone?: boolean } & Partial<OccurrenceView>, reason) => {
+    const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+      isInvitation: true,
+      readOnly: true,
+      ...blocked,
+    })
+    const sent = serve([invite], {
+      list_calendars: [
+        aCalendar({
+          id: 1,
+          name: 'Work',
+          readOnly: invite.calendarReadOnly,
+          gone,
+        }),
+      ],
+      get_occurrence: () => aDetail(invite, { attendees: [ME_INVITED], replySupported: true }),
+    })
+    render(WeekView, { zone: 'UTC' })
+    const popover = await openInvitation('Board')
+    const accept = await within(popover).findByRole('button', { name: /Accept/ })
+    expect(accept).toHaveProperty('disabled', true)
+    expect(popover.textContent).toContain(reason)
+    await fireEvent.keyDown(popover.querySelector('.details')!, { key: 'a' })
+    expect(sent).toEqual([])
+  },
+)
+
+test('an Event whose details cannot be read closes its popover and says why', async () => {
+  let broken = true
+  const occurrence = standup()
+  serve([occurrence], {
+    get_occurrence: () => {
+      if (broken) throw { kind: 'internal', message: 'detail boom', tried: [] }
+      return aDetail(occurrence)
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  expect((await findToast()).textContent).toContain('detail boom')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  // The next try is not held back by the failed one.
+  broken = false
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  expect(await screen.findByRole('dialog', { name: 'Standup' })).toBeTruthy()
+})
+
+test('ArrowUp starts at the last suggested Category and Escape closes only the list', async () => {
+  serve([standup({ categories: [] })], {
+    get_category_colors: () => [
+      { name: 'Personal', color: '#0b8fd6' },
+      { name: 'Errands', color: '#12a37f' },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const input = within(popover).getByRole('combobox', { name: 'Category' })
+  const selected = () => within(popover).getByRole('option', { selected: true }).textContent?.trim()
+  await fireEvent.focus(input)
+  await fireEvent.keyDown(input, { key: 'ArrowUp' })
+  expect(selected()).toBe('Personal')
+  await fireEvent.keyDown(input, { key: 'ArrowUp' })
+  expect(selected()).toBe('Errands')
+
+  await fireEvent.keyDown(input, { key: 'Escape' })
+  expect(within(popover).queryByRole('listbox', { name: 'Category suggestions' })).toBeNull()
+  expect(screen.getByRole('dialog', { name: 'Standup' })).toBe(popover)
+})
+
+test('ArrowUp starts at the last suggested attendee', async () => {
+  const { popover, input } = await openSuggesting(() => [ANN, BOB, CY])
+  input.focus()
+  await within(popover).findByRole('listbox', { name: 'Attendee suggestions' })
+  const selected = () => within(popover).getByRole('option', { selected: true }).textContent
+  await fireEvent.keyDown(input, { key: 'ArrowUp' })
+  expect(selected()).toContain('Cy Fox')
+  await fireEvent.keyDown(input, { key: 'ArrowUp' })
+  expect(selected()).toContain('bob@example.org')
+})
+
+test('a monthly repeat from the 31st says that shorter months are skipped', async () => {
+  const last = timed('Report', '2026-12-31T09:00:00Z', '2026-12-31T10:00:00Z')
+  vi.setSystemTime(new Date('2026-12-30T10:00:00Z'))
+  serve([last])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Report/ })
+  const popover = await openFirst('Report')
+  await choose(popover, 'Repeat', 'Monthly')
+  expect(within(popover).getByText(en.calendar.repeat.monthsSkipped)).toBeTruthy()
+  await choose(popover, 'Repeat', 'Yearly')
+  expect(within(popover).queryByText(en.calendar.repeat.monthsSkipped)).toBeNull()
+})
+
+test('a weekly repeat keeps its last weekday and asks for another first', async () => {
+  serve([])
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openNewEvent()
+  await choose(popover, 'Repeat', 'Weekly')
+  const thu = within(popover).getByRole('button', { name: 'Thu' })
+  await fireEvent.click(thu)
+  expect(thu.getAttribute('aria-pressed')).toBe('true')
+  await fireEvent.click(thu)
+  expect(thu.getAttribute('aria-pressed')).toBe('true')
+  expect(
+    within(popover).getByText('Pick another day first: a weekly repeat needs at least one.'),
+  ).toBeTruthy()
+})
+
+test('invalid repeat intervals, counts and dates keep the new Event dialog open', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openNewEvent()
+  ;(popover.querySelector('form') as HTMLFormElement).noValidate = true
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Focus' },
+  })
+  await choose(popover, 'Repeat', 'Daily')
+  const interval = within(popover).getByLabelText('Repeat every')
+  for (const value of ['0', '100']) {
+    await fireEvent.input(interval, { target: { value } })
+    await fireEvent.click(within(popover).getByRole('button', { name: /^Create/ }))
+    expect((await within(popover).findByRole('alert')).textContent).toContain('1 to 99')
+  }
+  await fireEvent.input(interval, { target: { value: '1' } })
+  await choose(popover, 'Ends', 'After a number of times')
+  const times = within(popover).getByLabelText('Repeat times')
+  for (const value of ['0', '1000']) {
+    await fireEvent.input(times, { target: { value } })
+    await fireEvent.click(within(popover).getByRole('button', { name: /^Create/ }))
+    expect((await within(popover).findByRole('alert')).textContent).toContain('1 to 999')
+  }
+  await fireEvent.input(times, { target: { value: '2' } })
+  await choose(popover, 'Ends', 'On a date')
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Create/ }))
+  expect((await within(popover).findByRole('alert')).textContent).toContain('needs an end date')
+  expect(sent).toEqual([])
+})
+
+test('a foreign-zone Event says which time zone wrote it', async () => {
+  const occurrence = timed('Foreign', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    foreignZone: true,
+  })
+  serve([occurrence], {
+    get_occurrence: () => aDetail(occurrence, { originalZone: 'America/New_York' }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Foreign/ })
+  const popover = await openFirst('Foreign')
+  await waitFor(() => expect(popover.textContent).toContain('Written in America/New_York'))
 })

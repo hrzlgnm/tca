@@ -260,3 +260,136 @@ test('the import reads in German, its Events as they are', async () => {
   await fireEvent.click(screen.getByRole('button', { name: 'Importieren' }))
   expect(await screen.findByRole('heading', { name: 'Importiert' })).toBeTruthy()
 })
+
+test('no Calendar for import says so and disables Import', async () => {
+  serve()
+  render(ImportDialog, {
+    beside: null,
+    file,
+    calendars: [],
+    defaultCalendarId: null,
+    zone: 'UTC',
+    onclose: () => {},
+  })
+  expect(await screen.findByText('There is no Calendar to import into.')).toBeTruthy()
+  expect((screen.getByRole('button', { name: 'Import' }) as HTMLButtonElement).disabled).toBe(true)
+})
+
+test('the preview shows its reading status until the answer arrives', async () => {
+  let resolve!: (value: unknown) => void
+  core = fakeCore({
+    preview_ics_import: () => new Promise((done) => (resolve = done)),
+  })
+  render(ImportDialog, {
+    beside: null,
+    file,
+    calendars,
+    defaultCalendarId: null,
+    zone: 'UTC',
+    onclose: () => {},
+  })
+  expect(screen.getByRole('status').textContent).toContain('Reading the file')
+  resolve(preview)
+  expect(await screen.findByText('Lunch')).toBeTruthy()
+})
+
+test('an import that took nothing says so and why', async () => {
+  serve(preview, {
+    imported: [],
+    skipped: [{ summary: null, reason: 'already in this Calendar' }],
+  })
+  render(ImportDialog, {
+    beside: null,
+    file,
+    calendars,
+    defaultCalendarId: null,
+    zone: 'UTC',
+    onclose: () => {},
+  })
+  await screen.findByText('Lunch')
+  await fireEvent.click(screen.getByRole('button', { name: 'Import' }))
+  expect(await screen.findByText('Nothing was imported.')).toBeTruthy()
+  expect(screen.getByText('already in this Calendar')).toBeTruthy()
+})
+
+test('Escape waits while an import runs, and the scrim closes the dialog after it', async () => {
+  let resolve!: (value: unknown) => void
+  serve(preview, new Promise((done) => (resolve = done)))
+  const closed = vi.fn()
+  const { container } = render(ImportDialog, {
+    beside: null,
+    file,
+    calendars,
+    defaultCalendarId: 2,
+    zone: 'UTC',
+    onclose: closed,
+  })
+  await screen.findByText('Lunch')
+  await fireEvent.click(screen.getByRole('button', { name: 'Import' }))
+  await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+  await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'x' })
+  expect(closed).not.toHaveBeenCalled()
+  resolve(report)
+  await screen.findByText('Imported')
+  await fireEvent.click(container.querySelector('.scrim')!)
+  expect(closed).toHaveBeenCalledTimes(1)
+})
+
+test('a default Calendar that is no longer listed falls back to the first choice', async () => {
+  serve()
+  render(ImportDialog, {
+    beside: null,
+    file,
+    calendars: [aCalendar({ id: 2, name: 'Home' })],
+    defaultCalendarId: 1,
+    zone: 'UTC',
+    onclose: () => {},
+  })
+  await screen.findByText('Lunch')
+  expect(screen.getByRole('combobox', { name: 'Calendar' }).textContent).toContain('Home')
+})
+
+test('a skipped event without a summary shows its reason alone', async () => {
+  serve(
+    {
+      events: [
+        {
+          uid: 'u@example.org',
+          summary: 'Lunch',
+          allDay: false,
+          series: false,
+          start: '2026-12-18T13:00',
+          end: '2026-12-18T14:00',
+        },
+      ],
+      skipped: [
+        { summary: null, reason: 'The file holds no Events' },
+        { summary: 'A task', reason: "a task can't be imported" },
+      ],
+    },
+    {
+      imported: [],
+      skipped: [
+        { summary: null, reason: 'The file holds no Events' },
+        { summary: 'A task', reason: "a task can't be imported" },
+      ],
+    },
+  )
+  render(ImportDialog, {
+    beside: null,
+    file,
+    calendars,
+    defaultCalendarId: 1,
+    zone: 'UTC',
+    onclose: () => {},
+  })
+  await screen.findByText('Lunch')
+  const summaries = () =>
+    [...document.querySelectorAll('.skipped li')].map(
+      (row) => row.querySelector('.summary')?.textContent,
+    )
+  expect(summaries()).toEqual([undefined, 'A task'])
+  await fireEvent.click(screen.getByRole('button', { name: 'Import' }))
+  await screen.findByText('Nothing was imported.')
+  expect(summaries()).toEqual([undefined, 'A task'])
+})
