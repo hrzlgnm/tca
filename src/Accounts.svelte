@@ -91,6 +91,14 @@
       field?.focus()
     })
   })
+
+  // The lists load above the focused field and push it out of view: bring
+  // it back once they are in, unless the keyboard moved on.
+  $effect(() => {
+    if (loading || focus !== 'subscribe') return
+    const field = document.getElementById('subscription-url')
+    if (document.activeElement === field) field?.scrollIntoView?.({ block: 'center' })
+  })
 </script>
 
 <section class={['settings-section accounts', { compact }]} aria-labelledby="accounts-title">

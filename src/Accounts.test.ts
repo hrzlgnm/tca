@@ -23,6 +23,29 @@ test('a failed initial Account load replaces the loading message with the error'
   expect(screen.queryByText('Loading accounts…')).toBeNull()
 })
 
+test('the subscription field stays in view once the lists above it load', async () => {
+  // jsdom has no layout, so no scrollIntoView: record what was loaded when it was asked for.
+  const scrolled: { id: string; loaded: boolean }[] = []
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push({ id: this.id, loaded: screen.queryByText('Work') !== null })
+  }
+  try {
+    let resolve: ((accounts: unknown) => void) | undefined
+    serve({ list_accounts: () => new Promise((done) => (resolve = done)) })
+    render(Accounts, { focus: 'subscribe' })
+    const url = field(/calendar url/i)
+    await vi.waitFor(() => expect(document.activeElement).toBe(url))
+    await vi.waitFor(() => expect(resolve).toBeDefined())
+
+    resolve?.([oneAccount])
+    await screen.findByText('Work')
+    await vi.waitFor(() => expect(scrolled.at(-1)).toEqual({ id: url.id, loaded: true }))
+    expect(document.activeElement).toBe(url)
+  } finally {
+    delete (Element.prototype as Partial<Element>).scrollIntoView
+  }
+})
+
 test('a calendarChanged event refreshes the list, surfacing a background needs-login', async () => {
   let needsLogin = false
   serve({
