@@ -24,7 +24,7 @@ reqwest = { version = "=0.13.6", default-features = false, features = ["blocking
 roxmltree = "=0.21.3"
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
 serde = { version = "=1.0.230", features = ["derive"] }
-serde_json = "=1.0.157"
+serde_json = "=1.0.158"
 # The IPC contract's types are described here, and the app exports them to TypeScript.
 specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 url = "=2.5.9"
