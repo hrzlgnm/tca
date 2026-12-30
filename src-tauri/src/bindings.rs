@@ -190,14 +190,13 @@ pub fn builder() -> Builder<tauri::Wry> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use specta_typescript::Typescript;
 
-    /// Writes the bindings; CI runs it and fails on a diff. Ignored by
-    /// default because it rewrites a source file.
-    #[test]
-    #[ignore = "writes src/bindings.ts; run by the binding drift check"]
-    fn export_typescript() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings.ts");
+    const COMMITTED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings.ts");
+
+    fn export(path: &Path) {
         super::builder()
             .export(
                 Typescript::default()
@@ -205,5 +204,34 @@ mod tests {
                 path,
             )
             .expect("the bindings export");
+    }
+
+    /// Writes the bindings; CI runs it and fails on a diff. Ignored by
+    /// default because it rewrites a source file.
+    #[test]
+    #[ignore = "writes src/bindings.ts; run by the binding drift check"]
+    fn export_typescript() {
+        export(Path::new(COMMITTED));
+    }
+
+    #[test]
+    fn the_committed_bindings_are_current() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("bindings.ts");
+        export(&path);
+        let exported = std::fs::read_to_string(&path).expect("the exported bindings");
+        let committed = std::fs::read_to_string(COMMITTED).expect("the committed bindings");
+        // Not assert_eq: it would print both files whole.
+        let line = exported
+            .lines()
+            .zip(committed.lines())
+            .position(|(exported, committed)| exported != committed);
+        assert!(
+            exported == committed,
+            "src/bindings.ts is outdated (first difference: line {:?}); rewrite it with \
+             `cargo nextest run -p tca --bin tca --run-ignored only \
+             -E 'test(=bindings::tests::export_typescript)'`",
+            line.map(|line| line + 1),
+        );
     }
 }
