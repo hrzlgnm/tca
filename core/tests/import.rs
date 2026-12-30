@@ -219,3 +219,168 @@ fn import_ics_refuses_a_read_only_calendar_and_an_unreadable_file() {
     assert_eq!(err.kind, ErrorKind::Validation);
     assert!(f.store.pending_changes().unwrap().is_empty());
 }
+
+#[test]
+fn import_preview_handles_floating_and_excluded_first_occurrences() {
+    let mut f = fixture();
+    let floating = ics("BEGIN:VEVENT\r\n\
+         UID:floating@example.org\r\n\
+         DTSTAMP:20260101T000000Z\r\n\
+         DTSTART:20261218T130000\r\n\
+         DTEND:20261218T140000\r\n\
+         SUMMARY:Floating\r\n\
+         END:VEVENT\r\n");
+    let left_out = floating.replace("DTEND", "EXDATE:20261218T130000\r\nDTEND");
+    for file in [floating, left_out] {
+        let preview =
+            json_of(contract::preview_ics_import(file.as_bytes(), "Europe/Berlin").unwrap());
+        assert_eq!(preview["events"][0]["start"], "2026-12-18T13:00");
+        assert_eq!(preview["events"][0]["end"], "2026-12-18T14:00");
+    }
+
+    let excluded = ics("BEGIN:VEVENT\r\n\
+         UID:excluded@example.org\r\n\
+         DTSTAMP:20260101T000000Z\r\n\
+         DTSTART:20261218T130000Z\r\n\
+         DTEND:20261218T140000Z\r\n\
+         EXDATE:20261218T130000Z\r\n\
+         SUMMARY:Excluded\r\n\
+         END:VEVENT\r\n");
+    let preview =
+        json_of(contract::preview_ics_import(excluded.as_bytes(), "Europe/Berlin").unwrap());
+    assert_eq!(preview["events"][0]["start"], "2026-12-18T14:00");
+    assert_eq!(preview["events"][0]["end"], "2026-12-18T15:00");
+
+    let all_day_excluded = ics("BEGIN:VEVENT\r\n\
+         UID:all-day-excluded@example.org\r\n\
+         DTSTAMP:20260101T000000Z\r\n\
+         DTSTART;VALUE=DATE:20261218\r\n\
+         DTEND;VALUE=DATE:20261219\r\n\
+         EXDATE;VALUE=DATE:20261218\r\n\
+         SUMMARY:Excluded day\r\n\
+         END:VEVENT\r\n");
+    let preview = json_of(
+        contract::preview_ics_import(all_day_excluded.as_bytes(), "Europe/Berlin").unwrap(),
+    );
+    assert_eq!(preview["events"][0]["allDay"], true);
+    assert_eq!(preview["events"][0]["start"], "2026-12-18");
+    assert_eq!(preview["events"][0]["end"], "2026-12-19");
+
+    // The import still queues the Event, using the written span.
+    let report = json_of(
+        contract::import_ics(
+            &mut f.store,
+            f.cal.raw(),
+            all_day_excluded.as_bytes(),
+            "Europe/Berlin",
+        )
+        .unwrap(),
+    );
+    assert_eq!(report["imported"].as_array().unwrap().len(), 1);
+    let local = f
+        .store
+        .local_event(f.cal, "all-day-excluded@example.org")
+        .unwrap()
+        .unwrap();
+    assert!(local.event.is_all_day());
+}
+
+#[test]
+fn import_preview_lists_skipped_components_and_events_without_uids() {
+    let file = ics("BEGIN:VEVENT\r\n\
+         UID:kept@example.org\r\n\
+         DTSTAMP:20260101T000000Z\r\n\
+         DTSTART:20261218T130000Z\r\n\
+         DTEND:20261218T140000Z\r\n\
+         SUMMARY:Kept\r\n\
+         END:VEVENT\r\n\
+         BEGIN:VTODO\r\n\
+         UID:task@example.org\r\n\
+         SUMMARY:A task\r\n\
+         END:VTODO\r\n\
+         BEGIN:VEVENT\r\n\
+         DTSTAMP:20260101T000000Z\r\n\
+         DTSTART:20261218T150000Z\r\n\
+         DTEND:20261218T160000Z\r\n\
+         SUMMARY:No uid\r\n\
+         END:VEVENT\r\n");
+    let preview = json_of(contract::preview_ics_import(file.as_bytes(), "UTC").unwrap());
+    assert_eq!(preview["events"].as_array().unwrap().len(), 1);
+    let skipped = preview["skipped"].as_array().unwrap();
+    assert!(
+        skipped.iter().any(|skip| skip["reason"]
+            .as_str()
+            .unwrap()
+            .contains("can't be imported")),
+        "{skipped:?}"
+    );
+    assert!(
+        skipped
+            .iter()
+            .any(|skip| skip["reason"].as_str().unwrap().contains("without a UID")),
+        "{skipped:?}"
+    );
+}
+
+#[test]
+fn import_preview_reports_files_with_no_events() {
+    let tasks = ics("BEGIN:VTODO\r\n\
+         UID:task@example.org\r\n\
+         SUMMARY:A task\r\n\
+         END:VTODO\r\n");
+    let preview = json_of(contract::preview_ics_import(tasks.as_bytes(), "UTC").unwrap());
+    assert!(preview["events"].as_array().unwrap().is_empty());
+    assert_eq!(
+        preview["skipped"][0]["reason"],
+        "The file holds no Events, only tasks"
+    );
+
+    let empty = ics("");
+    let preview = json_of(contract::preview_ics_import(empty.as_bytes(), "UTC").unwrap());
+    assert!(preview["events"].as_array().unwrap().is_empty());
+    assert_eq!(preview["skipped"][0]["reason"], "The file holds no Events");
+}
+
+#[test]
+fn import_ics_into_a_calendar_that_is_gone_imports_nothing() {
+    let mut f = fixture();
+    let err =
+        contract::import_ics(&mut f.store, f.cal.raw() + 1, TWO.as_bytes(), "UTC").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+    assert!(err.message.contains("no longer exists"), "{}", err.message);
+    assert!(f.store.pending_changes().unwrap().is_empty());
+}
+
+/// Two Events, `First` and `Second`.
+const TWO: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:first@example.org\r\nDTSTAMP:20260101T000000Z\r\n\
+DTSTART:20261218T130000Z\r\nDTEND:20261218T140000Z\r\nSUMMARY:First\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:second@example.org\r\nDTSTAMP:20260101T000000Z\r\n\
+DTSTART:20261219T130000Z\r\nDTEND:20261219T140000Z\r\nSUMMARY:Second\r\nEND:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+/// A store that stops taking writes ends the import: the report names every
+/// Event left out, and nothing is half-queued.
+#[test]
+fn an_import_the_store_stops_names_every_event_left_out() {
+    let mut f = fixture();
+    rusqlite::Connection::open(f._dir.path().join("tca.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER broken BEFORE INSERT ON pending_changes
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .unwrap();
+
+    let report =
+        json_of(contract::import_ics(&mut f.store, f.cal.raw(), TWO.as_bytes(), "UTC").unwrap());
+    assert_eq!(report["imported"], json!([]));
+    let skipped = report["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    for (skip, title) in skipped.iter().zip(["First", "Second"]) {
+        assert_eq!(skip["summary"], title);
+        let reason = skip["reason"].as_str().unwrap();
+        assert!(reason.starts_with("the import stopped: "), "{reason}");
+    }
+    assert!(f.store.pending_changes().unwrap().is_empty());
+}

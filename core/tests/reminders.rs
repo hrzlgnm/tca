@@ -305,3 +305,111 @@ fn a_projection_error_while_a_plan_works_off_the_backlog_is_logged() {
         .count();
     assert_eq!(warnings, 2, "the backlog's read and the plan's own");
 }
+
+impl Fixture {
+    /// Makes the store refuse `change` on Reminder records, as a full disk would.
+    fn break_records(&self, change: &str) {
+        self.connection()
+            .execute_batch(&format!(
+                "CREATE TRIGGER broken BEFORE {change}
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+            ))
+            .unwrap();
+    }
+
+    fn repair_records(&self) {
+        self.connection()
+            .execute_batch("DROP TRIGGER broken")
+            .unwrap();
+    }
+}
+
+fn titles(plan: &tca_core::reminders::Plan) -> Vec<&str> {
+    plan.notifications
+        .iter()
+        .flat_map(|notification| &notification.reminders)
+        .map(|reminder| reminder.title.as_str())
+        .collect()
+}
+
+#[test]
+fn a_reminder_that_cannot_be_recorded_is_not_shown_but_retried() {
+    let f = fixture();
+    f.record("a@tca", "20261214T100000Z", "20261214T110000Z", 10);
+    let mut planner = planner("2026-12-14T09:49:00Z");
+    f.break_records("INSERT ON reminder_actions");
+
+    // Shown without a record, it would come back on every tick.
+    let plan = planner.plan(Some(&f.store), at("2026-12-14T09:51:00Z"), "UTC");
+    assert!(plan.notifications.is_empty());
+
+    f.repair_records();
+    let plan = planner.plan(Some(&f.store), at("2026-12-14T09:52:00Z"), "UTC");
+    assert_eq!(titles(&plan), ["a@tca"]);
+}
+
+#[test]
+fn a_summary_left_with_three_reminders_shows_each_on_its_own() {
+    let f = fixture();
+    for uid in ["a@tca", "b@tca", "c@tca", "d@tca"] {
+        f.record(uid, "20261214T100000Z", "20261214T110000Z", 10);
+    }
+    let mut planner = planner("2026-12-14T09:49:00Z");
+    f.break_records("INSERT ON reminder_actions WHEN NEW.uid = 'b@tca'");
+
+    let plan = planner.plan(Some(&f.store), at("2026-12-14T09:51:00Z"), "UTC");
+    assert_eq!(plan.notifications.len(), 3);
+    assert!(plan.notifications.iter().all(|one| !one.summary));
+    assert_eq!(titles(&plan), ["a@tca", "c@tca", "d@tca"]);
+    for notification in &plan.notifications {
+        planner.shown(notification.id);
+    }
+
+    // Only the one left out is due again.
+    f.repair_records();
+    let plan = planner.plan(Some(&f.store), at("2026-12-14T09:52:00Z"), "UTC");
+    assert_eq!(titles(&plan), ["b@tca"]);
+}
+
+#[test]
+fn a_failed_show_that_cannot_be_undone_is_warned_about() {
+    let f = fixture();
+    f.record("a@tca", "20261214T100000Z", "20261214T110000Z", 10);
+    let mut planner = planner("2026-12-14T09:49:00Z");
+    let plan = planner.plan(Some(&f.store), at("2026-12-14T09:51:00Z"), "UTC");
+    f.break_records("DELETE ON reminder_actions");
+
+    let id = plan.notifications[0].id;
+    let ((), records) = tca_core::logging::capture(|| planner.failed(&f.store, id));
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record.level == Level::Warn)
+            .count(),
+        1
+    );
+    // Its record is still there, so it stays held back.
+    assert_eq!(
+        f.action("a@tca", "2026-12-14T09:50:00Z").as_deref(),
+        Some("fired")
+    );
+}
+
+#[test]
+fn a_notification_answered_twice_changes_nothing() {
+    let f = fixture();
+    f.record("a@tca", "20261214T100000Z", "20261214T110000Z", 10);
+    let mut planner = planner("2026-12-14T09:49:00Z");
+    let plan = planner.plan(Some(&f.store), at("2026-12-14T09:51:00Z"), "UTC");
+    let id = plan.notifications[0].id;
+    planner.shown(id);
+
+    planner.failed(&f.store, id);
+    planner.shown(id);
+    assert_eq!(
+        f.action("a@tca", "2026-12-14T09:50:00Z").as_deref(),
+        Some("fired")
+    );
+    let plan = planner.plan(Some(&f.store), at("2026-12-14T09:52:00Z"), "UTC");
+    assert!(plan.notifications.is_empty());
+}

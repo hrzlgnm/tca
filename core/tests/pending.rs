@@ -10,9 +10,9 @@ use std::ops::Range;
 use jiff::{Timestamp, tz::TimeZone};
 use serde_json::json;
 use tca_core::{
-    ical::{EventResource, When},
+    ical::{EventResource, SplitError, When},
     pending,
-    store::{CalendarId, ChangeState, NewAccount, Store, StoredOccurrence, Target},
+    store::{CalendarId, ChangeId, ChangeState, NewAccount, Store, StoredOccurrence, Target},
 };
 
 const STANDUP_HREF: &str = "/dav/calendars/me/work/standup.ics";
@@ -1568,4 +1568,184 @@ fn queueing_and_discarding_emit_pending_lifecycle_records() {
         .join("\n");
     assert!(lines.contains("kind=discarded"), "{lines}");
     assert!(lines.contains(&format!("change={}", id.raw())), "{lines}");
+}
+
+fn why(err: pending::PendingError) -> String {
+    err.to_string()
+}
+
+fn queued_split(store: &mut Store, cal: CalendarId) -> ChangeId {
+    pending::queue_split(
+        store,
+        &target(cal, SERIES_HREF),
+        "20270126T090000",
+        "tail@tca",
+        "/dav/calendars/me/work/tail.ics",
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_resolution_meant_for_another_change_is_refused_and_leaves_it_alone() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let change = pending::queue_retitle(&store, &target(cal, STANDUP_HREF), "Daily").unwrap();
+    store.mark_conflict(change, pending::EVENT_GONE).unwrap();
+
+    assert_eq!(
+        why(pending::resolve_delete_anyway(&store, change).unwrap_err()),
+        "only a delete can delete anyway"
+    );
+    assert_eq!(
+        why(pending::resolve_confirm_truncate(&store, change).unwrap_err()),
+        "only a Split has a truncate to confirm"
+    );
+    assert_eq!(
+        store.pending_changes().unwrap()[0].state,
+        ChangeState::Conflict(pending::EVENT_GONE.into())
+    );
+
+    store.remove_change(change).unwrap();
+    let reply = pending::queue_reply(
+        &store,
+        &target(cal, STANDUP_HREF),
+        "standup@tca",
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
+    assert_eq!(
+        why(pending::resolve_restore(&mut store, reply, "/new.ics").unwrap_err()),
+        "a Reply to a deleted Invitation needs no restoring"
+    );
+}
+
+#[test]
+fn a_split_never_sent_has_no_truncate_to_confirm() {
+    let (_dir, mut store, cal) = store_with(SERIES.as_bytes(), SERIES_HREF);
+    let change = queued_split(&mut store, cal);
+    assert_eq!(
+        why(pending::resolve_confirm_truncate(&store, change).unwrap_err()),
+        "this Split never attempted its truncate"
+    );
+    assert_eq!(store.pending_changes().unwrap()[0].intent["phase"], "none");
+}
+
+#[test]
+fn a_change_tca_cannot_read_is_refused_by_every_resolution() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let change = pending::queue_retitle(&store, &target(cal, STANDUP_HREF), "Daily").unwrap();
+    store.set_intent(change, &json!({"v": 999})).unwrap();
+
+    assert_eq!(
+        why(pending::resolve_delete_anyway(&store, change).unwrap_err()),
+        "only a delete can delete anyway"
+    );
+    assert_eq!(
+        why(pending::resolve_restore(&mut store, change, "/new.ics").unwrap_err()),
+        "an unreadable intent cannot be restored"
+    );
+    assert_eq!(
+        why(pending::resolve_confirm_truncate(&store, change).unwrap_err()),
+        "an unreadable intent cannot be confirmed"
+    );
+    // What the server has is all there is to copy.
+    assert_eq!(
+        pending::change_bytes(&store, change).unwrap(),
+        STANDUP.as_bytes()
+    );
+}
+
+#[test]
+fn a_change_already_gone_cannot_be_resolved() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let change = pending::queue_retitle(&store, &target(cal, STANDUP_HREF), "Daily").unwrap();
+    store.remove_change(change).unwrap();
+
+    let gone = "no such Pending change";
+    assert_eq!(
+        why(pending::resolve_delete_anyway(&store, change).unwrap_err()),
+        gone
+    );
+    assert_eq!(
+        why(pending::resolve_restore(&mut store, change, "/new.ics").unwrap_err()),
+        gone
+    );
+    assert_eq!(
+        why(pending::resolve_confirm_truncate(&store, change).unwrap_err()),
+        gone
+    );
+    assert_eq!(
+        why(pending::change_bytes(&store, change).unwrap_err()),
+        gone
+    );
+}
+
+#[test]
+fn a_cut_no_series_has_queues_no_split() {
+    let (_dir, mut store, cal) = store_with(SERIES.as_bytes(), SERIES_HREF);
+    let tail = "/dav/calendars/me/work/tail.ics";
+    let mut split = |href: &str, at: &str| {
+        pending::queue_split(&mut store, &target(cal, href), at, "tail@tca", tail, None)
+    };
+
+    let gone = split("/dav/calendars/me/work/gone.ics", "20270126T090000").unwrap_err();
+    assert_eq!(
+        why(gone),
+        "no stored copy to split at /dav/calendars/me/work/gone.ics"
+    );
+    let unreadable = split(SERIES_HREF, "someday").unwrap_err();
+    assert!(
+        matches!(unreadable, pending::PendingError::Split(SplitError::BadCut)),
+        "{unreadable:?}"
+    );
+    assert_eq!(why(unreadable), SplitError::BadCut.to_string());
+
+    assert!(store.pending_changes().unwrap().is_empty());
+    assert!(store.server_copy(cal, tail).unwrap().is_none());
+}
+
+#[test]
+fn bytes_that_are_no_event_are_not_queued() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let href = "/dav/calendars/me/work/new.ics";
+    let err = pending::queue_create(&mut store, cal, href, b"not an Event").unwrap_err();
+    assert!(matches!(err, pending::PendingError::Parse(_)), "{err:?}");
+    assert!(!why(err).is_empty());
+    assert!(store.pending_changes().unwrap().is_empty());
+    assert!(store.server_copy(cal, href).unwrap().is_none());
+}
+
+#[test]
+fn only_a_refusal_by_the_server_carries_a_status() {
+    assert_eq!(pending::rejected_status(&pending::rejected(403)), Some(403));
+    assert_eq!(pending::rejected_status("rejected-soon"), None);
+    assert_eq!(pending::rejected_status(pending::EVENT_GONE), None);
+}
+
+/// A retry the store refuses is told to the caller and to the log.
+#[test]
+fn a_retry_that_cannot_be_saved_keeps_the_conflict() {
+    let (dir, store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let change = pending::queue_retitle(&store, &target(cal, STANDUP_HREF), "Daily").unwrap();
+    store.mark_conflict(change, "the Event changed").unwrap();
+    rusqlite::Connection::open(dir.path().join("tca.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER broken BEFORE UPDATE ON pending_changes
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .unwrap();
+
+    let (result, records) = tca_core::logging::capture(|| pending::retry_change(&store, change));
+    assert!(why(result.unwrap_err()).contains("disk full"));
+    assert!(
+        records
+            .iter()
+            .any(|record| record.level == tca_core::logging::Level::Warn)
+    );
+    assert_eq!(
+        store.pending_changes().unwrap()[0].state,
+        ChangeState::Conflict("the Event changed".into())
+    );
 }
