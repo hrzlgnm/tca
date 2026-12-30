@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.14.1](https://github.com/hrzlgnm/tca/compare/v0.14.0...v0.14.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **accounts:** keep the subscription field in view once the lists load ([#830](https://github.com/hrzlgnm/tca/issues/830)) ([0905cde](https://github.com/hrzlgnm/tca/commit/0905cde1c43976bf8b1dc363adcd8564e1a0ce2e))
+
+
+### Dependencies
+
+* lock file maintenance ([#831](https://github.com/hrzlgnm/tca/issues/831)) ([563685e](https://github.com/hrzlgnm/tca/commit/563685ed72d5351f4380e503744eb1053d799e26))
+* update dependency cargo-nextest to v0.9.155 ([#827](https://github.com/hrzlgnm/tca/issues/827)) ([bc5e5f4](https://github.com/hrzlgnm/tca/commit/bc5e5f4457fc50181bb19770b01f2e0f8388861e))
+* update rust crate serde_json to v1.0.158 ([#838](https://github.com/hrzlgnm/tca/issues/838)) ([6e934e8](https://github.com/hrzlgnm/tca/commit/6e934e8477ef17943a63dfd1a9a0518de4f97d63))
+* update taiki-e/install-action action to v2.91.13 ([#828](https://github.com/hrzlgnm/tca/issues/828)) ([9a74609](https://github.com/hrzlgnm/tca/commit/9a74609718a6f5e99c5a0cd10809e1e7c568b0fc))
+
+
+### Tests
+
+* **bindings:** notice outdated bindings in a normal test run ([#834](https://github.com/hrzlgnm/tca/issues/834)) ([b73802f](https://github.com/hrzlgnm/tca/commit/b73802fafb559152dd468af9bbdd8021aac9bc63))
+* **core:** cover refusals and failures of import, Reminders, tracking and Pending changes ([#835](https://github.com/hrzlgnm/tca/issues/835)) ([5c19309](https://github.com/hrzlgnm/tca/commit/5c193096c42a5e38e834714bf57e340008baf1df))
+* **i18n:** check that every message shows what it was given ([#833](https://github.com/hrzlgnm/tca/issues/833)) ([6e5abc2](https://github.com/hrzlgnm/tca/commit/6e5abc296fececc9774ab3c3c0e54cd755ac86a4))
+* **ui:** cover failures and keyboard paths of the dialogs and pickers ([#836](https://github.com/hrzlgnm/tca/issues/836)) ([7a7f42b](https://github.com/hrzlgnm/tca/commit/7a7f42b7d59c3bb8aeaf99eaac57edb08c611f92))
+* **week:** cover refusals, failures and keyboard paths of the Week view ([#837](https://github.com/hrzlgnm/tca/issues/837)) ([3d7ae61](https://github.com/hrzlgnm/tca/commit/3d7ae6151bd2f0287d673e07838b00c6670be6f4))
+
 ## [0.14.0](https://github.com/hrzlgnm/tca/compare/v0.13.0...v0.14.0) (2026-12-29)
 
 
