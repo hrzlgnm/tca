@@ -304,14 +304,13 @@ test.each([
   },
 )
 
-test('a Time entry is not moved to a day before the edit lock', async () => {
+test.each([
+  ['the arrow key', (run: Element) => press('ArrowLeft', { altKey: true }, run)],
+  ['a drag', (run: Element) => dragEntry(run, point(1, 8.5), point(0, 8.5))],
+])('a Time entry is not moved to a day before the edit lock by %s', async (_, move) => {
   const tuesday = aTimeEntry({ start: '2026-12-15T08:00:00Z', end: '2026-12-15T09:00:00Z' })
   serve({ tracker: { ...ada, editLock: '2026-12-15' }, entries: [tuesday] })
-  await press('ArrowLeft', { altKey: true }, await entry())
-  await says('Entries before 2026-12-15 are locked by the edit lock')
-
-  const run = await entry()
-  await dragEntry(run, point(1, 8.5), point(0, 8.5))
+  await move(await entry())
   await says('Entries before 2026-12-15 are locked by the edit lock')
   expect(sent('update_time_entry')).toEqual([])
 })
