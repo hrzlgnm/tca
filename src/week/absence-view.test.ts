@@ -1192,3 +1192,48 @@ test('an uncertain booking resyncs the lane and keeps its message', async () => 
   // Latched: the same form never posts again.
   expect(screen.getByRole('button', { name: 'Book Absence' }).hasAttribute('disabled')).toBe(true)
 })
+
+test('the Absence form refuses invalid dates, years, hours and note lengths before booking', async () => {
+  const calls = await openAbsenceForm()
+  const form = screen.getByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  ;(form.querySelector('form') as HTMLFormElement).noValidate = true
+  const start = screen.getByLabelText(/Start date/)
+  const end = screen.getByLabelText(/End date/)
+  const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
+
+  await fireEvent.input(start, { target: { value: '2026-12-31' } })
+  await fireEvent.input(end, { target: { value: '2027-01-01' } })
+  await submit()
+  expect((await within(form).findByRole('alert')).textContent).toContain('same calendar year')
+
+  await fireEvent.input(start, { target: { value: '' } })
+  await submit()
+  expect((await within(form).findByRole('alert')).textContent).toContain('start date')
+
+  await fireEvent.input(start, { target: { value: '2026-12-16' } })
+  await fireEvent.input(end, { target: { value: '2026-12-16' } })
+  await pickType('Reduction of overtime')
+  await submit()
+  expect((await within(form).findByRole('alert')).textContent).toContain('hours')
+
+  const hours = screen.getByLabelText(/Hours/)
+  for (const value of ['0', '1001']) {
+    await fireEvent.input(hours, { target: { value } })
+    await submit()
+    expect((await within(form).findByRole('alert')).textContent).toContain('hours')
+  }
+
+  await pickType('Holiday from quota')
+  await fireEvent.input(screen.getByLabelText(/^Note/), { target: { value: 'x'.repeat(513) } })
+  await submit()
+  expect((await within(form).findByRole('alert')).textContent).toContain('note is too long')
+
+  await fireEvent.input(screen.getByLabelText(/^Note/), { target: { value: '' } })
+  await fireEvent.input(screen.getByLabelText(/^Public note/), {
+    target: { value: 'x'.repeat(513) },
+  })
+  await submit()
+  expect((await within(form).findByRole('alert')).textContent).toContain('public note is too long')
+
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_absence')
+})
