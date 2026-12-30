@@ -172,7 +172,7 @@ jobs:
       - if: matrix.check == 'test'
         uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
-          tool: cargo-nextest@0.9.154
+          tool: cargo-nextest@0.9.155
       - if: matrix.check == 'test'
         uses: ./.github/actions/radicale-rig
       # tauri::generate_context! embeds the frontend, so dist/ must exist for the app crate to compile.
