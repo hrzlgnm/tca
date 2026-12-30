@@ -2674,3 +2674,514 @@ fn a_booking_whose_form_login_was_replaced_is_refused_before_any_request() {
     assert!(err.message.contains("reconnected"), "{}", err.message);
     assert!(drained(&f).is_empty(), "nothing may reach Clockodo");
 }
+
+// ── What refuses, and what it leaves behind ────────────────────────────
+
+const ONE_SUBPROJECT: &str = r#"{"paging":{"items_per_page":5000,"current_page":1,"count_pages":1,"count_items":1},
+"data":[{"id":20,"projects_id":10,"name":"Phase 2","active":true,"completed":false,"billable_default":1,"service_assignments":[]}]}"#;
+
+/// The picker lists with a Subproject under the Project.
+const PICKERS_WITH_SUBPROJECT: [(&str, &str); 4] = [
+    ("200 OK", CUSTOMERS),
+    ("200 OK", PROJECTS),
+    ("200 OK", ONE_SUBPROJECT),
+    ("200 OK", SERVICES),
+];
+
+fn lane(f: &Fixture) -> Vec<StoredTimeEntry> {
+    f.store
+        .lock()
+        .unwrap()
+        .time_entries_overlapping(i64::MIN, i64::MAX)
+        .unwrap()
+}
+
+/// Signs in again as the same login, as the settings would.
+fn reconnect(f: &Fixture) {
+    f.tracker.disconnect(&f.store).unwrap();
+    f.tracker
+        .connect(&f.store, "ada@example.org", "secret-key")
+        .unwrap();
+}
+
+#[test]
+fn booking_defaults_are_refused_for_a_customer_clockodo_does_not_offer() {
+    let round = PICKERS[..4].to_vec();
+    let f = fixture([round.clone(), round.clone(), round].concat());
+    for refused in [
+        tracking::set_customer_project_default(&f.tracker, &f.store, 99, None),
+        tracking::set_customer_service_default(&f.tracker, &f.store, 99, 5),
+        tracking::set_customer_hidden_from_picker(&f.tracker, &f.store, 99, true),
+    ] {
+        assert_eq!(
+            error_of(refused.unwrap_err()),
+            (
+                ErrorKind::Validation,
+                "that Customer is not currently bookable".into()
+            )
+        );
+    }
+    assert!(
+        tracking::customer_booking_preferences(&f.store)
+            .unwrap()
+            .iter()
+            .all(|preference| preference.customer_id != 99)
+    );
+}
+
+#[test]
+fn booking_defaults_need_a_connected_tracker() {
+    let f = fixture(vec![]);
+    f.tracker.disconnect(&f.store).unwrap();
+    for refused in [
+        tracking::set_customer_project_default(&f.tracker, &f.store, 1, None),
+        tracking::set_customer_hidden_from_picker(&f.tracker, &f.store, 1, true),
+        tracking::clear_customer_project_default(&f.store, 1),
+        tracking::clear_customer_service_default(&f.store, 1),
+    ] {
+        assert_eq!(refused.unwrap_err().kind, ErrorKind::NeedsLogin);
+    }
+}
+
+#[test]
+fn clearing_a_service_default_keeps_the_project_default() {
+    let round = PICKERS[..4].to_vec();
+    let f = fixture([round.clone(), round].concat());
+    tracking::set_customer_project_default(&f.tracker, &f.store, 1, Some(10)).unwrap();
+    tracking::set_customer_service_default(&f.tracker, &f.store, 1, 6).unwrap();
+
+    tracking::clear_customer_service_default(&f.store, 1).unwrap();
+    let preferences = tracking::customer_booking_preferences(&f.store).unwrap();
+    let preference = preferences.iter().find(|one| one.customer_id == 1).unwrap();
+    assert_eq!(preference.service_id, None);
+    assert_eq!(preference.service, None);
+    assert_eq!(preference.project_id, Some(10));
+}
+
+#[test]
+fn a_booking_that_ends_before_it_starts_or_has_no_time_is_not_sent() {
+    let f = fixture(vec![]);
+    for (start, end, why) in [
+        (
+            "2026-12-14T09:00:00Z",
+            "2026-12-14T08:00:00Z",
+            "the entry must end after it starts",
+        ),
+        (
+            "2026-12-14T09:00:00Z",
+            "2026-12-14T09:00:00Z",
+            "the entry must end after it starts",
+        ),
+        (
+            "this morning",
+            "2026-12-14T09:00:00Z",
+            "\"this morning\" is not a time",
+        ),
+    ] {
+        let booking = Booking {
+            start: start.into(),
+            end: end.into(),
+            ..standup_booking()
+        };
+        assert_eq!(
+            error_of(tracking::book(&f.tracker, &f.store, &booking).unwrap_err()),
+            (ErrorKind::Validation, why.into())
+        );
+    }
+    assert!(drained(&f).is_empty(), "nothing may reach Clockodo");
+}
+
+#[test]
+fn a_booking_before_the_edit_lock_is_not_sent() {
+    let f = fixture_me(vec![], ME_LOCKED);
+    assert_eq!(
+        error_of(tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err()),
+        (
+            ErrorKind::Validation,
+            "entries before 2026-12-15 are locked by the edit lock".into()
+        )
+    );
+    assert!(drained(&f).is_empty(), "nothing may reach Clockodo");
+}
+
+/// With a fixed and a rolling edit lock, the later one holds.
+#[test]
+fn the_stricter_of_two_edit_locks_holds() {
+    const FIXED_LATER: &str = r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.org","edit_lock":"2999-01-01","edit_lock_dyn":3}}"#;
+    const ROLLING_LATER: &str = r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.org","edit_lock":"2001-01-01","edit_lock_dyn":3}}"#;
+    let lock = |me| {
+        let f = fixture_me(vec![], me);
+        let lock = f.store.lock().unwrap().edit_lock().unwrap();
+        lock.unwrap()
+    };
+    assert_eq!(lock(FIXED_LATER), "2999-01-01");
+    assert!(lock(ROLLING_LATER).as_str() > "2001-01-01");
+}
+
+#[test]
+fn a_customer_or_service_clockodo_no_longer_offers_is_named() {
+    let f = fixture([&PICKERS[..4], &PICKERS[..4]].concat());
+    let choice = |customer_id, service_id| Choice {
+        customer_id,
+        project_id: None,
+        subproject_id: None,
+        service_id,
+        billable: true,
+    };
+    for (choice, what) in [(choice(99, 5), "customer"), (choice(2, 99), "service")] {
+        let booking = Booking {
+            choice,
+            ..standup_booking()
+        };
+        assert_eq!(
+            error_of(tracking::book(&f.tracker, &f.store, &booking).unwrap_err()),
+            (
+                ErrorKind::StaleMapping,
+                format!("Clockodo no longer offers this {what}; pick another")
+            )
+        );
+    }
+    assert!(
+        drained(&f)
+            .iter()
+            .all(|request| !request.starts_with("POST"))
+    );
+}
+
+#[test]
+fn a_subproject_is_offered_and_booked_with_its_project() {
+    let f = fixture(
+        [
+            PICKERS_WITH_SUBPROJECT.to_vec(),
+            PICKERS_WITH_SUBPROJECT.to_vec(),
+            vec![("200 OK", NOTHING), ("200 OK", CREATED)],
+        ]
+        .concat(),
+    );
+    let offered = tracking::booking_pickers(&f.tracker, &f.store).unwrap();
+    assert_eq!(
+        json_of(&offered.subprojects),
+        json!([{"id": 20, "projectId": 10, "name": "Phase 2",
+                "billableDefault": true, "serviceAssignments": []}])
+    );
+
+    let mut booking = standup_booking();
+    booking.choice.subproject_id = Some(20);
+    tracking::book(&f.tracker, &f.store, &booking).unwrap();
+    let post = drained(&f)
+        .into_iter()
+        .find(|request| request.starts_with("POST"))
+        .unwrap();
+    assert_eq!(line_and_body(&post).1["subprojects_id"], 20);
+    let suggested = tracking::suggestion(&f.store.lock().unwrap(), "Meetings")
+        .unwrap()
+        .unwrap();
+    assert_eq!(suggested.subproject.as_deref(), Some("Phase 2"));
+}
+
+/// An entry gone from Clockodo, or no longer the user's to see, leaves the
+/// lane instead of being written again.
+#[test]
+fn an_edit_of_an_entry_gone_from_clockodo_removes_it_from_the_lane() {
+    for answer in [
+        ("200 OK", NOTHING),
+        ("404 Not Found", r#"{"error":{"message":"not found"}}"#),
+    ] {
+        let f = fixture([PICKERS[..4].to_vec(), vec![answer]].concat());
+        seed_entry(&f, 900, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z");
+        let (kind, message) = error_of(
+            tracking::update_time_entry(&f.tracker, &f.store, &standup_edit()).unwrap_err(),
+        );
+        assert_eq!(kind, ErrorKind::Validation);
+        assert!(message.contains("changed in Clockodo"), "{message}");
+        assert!(lane(&f).is_empty());
+        assert!(
+            drained(&f)
+                .iter()
+                .all(|request| !request.starts_with("PUT"))
+        );
+    }
+}
+
+/// Neither an unanswered check nor a refused change touches the lane.
+#[test]
+fn an_edit_clockodo_does_not_take_keeps_the_entry_as_it_was() {
+    for (answers, expected) in [
+        (
+            vec![("503 Service Unavailable", "{}")],
+            (ErrorKind::Network, "503"),
+        ),
+        (
+            vec![
+                ("200 OK", CURRENT_ENTRY),
+                (
+                    "403 Forbidden",
+                    r#"{"error":{"message":"the entry is billed"}}"#,
+                ),
+            ],
+            (ErrorKind::Validation, "the entry is billed"),
+        ),
+    ] {
+        let f = fixture([PICKERS[..4].to_vec(), answers].concat());
+        seed_entry(&f, 900, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z");
+        let before = lane(&f);
+        let (kind, message) = error_of(
+            tracking::update_time_entry(&f.tracker, &f.store, &standup_edit()).unwrap_err(),
+        );
+        assert_eq!(kind, expected.0, "{message}");
+        assert!(message.contains(expected.1), "{message}");
+        assert_eq!(lane(&f), before);
+    }
+}
+
+#[test]
+fn an_entry_that_left_the_lane_cannot_be_deleted() {
+    let f = fixture(vec![]);
+    assert_eq!(
+        error_of(tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap_err()),
+        (
+            ErrorKind::Validation,
+            "this Time entry is not in the lane".into()
+        )
+    );
+    assert!(drained(&f).is_empty(), "nothing may reach Clockodo");
+}
+
+/// The lost answer was a failure after all: the entry is still in Clockodo.
+#[test]
+fn a_delete_that_did_not_land_keeps_the_entry() {
+    let f = fixture(vec![
+        ("200 OK", CURRENT_ENTRY),
+        ("503 Service Unavailable", "{}"),
+        ("200 OK", CREATED),
+    ]);
+    seed_entry(&f, 900, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z");
+    let (kind, _) =
+        error_of(tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap_err());
+    assert_eq!(kind, ErrorKind::Network);
+    assert_eq!(lane(&f).len(), 1);
+}
+
+#[test]
+fn a_delete_answered_after_reconnecting_says_where_the_entry_went() {
+    let mut f = fixture_gated(
+        vec![("200 OK", CURRENT_ENTRY), ("200 OK", "{}"), ("200 OK", ME)],
+        2,
+    );
+    seed_entry(&f, 900, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z");
+    let release = f.release.take().unwrap();
+    std::thread::scope(|scope| {
+        let delete = scope.spawn(|| tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC"));
+        wait_for(&f, "DELETE /api/v2/entries/900");
+        reconnect(&f);
+        release.send(()).unwrap();
+        assert_eq!(
+            error_of(delete.join().unwrap().unwrap_err()),
+            (
+                ErrorKind::Validation,
+                "Clockodo was reconnected while deleting: the entry was deleted from the \
+                 previous login; check its Time entries in Clockodo"
+                    .into()
+            )
+        );
+    });
+}
+
+/// The booked entry could not be stored, and the login changed before the
+/// span was read back: it is the previous login's and stays out.
+#[test]
+fn an_unstored_booking_is_not_recorded_under_a_new_login() {
+    let mut f = fixture_gated(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED), ("200 OK", FOUND), ("200 OK", ME)],
+        ]
+        .concat(),
+        7,
+    );
+    break_writes(&f, "time_entries");
+    let release = f.release.take().unwrap();
+    std::thread::scope(|scope| {
+        let booking = scope.spawn(|| tracking::book(&f.tracker, &f.store, &standup_booking()));
+        wait_for(&f, "POST /api/v2/entries");
+        wait_for(&f, "GET /api/v2/entries");
+        repair_writes(&f);
+        reconnect(&f);
+        release.send(()).unwrap();
+        assert_eq!(
+            error_of(booking.join().unwrap().unwrap_err()),
+            (
+                ErrorKind::BookingUncertain,
+                "Clockodo created entry #900 but the account changed before it could be \
+                 recorded locally; refresh the lane instead of booking again"
+                    .into()
+            )
+        );
+    });
+    assert!(lane(&f).is_empty());
+}
+
+#[test]
+fn an_unstored_absence_is_not_recorded_under_a_new_login() {
+    let mut f = fixture_with(
+        vec![
+            ("200 OK", NO_ABSENCES),
+            ("200 OK", CHRISTMAS_ABSENCE),
+            ("200 OK", APPROVED_CHRISTMAS),
+            ("200 OK", ME),
+        ],
+        ME,
+        Some(3),
+        None,
+    );
+    break_writes(&f, "absences");
+    let release = f.release.take().unwrap();
+    std::thread::scope(|scope| {
+        let booking =
+            scope.spawn(|| tracking::book_absence(&f.tracker, &f.store, &absence_booking()));
+        wait_for(&f, "POST /api/v4/absences");
+        wait_for(&f, "GET /api/v4/absences");
+        repair_writes(&f);
+        reconnect(&f);
+        release.send(()).unwrap();
+        let (kind, message) = error_of(booking.join().unwrap().unwrap_err());
+        assert_eq!(kind, ErrorKind::BookingUncertain);
+        assert!(message.contains("the account changed"), "{message}");
+    });
+    let range = views::get_time_tracking_range(&f.store.lock().unwrap(), &absence_week()).unwrap();
+    assert!(range.absences.is_empty());
+}
+
+#[test]
+fn an_absence_refusal_names_every_field_in_plain_words() {
+    let everything = "Clockodo does not accept start date, half day, sick note, note, type, \
+                      cost centre for this Absence type";
+    assert_eq!(
+        absence_refusal(
+            r#"{"errors":[{"error":{"type":"FieldsShouldBeEmpty","details":
+                {"fields":["date_since","half_day","sick_note","note","type","cost_centre"]}}}]}"#
+        ),
+        everything
+    );
+    assert_eq!(
+        absence_refusal(
+            r#"{"errors":[{"error":{"type":"FieldsShouldBeEmpty","details":{"half_day":["no"]}}}]}"#
+        ),
+        "Clockodo does not accept half day for this Absence type"
+    );
+    assert_eq!(
+        absence_refusal(r#"{"errors":[{"error":{"type":"FieldsShouldBeEmpty","details":5}}]}"#),
+        "Some fields are not accepted for this Absence type"
+    );
+    assert_eq!(
+        absence_refusal(r#"{"errors":[{"error":{"type":"AbsenceHasToBeDeclined"}}]}"#),
+        "This Absence has to be declined in Clockodo before it can be deleted there"
+    );
+}
+
+#[test]
+fn an_absence_collision_on_one_day_names_that_day_once() {
+    const EXISTING: &str = r#"{"data":[{"id":7,"users_id":42,"date_since":"2026-12-22","date_until":"2026-12-22","type":1,"status":1,"is_half_day":false,"count_days":1,"count_hours":null,"sick_note":null,"note":null,"public_note":null}]}"#;
+    const COLLISION: &str = r#"{"errors":[{"error":{"type":"AbsenceCollision","details":{"colliding_absences":[7]}}}]}"#;
+    let f = fixture_scripted(vec![
+        ("200 OK", EXISTING),
+        ("422 Unprocessable Entity", COLLISION),
+    ]);
+    let err = tracking::book_absence(&f.tracker, &f.store, &absence_booking()).unwrap_err();
+    assert_eq!(
+        err.message,
+        "An Absence already covers part of this span: 2026-12-22"
+    );
+}
+
+/// Whether the user may try again depends on whether Clockodo can have
+/// booked the Absence.
+#[test]
+fn an_absence_clockodo_does_not_confirm_says_whether_to_try_again() {
+    let unreadable = ("200 OK", r#"{"data":{"id":77}}"#);
+    for (answers, expected) in [
+        (
+            vec![("403 Forbidden", r#"{"error":{"message":"no Absences"}}"#)],
+            ErrorKind::Validation,
+        ),
+        (vec![("429 Too Many Requests", "{}")], ErrorKind::Network),
+        (
+            vec![unreadable, ("503 Service Unavailable", "{}")],
+            ErrorKind::BookingUncertain,
+        ),
+        (
+            vec![("DROP", ""), ("DROP", "")],
+            ErrorKind::BookingUncertain,
+        ),
+    ] {
+        let f = fixture_scripted([vec![("200 OK", NO_ABSENCES)], answers].concat());
+        let err = tracking::book_absence(&f.tracker, &f.store, &absence_booking()).unwrap_err();
+        assert_eq!(err.kind, expected, "{}", err.message);
+        let range =
+            views::get_time_tracking_range(&f.store.lock().unwrap(), &absence_week()).unwrap();
+        assert!(range.absences.is_empty());
+        let posts = drained(&f);
+        assert_eq!(
+            posts.iter().filter(|one| one.starts_with("POST")).count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn work_on_a_long_absence_is_refused_naming_its_first_and_last_day() {
+    for (until, span) in [
+        ("2026-12-18", "Dec 14 to Dec 18, 2026"),
+        ("2027-01-02", "Dec 14, 2026 to Jan 2, 2027"),
+    ] {
+        let absence = json!({"data": [{
+            "id": 70, "users_id": 42, "date_since": "2026-12-14", "date_until": until,
+            "type": 1, "status": 1, "is_half_day": false, "count_days": 5,
+            "count_hours": null, "sick_note": null, "note": null, "public_note": null,
+        }]});
+        let f = fixture_scripted(
+            [
+                PICKERS[..4].to_vec(),
+                vec![
+                    ("200 OK", NO_ABSENCES),
+                    ("200 OK", absence.to_string().leak()),
+                ],
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            error_of(tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err()),
+            (
+                ErrorKind::DoubleBooking,
+                format!("Cannot book work on {span}: Holiday from quota")
+            )
+        );
+    }
+}
+
+/// An answer tca can't read must not empty the lane; a running clock is no
+/// Time entry yet.
+#[test]
+fn a_refresh_keeps_the_lane_when_the_answer_is_unreadable() {
+    const BAD_TIME: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
+"entries":[{"id":1,"time_since":"noon","time_until":"2026-12-14T09:00:00Z","duration":60}]}"#;
+    const RUNNING: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
+"entries":[{"id":1,"time_since":"2026-12-14T08:00:00Z","time_until":null,"duration":60}]}"#;
+    let f = fixture(vec![
+        ("200 OK", "<html>busy</html>"),
+        ("200 OK", BAD_TIME),
+        ("200 OK", RUNNING),
+        ("200 OK", CUSTOMERS),
+    ]);
+    seed_entry(&f, 900, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z");
+    let window = api::range_window("2026-12-14", "2026-12-20", "Europe/Berlin").unwrap();
+    let refresh = || f.tracker.refresh(&f.store, window.start, window.end);
+
+    for _ in 0..2 {
+        let err = refresh().unwrap_err();
+        assert!(matches!(err, TrackerError::Server(_)), "{err:?}");
+        assert_eq!(lane(&f).len(), 1);
+    }
+    refresh().unwrap();
+    assert!(lane(&f).is_empty(), "a running clock is not shown");
+}
