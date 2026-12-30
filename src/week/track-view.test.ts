@@ -102,6 +102,8 @@ interface Served {
   suggestionGate?: Promise<void>
   /** What `get_last_used_choice` answers (#126). */
   lastUsed?: unknown
+  /** Fails `get_tracking_suggestion` and `get_last_used_choice`. */
+  choiceError?: unknown
   /** Whether the Time tracking range read fails right now. */
   failTrackingRange?: () => boolean
   /** How many initial `get_clockodo_status` reads fail (#126 review). */
@@ -221,11 +223,15 @@ function serve(served: Served) {
     get_tracking_suggestion: (args: Args) => {
       // The dialog asks by the Event's Leading Category (ADR 0020).
       expect(args).toEqual({ category: 'Work' })
+      if (served.choiceError) throw served.choiceError
       return served.suggestionGate
         ? served.suggestionGate.then(() => served.suggestion ?? null)
         : (served.suggestion ?? null)
     },
-    get_last_used_choice: () => served.lastUsed ?? null,
+    get_last_used_choice: () => {
+      if (served.choiceError) throw served.choiceError
+      return served.lastUsed ?? null
+    },
     update_time_entry: (args: Args) => {
       if (served.updateError) throw served.updateError
       const edit = (
@@ -4282,8 +4288,7 @@ test('a remembered choice that cannot be read says why and leaves the steps', as
   const failure = { kind: 'internal', message: 'choice boom', tried: [] }
   serve({
     tracker: ada,
-    lastUsed: Promise.reject(failure),
-    suggestion: Promise.reject(failure),
+    choiceError: failure,
     occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
   })
   render(WeekView, { zone: 'UTC' })
