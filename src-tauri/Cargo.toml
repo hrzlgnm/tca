@@ -34,5 +34,5 @@ sys-locale = "0.3.2"
 [dev-dependencies]
 keyring-core = "=1.1.1"
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
-specta-typescript = "=0.0.16"
+specta-typescript = "=0.1.0"
 tempfile = "=3.27.0"
