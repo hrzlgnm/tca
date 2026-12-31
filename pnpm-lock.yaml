@@ -187,7 +187,7 @@ importers:
     dependencies:
       '@fontsource-variable/geist':
         specifier: ^6.0.0
-        version: 6.0.1
+        version: 6.0.2
       '@mdi/js':
         specifier: ^7.4.47
         version: 7.4.47
@@ -290,8 +290,8 @@ packages:
       '@noble/hashes':
         optional: true
 
-  '@fontsource-variable/geist@6.0.1':
-    resolution: {integrity: sha512-4/ativG71vj54y7bqfHT6PvSzTmKAIQSg8h9ESi0PeSIdCzwrlrcGW/H9P3yE9UkJ3V1ef6U5XSqrZyKzYzgYw==}
+  '@fontsource-variable/geist@6.0.2':
+    resolution: {integrity: sha512-3yIXCMJPy8zaLUpfw8CryHR5iM+QsVJ56BkYwpU603p3d/9m8IigayEo14uWswYzgs13+pZ3Z22BHyWCj/AdXA==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -1165,7 +1165,7 @@ snapshots:
 
   '@exodus/bytes@1.16.0': {}
 
-  '@fontsource-variable/geist@6.0.1': {}
+  '@fontsource-variable/geist@6.0.2': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
