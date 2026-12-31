@@ -42,6 +42,13 @@
             groupName: "tauri monorepo",
         },
         {
+            description: "The specta crates only build together: update them in one PR, a major of one along with the others",
+            matchDatasources: ["crate"],
+            matchPackageNames: ["specta", "specta-**", "tauri-specta"],
+            groupName: "specta",
+            separateMajorMinor: false,
+        },
+        {
             description: "TypeScript stays on 6 until svelte-check supports 7.0 (it needs 7.1+)",
             matchPackageNames: ["typescript"],
             allowedVersions: "<7",
