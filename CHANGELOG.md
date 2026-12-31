@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.14.2](https://github.com/hrzlgnm/tca/compare/v0.14.1...v0.14.2) (2026-12-31)
+
+
+### Dependencies
+
+* lock file maintenance ([#849](https://github.com/hrzlgnm/tca/issues/849)) ([e0eb64b](https://github.com/hrzlgnm/tca/commit/e0eb64b741c8adef5bc9cc70dca95e97d952e217))
+* update specta ([#848](https://github.com/hrzlgnm/tca/issues/848)) ([b25521a](https://github.com/hrzlgnm/tca/commit/b25521afda4c06c1afade0e6027aab6ac8f1efa1))
+* update taiki-e/install-action action to v2.91.14 ([#839](https://github.com/hrzlgnm/tca/issues/839)) ([26ccf8e](https://github.com/hrzlgnm/tca/commit/26ccf8e9e34b2ea74b2cd1c966b952dfdd88271f))
+
+
+### Continuous Integration
+
+* anchor the release title match at its end ([#844](https://github.com/hrzlgnm/tca/issues/844)) ([9d73b05](https://github.com/hrzlgnm/tca/commit/9d73b05c794b68567289c6c3b58ca613064e7178))
+* group the specta crates in Renovate ([#846](https://github.com/hrzlgnm/tca/issues/846)) ([f3a8341](https://github.com/hrzlgnm/tca/commit/f3a8341e9ee1acfe76520fb4a5b60cc55d8f2ef8))
+* require the full release title to skip CI ([#841](https://github.com/hrzlgnm/tca/issues/841)) ([d8bae17](https://github.com/hrzlgnm/tca/commit/d8bae17ea98da4b86a1386b01335af780e2205eb))
+* skip the code jobs for Renovate config changes ([#847](https://github.com/hrzlgnm/tca/issues/847)) ([ff19183](https://github.com/hrzlgnm/tca/commit/ff19183bafbc13f7a9cfcffb12cb80c631f99963))
+
 ## [0.14.1](https://github.com/hrzlgnm/tca/compare/v0.14.0...v0.14.1) (2026-12-30)
 
 
