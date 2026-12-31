@@ -20,7 +20,7 @@ keyring = "4.2"
 serde = { version = "1", features = ["derive"] }
 # Named by the code Tauri generates for the plugin settings in tauri.conf.json.
 serde_json = "1"
-specta = { version = "=2.0.0-rc.29", features = ["derive"] }
+specta = { version = "=2.0.0", features = ["derive"] }
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
 tca-core = { path = "../core" }
 tauri-plugin-notification = "2.8.1"
