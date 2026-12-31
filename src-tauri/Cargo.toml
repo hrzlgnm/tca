@@ -20,8 +20,8 @@ keyring = "4.2"
 serde = { version = "1", features = ["derive"] }
 # Named by the code Tauri generates for the plugin settings in tauri.conf.json.
 serde_json = "1"
-specta = { version = "=2.0.0-rc.29", features = ["derive"] }
-tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
+specta = { version = "=2.0.0", features = ["derive"] }
+tauri-specta = { version = "=2.0.0", features = ["derive", "typescript"] }
 tca-core = { path = "../core" }
 tauri-plugin-notification = "2.8.1"
 tauri-plugin-clipboard-manager = "2.5.0"
@@ -34,5 +34,5 @@ sys-locale = "0.3.2"
 [dev-dependencies]
 keyring-core = "=1.1.1"
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
-specta-typescript = "=0.0.16"
+specta-typescript = "=0.1.0"
 tempfile = "=3.27.0"
