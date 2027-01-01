@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.14.3](https://github.com/hrzlgnm/tca/compare/v0.14.2...v0.14.3) (2027-01-01)
+
+
+### Dependencies
+
+* update dependency svelte to v5.63.1 ([#856](https://github.com/hrzlgnm/tca/issues/856)) ([feab50d](https://github.com/hrzlgnm/tca/commit/feab50dca1c8ad95ba85695f5d6f1c3cd2b96879))
+* update rust crate hocon-parser to v1.14.5 ([#850](https://github.com/hrzlgnm/tca/issues/850)) ([34e7892](https://github.com/hrzlgnm/tca/commit/34e7892e760443bb5e80ac521c1bd564523df9b4))
+* update rust crate hocon-parser to v1.14.6 ([#853](https://github.com/hrzlgnm/tca/issues/853)) ([38ea6d1](https://github.com/hrzlgnm/tca/commit/38ea6d1f93648536af5451fbe92d661a367294f5))
+* update rust crate hocon-parser to v1.15.0 ([#855](https://github.com/hrzlgnm/tca/issues/855)) ([a9c723b](https://github.com/hrzlgnm/tca/commit/a9c723b56f7af5c8ebf02439e605ffa3da7c1db8))
+* update rust crate jiff to v1.2.0 ([#854](https://github.com/hrzlgnm/tca/issues/854)) ([93c0418](https://github.com/hrzlgnm/tca/commit/93c0418eb125e5a58925fcb9f2cb98eefc271171))
+* update taiki-e/install-action action to v2.91.15 ([#851](https://github.com/hrzlgnm/tca/issues/851)) ([3286f7b](https://github.com/hrzlgnm/tca/commit/3286f7b0096243e42c278fc8dff9db7ddac661ae))
+* update taiki-e/install-action action to v2.91.16 ([#857](https://github.com/hrzlgnm/tca/issues/857)) ([7ac44df](https://github.com/hrzlgnm/tca/commit/7ac44df68b5ec67ca785f9c9521264362a881cdf))
+
 ## [0.14.2](https://github.com/hrzlgnm/tca/compare/v0.14.1...v0.14.2) (2026-12-31)
 
 
