@@ -17,7 +17,7 @@ hocon-parser = "=1.14.5"
 # upgrade, since round-trips must stay byte for byte (ADR 0003). Only
 # `crate::ical` may use it.
 ical-rs = { version = "=0.7.3", default-features = false, features = ["parser", "tzdb"] }
-jiff = "=1.1.1"
+jiff = "=1.2.0"
 keyring-core = "=1.1.1"
 # Strict TLS through rustls and the platform verifier; redirects are followed by hand (crate::dav).
 reqwest = { version = "=0.13.6", default-features = false, features = ["blocking", "json", "rustls"] }
